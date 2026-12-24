@@ -242,9 +242,17 @@ func (s *Server) handleListChannels(c *gin.Context) {
 		metadata[i] = channelOAuthMetadataFromCredential(cfg)
 	}
 	s.attachChannelQuotaCosts(c.Request.Context(), cfgs, metadata, now)
+	groups, err := s.channelGroupIndex(c.Request.Context(), cfgs)
+	if err != nil {
+		RespondError(c, http.StatusInternalServerError, err)
+		return
+	}
 	out := make([]ChannelWithCooldown, 0, len(cfgs))
 	for i, cfg := range cfgs {
 		channel := ectx.enrichChannel(cfg, metadata[i])
+		if group := groups[cfg.GroupID]; group != nil {
+			channel.GroupName, channel.GroupColor = group.Name, group.Color
+		}
 		channel.CodexRequiresReauthorization, err = s.codexCredentials.requiresReauthorization(c.Request.Context(), cfg)
 		if err != nil {
 			RespondError(c, http.StatusInternalServerError, err)
@@ -298,6 +306,17 @@ func applyChannelListFilters(cfgs []*model.Config, c *gin.Context, cooldowns cha
 		searchLower := strings.ToLower(search)
 		cfgs = filterConfigs(cfgs, func(cfg *model.Config) bool {
 			return strings.Contains(strings.ToLower(strings.TrimSpace(cfg.Name)), searchLower)
+		})
+	}
+
+	// group_id（纯管理标签，不影响优先级/路由）
+	if rawGroupID := strings.TrimSpace(c.Query("group_id")); rawGroupID != "" && rawGroupID != "all" {
+		groupID, err := strconv.ParseInt(rawGroupID, 10, 64)
+		if err != nil || groupID < 0 {
+			return []*model.Config{}
+		}
+		cfgs = filterConfigs(cfgs, func(cfg *model.Config) bool {
+			return cfg.GroupID == groupID
 		})
 	}
 
@@ -911,6 +930,10 @@ func (s *Server) handleCreateChannel(c *gin.Context) {
 		})
 	}
 	created, err := s.store.CreateConfigWithAPIKeys(c.Request.Context(), req.ToConfig(), keysToCreate)
+	if errors.Is(err, model.ErrChannelGroupNotFound) {
+		RespondErrorMsg(c, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err != nil {
 		RespondError(c, http.StatusInternalServerError, err)
 		return
@@ -1374,6 +1397,8 @@ func matchesChannelEditVersion(headers http.Header, version string) bool {
  */
 func respondChannelEditError(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, model.ErrChannelGroupNotFound):
+		RespondErrorMsg(c, http.StatusBadRequest, err.Error())
 	case errors.Is(err, model.ErrChannelNotFound):
 		RespondErrorMsg(c, http.StatusNotFound, "channel not found")
 	case errors.Is(err, storage.ErrChannelEditConflict):
@@ -1518,6 +1543,9 @@ func (s *Server) handleUpdateChannel(c *gin.Context, id int64) {
 				return
 			}
 		}
+	}
+	if req.GroupID == nil {
+		req.GroupID = &existing.GroupID
 	}
 	if req.Weight == nil {
 		weight := existing.Weight
@@ -1664,19 +1692,21 @@ func (s *Server) handleUpdateChannel(c *gin.Context, id int64) {
 		s.xaiCredentials.invalidate(id)
 	}
 
-	// 仅调整优先级或权重不代表凭据已经恢复，保留禁用和冷却状态。
+	// 仅调整优先级、权重或后台分组不代表凭据已经恢复，保留禁用和冷却状态。
 	before, after := existing.Clone(), upd.Clone()
 	routingChanged = routingChanged || before.Weight != after.Weight
 	after.UpdatedAt = before.UpdatedAt
+	groupChanged := before.GroupID != after.GroupID
+	after.GroupID = before.GroupID
 	after.Weight = before.Weight
 	if !existing.UsesOAuth() {
 		// API Key 渠道的旧渠道倍率会被 ToConfig 归一为 1，实际计费只读取 Key 倍率。
 		after.CostMultiplier = before.CostMultiplier
 	}
-	routingOnly := routingChanged && !keyChanged && !strategyChanged &&
+	preserveCooldown := (routingChanged || groupChanged) && !keyChanged && !strategyChanged &&
 		!otherKeyMetadataChanged && !managementChanged &&
 		reflect.DeepEqual(before, after)
-	if !routingOnly {
+	if !preserveCooldown {
 		s.clearAllChannelCooldowns(c.Request.Context(), id)
 	}
 	if keyChanged || protocolCapabilityConfigChanged(existing, upd) {
@@ -2107,6 +2137,53 @@ func (s *Server) HandleBatchUpdatePriority(c *gin.Context) {
 	RespondJSON(c, http.StatusOK, gin.H{
 		"updated": rowsAffected,
 		"total":   len(req.Updates),
+	})
+}
+
+/**
+ * @brief 批量移动渠道分组。
+ * @param c 管理员请求上下文
+ */
+func (s *Server) HandleBatchUpdateChannelGroup(c *gin.Context) {
+	var req struct {
+		ChannelIDs []int64 `json:"channel_ids"`
+		GroupID    *int64  `json:"group_id"`
+	}
+
+	if err := c.ShouldBindJSON(&req); err != nil {
+		RespondError(c, http.StatusBadRequest, err)
+		return
+	}
+	if req.GroupID == nil || *req.GroupID < 0 {
+		RespondError(c, http.StatusBadRequest, fmt.Errorf("group_id must be >= 0"))
+		return
+	}
+
+	channelIDs := normalizeBatchChannelIDs(req.ChannelIDs)
+	if len(channelIDs) == 0 {
+		RespondError(c, http.StatusBadRequest, fmt.Errorf("channel_ids cannot be empty"))
+		return
+	}
+
+	updated, err := s.store.BatchUpdateChannelGroup(c.Request.Context(), channelIDs, *req.GroupID)
+	if err != nil {
+		if errors.Is(err, model.ErrChannelGroupNotFound) {
+			RespondErrorMsg(c, http.StatusBadRequest, "channel group not found")
+			return
+		}
+		log.Printf("批量移动渠道分组失败: %v", err)
+		RespondError(c, http.StatusInternalServerError, err)
+		return
+	}
+
+	if updated > 0 {
+		s.InvalidateChannelListCache()
+	}
+
+	RespondJSON(c, http.StatusOK, gin.H{
+		"group_id": req.GroupID,
+		"total":    len(channelIDs),
+		"updated":  updated,
 	})
 }
 

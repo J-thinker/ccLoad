@@ -2039,8 +2039,13 @@ func (s *Server) setupWebRoutes(r *gin.Engine) {
 		admin.POST("/vertex/credentials/import", s.HandleImportVertexCredential)
 		admin.POST("/channels/:id/cursor-credential/refresh", s.HandleRefreshCursorCredential)
 		admin.POST("/channels/check-duplicate", s.HandleCheckDuplicateChannel)
-		admin.POST("/channels/batch-priority", s.HandleBatchUpdatePriority) // 批量更新渠道优先级
-		admin.POST("/channels/batch-enabled", s.HandleBatchSetEnabled)      // 批量启用/禁用渠道
+		admin.GET("/channel-groups", s.HandleListChannelGroups)
+		admin.POST("/channel-groups", s.HandleCreateChannelGroup)
+		admin.PUT("/channel-groups/:id", s.HandleUpdateChannelGroup)
+		admin.DELETE("/channel-groups/:id", s.HandleDeleteChannelGroup)
+		admin.POST("/channels/batch-group", s.HandleBatchUpdateChannelGroup) // 批量移动渠道分组
+		admin.POST("/channels/batch-priority", s.HandleBatchUpdatePriority)  // 批量更新渠道优先级
+		admin.POST("/channels/batch-enabled", s.HandleBatchSetEnabled)       // 批量启用/禁用渠道
 		admin.POST("/channels/batch-clear-cooldowns", s.HandleBatchClearCooldowns)
 		admin.POST("/channels/batch-advanced", s.HandleBatchPatchChannels)
 		admin.POST("/channels/batch-delete", s.HandleBatchDeleteChannels) // 批量删除渠道

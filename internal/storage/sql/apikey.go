@@ -382,14 +382,14 @@ func (s *SQLStore) ImportChannelBatch(ctx context.Context, channels []*model.Cha
 		var channelUpsertByNameSQL string
 		if s.supportsONConflict() {
 			channelUpsertWithIDSQL = `
-				INSERT INTO channels(id, name, url, priority, rpm_limit, max_concurrency, auth_type, oauth_credential, websockets, oauth_quota_passthrough, protocol_transform_mode, enabled, scheduled_check_enabled, scheduled_check_interval_minutes, scheduled_check_start_time, scheduled_check_model, reachability_enabled, reachability_interval_minutes, cooldown_detection_rules, retry_other_keys_on_failure, same_channel_retries, weight, created_at, updated_at)
-				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				INSERT INTO channels(id, name, url, priority, rpm_limit, max_concurrency, group_id, auth_type, oauth_credential, websockets, oauth_quota_passthrough, protocol_transform_mode, enabled, scheduled_check_enabled, scheduled_check_interval_minutes, scheduled_check_start_time, scheduled_check_model, reachability_enabled, reachability_interval_minutes, cooldown_detection_rules, retry_other_keys_on_failure, same_channel_retries, weight, created_at, updated_at)
+				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT(id) DO UPDATE SET
 					name = excluded.name,
 					url = excluded.url,
 					priority = excluded.priority,
 					rpm_limit = excluded.rpm_limit,
-					max_concurrency = excluded.max_concurrency,
+					max_concurrency = excluded.max_concurrency, group_id = excluded.group_id,
 				oauth_credential = CASE
 					WHEN excluded.auth_type = 'api_key' AND COALESCE(excluded.oauth_credential, '') = '' THEN channels.oauth_credential
 					ELSE excluded.oauth_credential
@@ -410,13 +410,13 @@ func (s *SQLStore) ImportChannelBatch(ctx context.Context, channels []*model.Cha
 					weight = excluded.weight,
 					updated_at = excluded.updated_at`
 			channelUpsertByNameSQL = `
-				INSERT INTO channels(name, url, priority, rpm_limit, max_concurrency, auth_type, oauth_credential, websockets, oauth_quota_passthrough, protocol_transform_mode, enabled, scheduled_check_enabled, scheduled_check_interval_minutes, scheduled_check_start_time, scheduled_check_model, reachability_enabled, reachability_interval_minutes, cooldown_detection_rules, retry_other_keys_on_failure, same_channel_retries, weight, created_at, updated_at)
-				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				INSERT INTO channels(name, url, priority, rpm_limit, max_concurrency, group_id, auth_type, oauth_credential, websockets, oauth_quota_passthrough, protocol_transform_mode, enabled, scheduled_check_enabled, scheduled_check_interval_minutes, scheduled_check_start_time, scheduled_check_model, reachability_enabled, reachability_interval_minutes, cooldown_detection_rules, retry_other_keys_on_failure, same_channel_retries, weight, created_at, updated_at)
+				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT(name) DO UPDATE SET
 					url = excluded.url,
 					priority = excluded.priority,
 					rpm_limit = excluded.rpm_limit,
-					max_concurrency = excluded.max_concurrency,
+					max_concurrency = excluded.max_concurrency, group_id = excluded.group_id,
 				oauth_credential = CASE
 					WHEN excluded.auth_type = 'api_key' AND COALESCE(excluded.oauth_credential, '') = '' THEN channels.oauth_credential
 					ELSE excluded.oauth_credential
@@ -438,14 +438,14 @@ func (s *SQLStore) ImportChannelBatch(ctx context.Context, channels []*model.Cha
 					updated_at = excluded.updated_at`
 		} else {
 			channelUpsertWithIDSQL = `
-				INSERT INTO channels(id, name, url, priority, rpm_limit, max_concurrency, auth_type, oauth_credential, websockets, oauth_quota_passthrough, protocol_transform_mode, enabled, scheduled_check_enabled, scheduled_check_interval_minutes, scheduled_check_start_time, scheduled_check_model, reachability_enabled, reachability_interval_minutes, cooldown_detection_rules, retry_other_keys_on_failure, same_channel_retries, weight, created_at, updated_at)
-				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				INSERT INTO channels(id, name, url, priority, rpm_limit, max_concurrency, group_id, auth_type, oauth_credential, websockets, oauth_quota_passthrough, protocol_transform_mode, enabled, scheduled_check_enabled, scheduled_check_interval_minutes, scheduled_check_start_time, scheduled_check_model, reachability_enabled, reachability_interval_minutes, cooldown_detection_rules, retry_other_keys_on_failure, same_channel_retries, weight, created_at, updated_at)
+				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				ON DUPLICATE KEY UPDATE
 					name = VALUES(name),
 					url = VALUES(url),
 					priority = VALUES(priority),
 					rpm_limit = VALUES(rpm_limit),
-					max_concurrency = VALUES(max_concurrency),
+					max_concurrency = VALUES(max_concurrency), group_id = VALUES(group_id),
 				oauth_credential = IF(VALUES(auth_type) = 'api_key' AND COALESCE(VALUES(oauth_credential), '') = '', oauth_credential, VALUES(oauth_credential)),
 					websockets = VALUES(websockets),
 					oauth_quota_passthrough = VALUES(oauth_quota_passthrough),
@@ -463,13 +463,13 @@ func (s *SQLStore) ImportChannelBatch(ctx context.Context, channels []*model.Cha
 					weight = VALUES(weight),
 					updated_at = VALUES(updated_at)`
 			channelUpsertByNameSQL = `
-				INSERT INTO channels(name, url, priority, rpm_limit, max_concurrency, auth_type, oauth_credential, websockets, oauth_quota_passthrough, protocol_transform_mode, enabled, scheduled_check_enabled, scheduled_check_interval_minutes, scheduled_check_start_time, scheduled_check_model, reachability_enabled, reachability_interval_minutes, cooldown_detection_rules, retry_other_keys_on_failure, same_channel_retries, weight, created_at, updated_at)
-				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				INSERT INTO channels(name, url, priority, rpm_limit, max_concurrency, group_id, auth_type, oauth_credential, websockets, oauth_quota_passthrough, protocol_transform_mode, enabled, scheduled_check_enabled, scheduled_check_interval_minutes, scheduled_check_start_time, scheduled_check_model, reachability_enabled, reachability_interval_minutes, cooldown_detection_rules, retry_other_keys_on_failure, same_channel_retries, weight, created_at, updated_at)
+				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				ON DUPLICATE KEY UPDATE
 					url = VALUES(url),
 					priority = VALUES(priority),
 					rpm_limit = VALUES(rpm_limit),
-					max_concurrency = VALUES(max_concurrency),
+					max_concurrency = VALUES(max_concurrency), group_id = VALUES(group_id),
 				oauth_credential = IF(VALUES(auth_type) = 'api_key' AND COALESCE(VALUES(oauth_credential), '') = '', oauth_credential, VALUES(oauth_credential)),
 					websockets = VALUES(websockets),
 					oauth_quota_passthrough = VALUES(oauth_quota_passthrough),
@@ -511,9 +511,23 @@ func (s *SQLStore) ImportChannelBatch(ctx context.Context, channels []*model.Cha
 		}
 		defer func() { _ = keyStmt.Close() }()
 
+		groupIDs := make(map[string]int64)
 		// 批量导入渠道
 		for _, cwk := range channels {
 			config := cwk.Config
+			if cwk.GroupName != "" {
+				id, ok := groupIDs[cwk.GroupName]
+				if !ok {
+					id, err = s.importChannelGroup(ctx, tx, cwk.GroupName)
+					if err != nil {
+						return err
+					}
+					groupIDs[cwk.GroupName] = id
+				}
+				config.GroupID = id
+			} else if err := s.lockChannelGroup(ctx, tx, config.GroupID); err != nil {
+				return err
+			}
 			authType := model.NormalizeAuthType(config.AuthType)
 			if authType == "" {
 				return fmt.Errorf("import channel %s: invalid auth_type %q", config.Name, config.AuthType)
@@ -576,7 +590,7 @@ func (s *SQLStore) ImportChannelBatch(ctx context.Context, channels []*model.Cha
 				channelID = config.ID
 				_, err := channelStmtWithID.ExecContext(ctx,
 					config.ID, config.Name, config.URLs, config.Priority,
-					config.RPMLimit, config.MaxConcurrency, authType, config.OAuthCredential, config.Websockets, config.OAuthQuotaPassthrough, protocolTransformMode, config.Enabled, config.ScheduledCheckEnabled, config.ScheduledCheckIntervalMinutes, config.ScheduledCheckStartTime, config.ScheduledCheckModel, config.ReachabilityEnabled, config.ReachabilityIntervalMinutes, cooldownDetectionRules, config.RetryOtherKeysOnFailure, config.SameChannelRetries, config.Weight, nowUnix, nowUnix)
+					config.RPMLimit, config.MaxConcurrency, config.GroupID, authType, config.OAuthCredential, config.Websockets, config.OAuthQuotaPassthrough, protocolTransformMode, config.Enabled, config.ScheduledCheckEnabled, config.ScheduledCheckIntervalMinutes, config.ScheduledCheckStartTime, config.ScheduledCheckModel, config.ReachabilityEnabled, config.ReachabilityIntervalMinutes, cooldownDetectionRules, config.RetryOtherKeysOnFailure, config.SameChannelRetries, config.Weight, nowUnix, nowUnix)
 				if err != nil {
 					return fmt.Errorf("import channel %s: %w", config.Name, err)
 				}
@@ -586,7 +600,7 @@ func (s *SQLStore) ImportChannelBatch(ctx context.Context, channels []*model.Cha
 			} else {
 				_, err := channelStmtByName.ExecContext(ctx,
 					config.Name, config.URLs, config.Priority,
-					config.RPMLimit, config.MaxConcurrency, authType, config.OAuthCredential, config.Websockets, config.OAuthQuotaPassthrough, protocolTransformMode, config.Enabled, config.ScheduledCheckEnabled, config.ScheduledCheckIntervalMinutes, config.ScheduledCheckStartTime, config.ScheduledCheckModel, config.ReachabilityEnabled, config.ReachabilityIntervalMinutes, cooldownDetectionRules, config.RetryOtherKeysOnFailure, config.SameChannelRetries, config.Weight, nowUnix, nowUnix)
+					config.RPMLimit, config.MaxConcurrency, config.GroupID, authType, config.OAuthCredential, config.Websockets, config.OAuthQuotaPassthrough, protocolTransformMode, config.Enabled, config.ScheduledCheckEnabled, config.ScheduledCheckIntervalMinutes, config.ScheduledCheckStartTime, config.ScheduledCheckModel, config.ReachabilityEnabled, config.ReachabilityIntervalMinutes, cooldownDetectionRules, config.RetryOtherKeysOnFailure, config.SameChannelRetries, config.Weight, nowUnix, nowUnix)
 				if err != nil {
 					return fmt.Errorf("import channel %s: %w", config.Name, err)
 				}

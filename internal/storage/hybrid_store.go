@@ -1150,6 +1150,12 @@ func (h *HybridStore) ImportChannelBatch(ctx context.Context, channels []*model.
 		return 0, 0, err
 	}
 	for _, channel := range channels {
+		if channel != nil && channel.GroupName != "" {
+			h.enqueueChannelGroups()
+			break
+		}
+	}
+	for _, channel := range channels {
 		if channel != nil && channel.Config != nil {
 			h.markChannelDirty(channel.Config.ID, false)
 		}

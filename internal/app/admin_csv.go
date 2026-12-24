@@ -96,6 +96,11 @@ func (s *Server) HandleExportChannelsCSV(c *gin.Context) {
 		allAPIKeys = make(map[int64][]*model.APIKey) // 降级:使用空map
 	}
 
+	groups, err := s.channelGroupIndex(c.Request.Context(), cfgs)
+	if err != nil {
+		RespondError(c, http.StatusInternalServerError, err)
+		return
+	}
 	buf := &bytes.Buffer{}
 	// 添加 UTF-8 BOM,兼容 Excel 等工具
 	buf.WriteString("\ufeff")
@@ -103,7 +108,7 @@ func (s *Server) HandleExportChannelsCSV(c *gin.Context) {
 	writer := csv.NewWriter(buf)
 	defer writer.Flush()
 
-	header := []string{"id", "name", "api_key", "api_key_allowed_models", "api_key_detected_models", "api_key_cost_multipliers", "api_key_priorities", "api_key_weights", "api_key_model_scope_empty", "api_key_model_scope_auto", "urls", "priority", "rpm_limit", "max_concurrency", "model_entries_json", "protocol_transform_mode", "key_strategy", "enabled", "scheduled_check_enabled", "scheduled_check_model", "cooldown_detection_rules", "retry_other_keys_on_failure", "auth_type", "oauth_credential", "management_daily_checkin_enabled", "management_daily_checkin_time", "websockets", "oauth_quota_passthrough", "scheduled_check_interval_minutes", "scheduled_check_start_time", "same_channel_retries", "weight", "reachability_enabled", "reachability_interval_minutes"}
+	header := []string{"id", "name", "api_key", "api_key_allowed_models", "api_key_detected_models", "api_key_cost_multipliers", "api_key_priorities", "api_key_weights", "api_key_model_scope_empty", "api_key_model_scope_auto", "urls", "priority", "rpm_limit", "max_concurrency", "model_entries_json", "protocol_transform_mode", "key_strategy", "enabled", "scheduled_check_enabled", "scheduled_check_model", "cooldown_detection_rules", "retry_other_keys_on_failure", "auth_type", "oauth_credential", "management_daily_checkin_enabled", "management_daily_checkin_time", "websockets", "oauth_quota_passthrough", "scheduled_check_interval_minutes", "scheduled_check_start_time", "same_channel_retries", "weight", "reachability_enabled", "reachability_interval_minutes", "group_name"}
 	if err := writer.Write(header); err != nil {
 		RespondError(c, http.StatusInternalServerError, err)
 		return
@@ -252,6 +257,11 @@ func (s *Server) HandleExportChannelsCSV(c *gin.Context) {
 			strconv.Itoa(cfg.Weight),
 			strconv.FormatBool(cfg.ReachabilityEnabled),
 			strconv.Itoa(cfg.ReachabilityIntervalMinutes),
+		}
+		if group := groups[cfg.GroupID]; group != nil {
+			record = append(record, group.Name)
+		} else {
+			record = append(record, "")
 		}
 		if err := writer.Write(record); err != nil {
 			RespondError(c, http.StatusInternalServerError, err)
@@ -1234,7 +1244,17 @@ func (s *Server) parseChannelImportRow(
 		apiKeys[i].ModelScopeAuto = submittedScopes[i].ModelScopeAuto
 	}
 
+	groupName := fetch("group_name")
+	if groupName != "" {
+		if err := (&model.ChannelGroup{Name: groupName}).Normalize(); err != nil {
+			return nil, fmt.Sprintf("第%d行 group_name: %v", lineNo, err), true
+		}
+	}
+	if _, ok := columnIndex["group_name"]; !ok && existingSchedulesByName[name] != nil {
+		cfg.GroupID = existingSchedulesByName[name].GroupID
+	}
 	return &model.ChannelWithKeys{
+		GroupName:                       groupName,
 		Config:                          cfg,
 		APIKeys:                         apiKeys,
 		ChannelManagementCheckinSet:     managementCheckinSet,

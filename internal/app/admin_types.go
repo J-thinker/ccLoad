@@ -21,6 +21,7 @@ import (
  * @brief 渠道创建/更新输入；ZAI 账号允许在套餐提供模型前保存空目录。
  */
 type ChannelRequest struct {
+	GroupID                       *int64                        `json:"group_id,omitempty"` ///< 省略时保留，0 为清除。
 	Name                          string                        `json:"name" binding:"required"`
 	AuthType                      string                        `json:"auth_type,omitempty"`
 	APIKey                        string                        `json:"api_key"`
@@ -508,6 +509,9 @@ func (cr *ChannelRequest) Validate() error {
 	if cr.RPMLimit < 0 {
 		return fmt.Errorf("rpm_limit must be >= 0 (got %d)", cr.RPMLimit)
 	}
+	if cr.GroupID != nil && *cr.GroupID < 0 {
+		return fmt.Errorf("group_id must be >= 0")
+	}
 	if cr.MaxConcurrency < 0 {
 		return fmt.Errorf("max_concurrency must be >= 0 (got %d)", cr.MaxConcurrency)
 	}
@@ -617,7 +621,12 @@ func (cr *ChannelRequest) ToConfig() *model.Config {
 		costMultiplier = *cr.APIKeys[0].CostMultiplier
 	}
 
+	var groupID int64
+	if cr.GroupID != nil {
+		groupID = *cr.GroupID
+	}
 	return &model.Config{
+		GroupID:                       groupID,
 		Name:                          strings.TrimSpace(cr.Name),
 		AuthType:                      cr.AuthType,
 		Websockets:                    cr.Websockets,
@@ -776,6 +785,8 @@ type ChannelModelStats struct {
  * @details Loomy 签到日独立提供，避免额度读取失败导致签到状态丢失。
  */
 type ChannelWithCooldown struct {
+	GroupName  string `json:"group_name"`  ///< 列表显示名，未分组为空。
+	GroupColor string `json:"group_color"` ///< 列表预设色。
 	*model.Config
 	CodexRequiresReauthorization  bool                     `json:"codex_requires_reauthorization,omitempty"`
 	CodexPlanType                 string                   `json:"codex_plan_type,omitempty"`

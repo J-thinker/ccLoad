@@ -735,6 +735,19 @@ func ensureChannelsCostMultiplier(ctx context.Context, db *sql.DB, dialect Diale
 		"REAL NOT NULL DEFAULT 1")
 }
 
+/**
+ * @brief 为旧渠道补齐分组编号，默认未分组。
+ * @param ctx 迁移上下文
+ * @param db 待升级的数据库
+ * @param dialect 数据库方言
+ * @return 字段检查或添加失败时返回错误。
+ */
+func ensureChannelsGroupID(ctx context.Context, db *sql.DB, dialect Dialect) error {
+	return ensureColumn(ctx, db, dialect, "channels", "group_id",
+		"BIGINT NOT NULL DEFAULT 0",
+		"INTEGER NOT NULL DEFAULT 0")
+}
+
 // ensureChannelsScheduledCheckEnabled 确保channels表有scheduled_check_enabled字段
 func ensureChannelsScheduledCheckEnabled(ctx context.Context, db *sql.DB, dialect Dialect) error {
 	return ensureColumn(ctx, db, dialect, "channels", "scheduled_check_enabled",

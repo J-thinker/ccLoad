@@ -82,6 +82,11 @@ func (h *HybridStore) reconcilePrimaryPage(ctx context.Context) (bool, error) {
 	lastID := afterID
 	switch phase {
 	case reconcileLocalChannels:
+		if afterID == 0 {
+			if err := h.syncChannelGroups(ctx); err != nil {
+				return false, err
+			}
+		}
 		ids, err := h.sqlite.ListReplicaIDsPage(ctx, "channels", afterID, primaryReconcilePageSize)
 		if err != nil {
 			return false, fmt.Errorf("list SQLite channel IDs: %w", err)

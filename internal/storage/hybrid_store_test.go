@@ -1315,3 +1315,45 @@ func blockPrimarySync(t *testing.T, h *HybridStore) chan struct{} {
 	<-started
 	return release
 }
+
+/**
+ * @brief 校验分组目录和渠道归属分别写回副本并最终一致。
+ * @param t 测试上下文
+ */
+func TestHybridStore_ChannelGroups(t *testing.T) {
+	t.Parallel()
+	primary := createTestSQLiteStore(t)
+	h := NewHybridStore(createTestSQLiteStore(t), primary)
+	t.Cleanup(func() { _ = h.Close() })
+	ctx := t.Context()
+	g := &model.ChannelGroup{Name: "initial"}
+	if err := h.CreateChannelGroup(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := h.CreateConfig(ctx, &model.Config{Name: "member", URLs: model.ChannelURLs{{URL: "https://example.com"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = h.BatchUpdateChannelGroup(ctx, []int64{cfg.ID}, g.ID); err != nil {
+		t.Fatal(err)
+	}
+	g.Name = "renamed"
+	if err = h.UpdateChannelGroup(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 3*time.Second, func() bool {
+		got, err := primary.GetChannelGroup(ctx, g.ID)
+		return err == nil && got.Name == g.Name && got.ChannelCount == 1
+	})
+	if _, err = h.BatchUpdateChannelGroup(ctx, []int64{cfg.ID}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err = h.DeleteChannelGroup(ctx, g.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 3*time.Second, func() bool {
+		_, err := primary.GetChannelGroup(ctx, g.ID)
+		member, readErr := primary.GetConfig(ctx, cfg.ID)
+		return errors.Is(err, model.ErrChannelGroupNotFound) && readErr == nil && member.GroupID == 0
+	})
+}

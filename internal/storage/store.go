@@ -99,6 +99,54 @@ type Store interface {
 	BatchPatchConfigs(ctx context.Context, channelIDs []int64, patch model.BatchConfigPatch) (model.BatchConfigPatchResult, error)
 	BatchDeleteModels(ctx context.Context, operations []model.BatchModelDeleteOperation) (model.BatchModelDeleteResult, error)
 	DeleteConfig(ctx context.Context, id int64) error
+	/**
+	 * @brief 创建名称唯一的管理分组。
+	 * @param ctx 数据库操作上下文
+	 * @param group 分组草稿
+	 * @return 参数无效、名称重复或写入失败时返回错误。
+	 * @note 原地规范化并回填编号和时间。
+	 */
+	CreateChannelGroup(ctx context.Context, group *model.ChannelGroup) error
+	/**
+	 * @brief 查询分组和当前渠道数量。
+	 * @param ctx 数据库操作上下文
+	 * @param id 分组编号
+	 * @return 分组快照，失败为 nil。
+	 * @return 不存在时返回 model.ErrChannelGroupNotFound，否则透传查询错误。
+	 */
+	GetChannelGroup(ctx context.Context, id int64) (*model.ChannelGroup, error)
+	/**
+	 * @brief 按名称列出所有分组及渠道数。
+	 * @param ctx 数据库操作上下文
+	 * @return 分组快照，无数据为空数组。
+	 * @return 读取或解码失败时返回错误。
+	 */
+	ListChannelGroups(ctx context.Context) ([]*model.ChannelGroup, error)
+	/**
+	 * @brief 修改标签属性，不改渠道归属。
+	 * @param ctx 数据库操作上下文
+	 * @param group 含编号的分组
+	 * @return 参数无效、分组不存在或写入失败时返回错误。
+	 * @note 原地规范化并回填更新时间。
+	 */
+	UpdateChannelGroup(ctx context.Context, group *model.ChannelGroup) error
+	/**
+	 * @brief 仅允许删除空分组。
+	 * @param ctx 数据库操作上下文
+	 * @param id 分组编号
+	 * @return 非空返回 model.ErrChannelGroupNotEmpty，不存在返回 model.ErrChannelGroupNotFound，否则透传数据库错误。
+	 */
+	DeleteChannelGroup(ctx context.Context, id int64) error
+	/**
+	 * @brief 批量修改渠道标签，不改路由与运行状态。
+	 * @param ctx 数据库操作上下文
+	 * @param ids 渠道编号列表
+	 * @param groupID 目标分组，0 表示取消分组
+	 * @return 受影响行数，空列表返回零。
+	 * @return 分组不存在返回 model.ErrChannelGroupNotFound，编号为负或写入失败时返回错误。
+	 */
+	BatchUpdateChannelGroup(ctx context.Context, ids []int64, groupID int64) (int64, error)
+
 	GetEnabledChannelsByModel(ctx context.Context, modelName string) ([]*model.Config, error)
 	// GetEnabledSystemOneChannelsByModel 只返回 System One 渠道；聊天路由查询永不包含它们。
 	GetEnabledSystemOneChannelsByModel(ctx context.Context, modelName string) ([]*model.Config, error)

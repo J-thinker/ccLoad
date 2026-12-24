@@ -744,6 +744,7 @@ const MaxSameChannelRetries = 10
  * @brief 渠道配置及选路快照。
  */
 type Config struct {
+	GroupID int64 `json:"group_id"` ///< 后台分组，0 为未分组。
 	// AntigravityCredits is request-local; never accepted or persisted by admin APIs.
 	AntigravityCredits            bool        `json:"-"`
 	ID                            int64       `json:"id"`
@@ -861,6 +862,7 @@ func (c *Config) Clone() *Config {
 		Weight:                        c.Weight,
 		RPMLimit:                      c.RPMLimit,
 		MaxConcurrency:                c.MaxConcurrency,
+		GroupID:                       c.GroupID,
 		Enabled:                       c.Enabled,
 		ScheduledCheckEnabled:         c.ScheduledCheckEnabled,
 		ScheduledCheckModel:           c.ScheduledCheckModel,
@@ -1212,8 +1214,9 @@ func (k *APIKey) AllowsUpstreamModel(actual string) bool {
 // ChannelWithKeys 渠道和API Keys的完整数据
 // 用于批量导入导出等需要完整渠道数据的场景
 type ChannelWithKeys struct {
-	Config  *Config  `json:"config"`
-	APIKeys []APIKey `json:"api_keys"` // 不使用指针避免额外分配
+	GroupName string   `json:"-"` ///< CSV 跨库按名称解析，不复用来源 ID。
+	Config    *Config  `json:"config"`
+	APIKeys   []APIKey `json:"api_keys"` // 不使用指针避免额外分配
 	// CSV 导入暂存字段；管理账号封套仍通过 oauth_credential 列迁移。
 	ChannelManagementCheckinSet     bool   `json:"-"`
 	ChannelManagementCheckinEnabled bool   `json:"-"`

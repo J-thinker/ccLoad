@@ -6,6 +6,7 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -744,5 +745,55 @@ func TestAdminAPI_CSVImportMissingModelScopeSourcePreservesExisting(t *testing.T
 	}
 	if len(keys) != 1 || !keys[0].ModelScopeAuto {
 		t.Fatalf("legacy import lost automatic scope source: %+v", keys)
+	}
+}
+
+/**
+ * @brief CSV 按名称复用分组；旧表头保留既有归属，显式空值清除归属。
+ * @param t 测试上下文
+ */
+func TestCSVChannelGroups(t *testing.T) {
+	s := newCSVTestServer(t)
+	importRow := func(name, column, value string) {
+		t.Helper()
+		var body bytes.Buffer
+		w := multipart.NewWriter(&body)
+		f, err := w.CreateFormFile("file", "groups.csv")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = fmt.Fprintf(f, "name,urls,models,enabled,api_key%s\n%s,\"[{\"\"url\"\":\"\"https://example.com\"\"}]\",model,true,sk-test%s\n", column, name, value); err != nil {
+			t.Fatal(err)
+		}
+		if err = w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		req := newRequest(http.MethodPost, "/admin/channels/import", &body)
+		req.Header.Set("Content-Type", w.FormDataContentType())
+		c, resp := newTestContext(t, req)
+		s.HandleImportChannelsCSV(c)
+		summary := mustParseAPIResponse[ChannelImportSummary](t, resp.Body.Bytes()).Data
+		if summary.Created+summary.Updated != 1 {
+			t.Fatal(resp.Body)
+		}
+	}
+	importRow("one", ",group_name", ",shared")
+	importRow("two", ",group_name", ",shared")
+	importRow("one", "", "")
+	importRow("three", "", "")
+	groups, err := s.store.ListChannelGroups(t.Context())
+	if err != nil || len(groups) != 1 || groups[0].ChannelCount != 2 {
+		t.Fatalf("groups=%+v err=%v", groups, err)
+	}
+	c, w := newTestContext(t, newRequest(http.MethodGet, "/admin/channels/export?group_id=0", nil))
+	s.HandleExportChannelsCSV(c)
+	rows, err := csv.NewReader(w.Body).ReadAll()
+	if err != nil || len(rows) != 2 || rows[1][1] != "three" {
+		t.Fatalf("rows=%v err=%v", rows, err)
+	}
+	importRow("one", ",group_name", ",")
+	groups, err = s.store.ListChannelGroups(t.Context())
+	if err != nil || len(groups) != 1 || groups[0].ChannelCount != 1 {
+		t.Fatalf("groups=%+v err=%v", groups, err)
 	}
 }

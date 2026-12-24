@@ -105,6 +105,7 @@ func migrate(ctx context.Context, db *sql.DB, dialect Dialect) error {
 	// 表定义（顺序重要：外键依赖）
 	tables := []func() *schema.TableBuilder{
 		schema.DefineSchemaMigrationsTable, // 迁移版本表必须最先创建
+		schema.DefineChannelGroupsTable,
 		schema.DefineChannelsTable,
 		schema.DefineCodexRefreshJournalTable,
 		schema.DefineAPIKeysTable,
@@ -201,6 +202,9 @@ func migrate(ctx context.Context, db *sql.DB, dialect Dialect) error {
 			}
 			if err := ensureChannelsRPMLimit(ctx, db, dialect); err != nil {
 				return fmt.Errorf("migrate channels rpm_limit: %w", err)
+			}
+			if err := ensureChannelsGroupID(ctx, db, dialect); err != nil {
+				return err
 			}
 			if err := ensureChannelsMaxConcurrency(ctx, db, dialect); err != nil {
 				return fmt.Errorf("migrate channels max_concurrency: %w", err)

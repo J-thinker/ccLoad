@@ -49,6 +49,7 @@ func (sm *SyncManager) RestoreOnStartup(ctx context.Context, logDays int) error 
 	// 账本最多保留 64 天，行数随流量增长，耗时不再是固定的亚秒级。
 	configTables := []string{
 		"system_settings",
+		"channel_groups",
 		"channels",
 		"channel_models",
 		"channel_model_cooldowns",

@@ -447,6 +447,8 @@ func (s *SQLStore) lockPostgresExplicitIDTable(ctx context.Context, tx *sql.Tx, 
 	switch table {
 	case "channels":
 		query = "LOCK TABLE channels IN SHARE ROW EXCLUSIVE MODE"
+	case "channel_groups":
+		query = "LOCK TABLE channel_groups IN SHARE ROW EXCLUSIVE MODE"
 	case "auth_tokens":
 		query = "LOCK TABLE auth_tokens IN SHARE ROW EXCLUSIVE MODE"
 	default:
@@ -476,6 +478,14 @@ func (s *SQLStore) syncPostgresIDSequence(ctx context.Context, tx *sql.Tx, table
 				true
 			)
 			FROM channels`
+	case "channel_groups":
+		query = `
+			SELECT setval(
+				pg_get_serial_sequence('channel_groups', 'id'),
+				GREATEST(COALESCE(MAX(id), 1), nextval(pg_get_serial_sequence('channel_groups', 'id'))),
+				true
+			)
+			FROM channel_groups`
 	case "auth_tokens":
 		query = `
 			SELECT setval(
