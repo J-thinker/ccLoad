@@ -244,6 +244,9 @@ function setupFilterListeners() {
       // 重置所有筛选条件
       filters.search = '';
       filters.searchExact = false;
+      filters.group = 'all';
+      const groupFilter = document.getElementById('channelGroupFilter');
+      if (groupFilter) groupFilter.value = 'all';
       filters.status = 'all';
       filters.authType = 'all';
       filters.model = 'all';

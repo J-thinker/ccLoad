@@ -1907,7 +1907,8 @@ function createChannelCard(channel) {
 		name: channel.name,
     avatarType,
     avatarHtml: window.channelAvatarContentHTML(avatarType, channel.name),
-		nameMultiplierBadge: buildCornerMultiplierBadge(channel.cost_multiplier_min, channel.cost_multiplier_max),
+		groupBadge: typeof buildChannelGroupBadge === 'function' ? buildChannelGroupBadge(channel) : '',
+    nameMultiplierBadge: buildCornerMultiplierBadge(channel.cost_multiplier_min, channel.cost_multiplier_max),
     oauthPlanBadge: buildOAuthPlanBadge(channel),
     url: configuredURLs.join('\n'),
     reachabilityHtml: buildChannelReachabilityHtml(channel),
@@ -2319,10 +2320,15 @@ function renderChannels(channelsToRender = channels) {
   </thead>`;
 
   const tbody = document.createElement('tbody');
-  channelsToRender.forEach(channel => {
+  const appendChannel = channel => {
     const row = createChannelCard(channel);
     if (row) tbody.appendChild(row);
-  });
+  };
+  if (typeof channelViewMode !== 'undefined' && channelViewMode === 'group') {
+    appendGroupedChannels(tbody, channelsToRender, appendChannel);
+  } else {
+    channelsToRender.forEach(appendChannel);
+  }
 
   el.innerHTML = `<div class="table-container channel-table-container"><table class="modern-table channel-table">${thead}</table></div>`;
   el.querySelector('table').appendChild(tbody);

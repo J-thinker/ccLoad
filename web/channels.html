@@ -33,6 +33,7 @@
   <script defer src="/web/assets/js/channels-state.js?v=__VERSION__"></script>
   <script defer src="/web/assets/js/channels-zai.js?v=__VERSION__"></script>
   <script defer src="/web/assets/js/oauth-plan-badge.js?v=__VERSION__"></script>
+  <script defer src="/web/assets/js/channels-groups.js?v=__VERSION__"></script>
   <script defer src="/web/assets/js/channels-render.js?v=__VERSION__"></script>
   <script defer src="/web/assets/js/channels-filters.js?v=__VERSION__"></script>
   <script defer src="/web/assets/js/channels-data.js?v=__VERSION__"></script>
@@ -793,6 +794,15 @@
           </form>
         </dialog>
 
+        <div class="channel-group-toolbar" id="channelGroupToolbar" hidden>
+          <label class="filter-label" for="channelGroupFilter" data-i18n="channels.filterGroup">分组</label>
+          <select id="channelGroupFilter" class="filter-select"><option value="all" data-i18n="channels.groupAll">所有分组</option></select>
+          <div class="channels-view-switch">
+            <button type="button" class="btn btn-secondary btn-sm" id="channelListViewBtn" data-action="set-channel-view-list" data-i18n="channels.listView">列表视图</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="channelGroupViewBtn" data-action="set-channel-view-group" data-i18n="channels.groupView">分组视图</button>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="show-channel-group-manager" data-i18n="channels.groupManager">分组管理</button>
+        </div>
         <!-- Filter Bar -->
         <div class="filter-bar">
           <div class="filter-controls channels-filter-controls">
@@ -975,6 +985,7 @@
                 </span>
                 <span id="batchRefreshOAuthUsageLabel" data-i18n="channels.oauth.usageRefresh">刷新额度</span>
               </button>
+              <button type="button" class="btn btn-sm channel-batch-action channel-batch-action--group" data-action="show-batch-channel-group-modal" data-i18n="channels.batchMoveGroup">移动分组</button>
               <details id="batchAdvancedOptions" class="channel-batch-advanced">
                 <summary class="btn btn-sm channel-batch-action channel-batch-action--advanced">
                   <span data-i18n="channels.batchAdvanced">高级</span>
@@ -1260,6 +1271,10 @@
                 <label class="form-label" for="protocolTransformModeInput" data-i18n="channels.modal.protocolTransformMode">协议处理</label>
                 <input id="protocolTransformModeValue" type="hidden" value="auto">
                 <div id="protocolTransformModeSelectContainer" class="channel-editor-protocol-select"></div>
+              </div>
+              <div class="channel-editor-field">
+                <label class="form-label" for="channelGroup" data-i18n="channels.group">分组</label>
+                <select class="form-input" id="channelGroup"><option value="0" data-i18n="channels.ungrouped">未分组</option></select>
               </div>
               <div class="channel-editor-routing-row">
                 <div class="channel-editor-field">
@@ -1957,6 +1972,8 @@
       <form id="quickAddChannelForm" class="quick-add-channel-form">
         <p id="quickAddChannelDescription" class="quick-add-channel-description"
           data-i18n="channels.quickAdd.description">粘贴包含 API URL 和密钥的文本。系统会解析配置并获取模型，全部成功后再回填表单。</p>
+        <label class="form-label" for="quickAddChannelGroup" data-i18n="channels.group">分组</label>
+        <select id="quickAddChannelGroup" class="form-input"></select>
         <label class="form-label" for="quickAddChannelInput" data-i18n="channels.quickAdd.inputLabel">连接信息</label>
         <textarea id="quickAddChannelInput" class="form-input quick-add-channel-input" rows="7"
           autocomplete="off" spellcheck="false" aria-invalid="false"
@@ -2684,7 +2701,7 @@
             <span class="ch-name-avatar channel-provider-avatar" data-auth-type="{{avatarType}}" aria-hidden="true">{{{avatarHtml}}}</span>
             <div class="ch-name-text">
               <div class="ch-name-line">
-                <div class="ch-name-main"><strong title="{{name}}">{{name}}</strong>{{{nameMultiplierBadge}}}{{{oauthPlanBadge}}}</div>
+                <div class="ch-name-main"><strong title="{{name}}">{{name}}</strong>{{{nameMultiplierBadge}}}{{{oauthPlanBadge}}}{{{groupBadge}}}</div>
               </div>
               <div class="ch-url-line"><span class="ch-url-text" title="{{url}}">{{url}}</span>{{{modelsHtml}}}</div>
               <div data-reachability-channel-id="{{id}}" aria-live="polite">{{{reachabilityHtml}}}</div>
@@ -2870,6 +2887,69 @@
     </div>
   </div>
 
+
+  <div id="channelGroupModal" class="modal">
+    <div class="modal-content modal-content--wide channel-group-modal">
+      <div class="modal-header">
+        <h2 class="modal-title" data-i18n="channels.groupManager">分组管理</h2>
+        <button type="button" class="close-btn" data-action="close-channel-group-modal">&times;</button>
+      </div>
+      <div class="modal-body channel-group-manager-body">
+        <div class="channel-group-list-panel">
+          <div class="channel-group-list-header">
+            <h3 class="channel-group-section-title" data-i18n="channels.groupList">分组列表</h3>
+            <button type="button" class="btn btn-primary btn-sm" data-action="create-channel-group-draft" data-i18n="channels.groupCreate">创建分组</button>
+          </div>
+          <div id="channelGroupList" class="channel-group-list"></div>
+        </div>
+        <div class="channel-group-form-panel">
+          <input type="hidden" id="channelGroupEditId">
+          <div class="channel-group-form-row">
+            <label class="form-label" for="channelGroupName" data-i18n="channels.groupName">分组名称</label>
+            <input id="channelGroupName" class="form-input" type="text" maxlength="191">
+          </div>
+          <div class="channel-group-form-row">
+            <label class="form-label" for="channelGroupDescription" data-i18n="channels.groupDescription">描述</label>
+            <input id="channelGroupDescription" maxlength="512" class="form-input" type="text">
+          </div>
+          <div class="channel-group-form-row">
+            <span class="form-label" id="channelGroupColorLabel" data-i18n="channels.groupColor">颜色</span>
+            <div id="channelGroupColorPicker" class="channel-group-color-picker" role="group" aria-labelledby="channelGroupColorLabel"></div>
+            <input type="hidden" id="channelGroupColor" value="#64748b">
+          </div>
+          <div class="channel-group-form-row channel-group-count-row">
+            <span data-i18n="channels.channelCountLabel">渠道数量</span>
+            <strong id="channelGroupChannelCount">0</strong>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" data-action="delete-channel-group" class="btn btn-danger" data-i18n="common.delete">删除</button>
+        <button type="button" data-action="close-channel-group-modal" class="btn btn-secondary" data-i18n="common.close">关闭</button>
+        <button type="button" data-action="save-channel-group" class="btn btn-primary" data-i18n="common.save">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 批量移动渠道分组 -->
+  <div id="batchChannelGroupModal" class="modal">
+    <div class="modal-content modal-content--sm">
+      <div class="modal-header">
+        <h2 class="modal-title" data-i18n="channels.batchMoveGroup">移动分组</h2>
+        <button type="button" class="close-btn" data-action="close-batch-channel-group-modal">&times;</button>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="batchChannelGroupSelect" data-i18n="channels.moveToGroup">移动到分组</label>
+        <select id="batchChannelGroupSelect" class="form-input">
+          <option value="0" data-i18n="channels.ungrouped">未分组</option>
+        </select>
+      </div>
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" data-action="close-batch-channel-group-modal" data-i18n="common.cancel">取消</button>
+        <button type="button" class="btn btn-primary" data-action="confirm-batch-channel-group" data-i18n="common.confirm">确认</button>
+      </div>
+    </div>
+  </div>
 </body>
 
 </html>

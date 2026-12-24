@@ -7976,3 +7976,206 @@
 .channel-editor--system-one .inline-url-table tbody .mobile-inline-row td.inline-url-col-protocols {
   display: none;
 }
+
+/* ===== 渠道分组（纯标签/视图） ===== */
+.channels-view-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.channels-view-switch .btn.active {
+  background: var(--primary-500);
+  border-color: var(--primary-500);
+  color: #fff;
+}
+
+.channel-group-badge {
+  --channel-group-color: #64748b;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 92px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--channel-group-color) 36%, transparent);
+  background: color-mix(in srgb, var(--channel-group-color) 10%, transparent);
+  color: var(--neutral-700);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 0 1 auto;
+}
+
+.channel-group-badge__dot,
+.channel-group-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--channel-group-color, #64748b);
+  flex: 0 0 auto;
+}
+
+.channel-group-toggle {
+  border: 0;
+  background: transparent;
+  color: var(--neutral-900);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 800;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.channel-group-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.channel-group-count,
+.channel-group-list-count {
+  min-width: 22px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--neutral-100);
+  color: var(--neutral-600);
+  font-size: 12px;
+  font-weight: 800;
+  text-align: center;
+}
+
+.channel-group-manager-body {
+  display: grid;
+  grid-template-columns: minmax(220px, 0.8fr) minmax(320px, 1.2fr);
+  gap: 18px;
+}
+
+.channel-group-list-panel,
+.channel-group-form-panel {
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-bg-muted);
+  padding: 14px;
+}
+
+.channel-group-list-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.channel-group-section-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--neutral-900);
+}
+
+.channel-group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.channel-group-list-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-base);
+  background: var(--surface-bg);
+  color: var(--neutral-800);
+  padding: 8px 10px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.channel-group-list-item.active {
+  border-color: var(--primary-400);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary-500) 16%, transparent);
+}
+
+.channel-group-list-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 700;
+}
+
+.channel-group-form-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.channel-group-form-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.channel-group-color-picker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.channel-group-color-option {
+  --channel-group-color: #64748b;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background: var(--channel-group-color);
+  cursor: pointer;
+}
+
+.channel-group-color-option.active {
+  border-color: var(--neutral-900);
+  box-shadow: 0 0 0 2px var(--surface-bg), 0 0 0 4px var(--channel-group-color);
+}
+
+.channel-group-count-row {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border: 1px dashed var(--surface-border-strong);
+  border-radius: var(--radius-base);
+  color: var(--neutral-700);
+}
+
+.channel-group-empty {
+  padding: 18px;
+  text-align: center;
+  color: var(--neutral-500);
+}
+
+.channel-batch-action--group {
+  color: var(--primary-700);
+  background: var(--primary-50);
+  border-color: var(--primary-200);
+}
+
+@media (max-width: 768px) {
+  .channel-group-manager-body {
+    grid-template-columns: 1fr;
+  }
+}
+
+.channel-group-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+.channel-group-toolbar[hidden], .channels-readonly .channel-group-toolbar { display: none; }
+.channel-group-heading th { text-align: left; padding: 10px; background: var(--surface-bg-muted); }
+.channel-group-list { max-height: 45vh; overflow-y: auto; }
+.channel-group-toggle { max-width: 100%; }

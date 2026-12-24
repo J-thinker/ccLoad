@@ -34,6 +34,7 @@ test('returning via reload or bfcache restores channel name search with the othe
   };
 
   const savedState = {
+    group: '7',
     status: 'enabled',
     authType: 'xai_oauth',
     model: 'claude-opus-5',
@@ -108,6 +109,7 @@ test('returning via reload or bfcache restores channel name search with the othe
     assert.deepEqual(loadedFilters, {
       search: 'any',
       searchExact: false,
+      group: '7',
       status: 'enabled',
       authType: 'xai_oauth',
       model: 'claude-opus-5',
@@ -116,6 +118,7 @@ test('returning via reload or bfcache restores channel name search with the othe
     assert.equal(elements.searchInput.value, 'any');
     assert.equal(elements.channelAuthTypeFilter.value, 'xai_oauth');
     assert.deepEqual(JSON.parse(storage.get('channels.filters')), {
+      group: '7',
       status: 'enabled',
       authType: 'xai_oauth',
       model: 'claude-opus-5',

@@ -32,6 +32,7 @@ const CHANNELS_FILTER_KEY = 'channels.filters';
 function saveChannelsFilters() {
   try {
     localStorage.setItem(CHANNELS_FILTER_KEY, JSON.stringify({
+      group: filters.group,
       status: filters.status,
       authType: filters.authType,
       model: filters.model,
@@ -312,6 +313,7 @@ window.initPageBootstrap({
         searchInputEl.value = filters.search || allLabel;
       }
     } else if (savedFilters) {
+      filters.group = readOnly ? 'all' : savedFilters.group || 'all';
       filters.status = savedFilters.status || 'all';
       // 恢复筛选与交互选择使用相同的认证类型选项。
       filters.authType = getChannelAuthTypeOptions().some(option => option.value === savedFilters.authType) ? savedFilters.authType : 'all';
@@ -347,6 +349,10 @@ window.initPageBootstrap({
       saveChannelsFilters();
     }
 
+    if (!readOnly && typeof initChannelGroupActions === 'function') {
+      initChannelGroupActions();
+      await loadChannelGroups();
+    }
     // 并行化第二批：筛选选项、渠道列表与统计互不依赖
     await Promise.all([
       loadChannelsFilterOptions(),
@@ -357,6 +363,7 @@ window.initPageBootstrap({
     window.addEventListener('hashchange', highlightFromHash);
 
     window.i18n.onLocaleChange(() => {
+      if (!readOnly && typeof refreshChannelGroupOptions === 'function') refreshChannelGroupOptions();
       renderChannels();
       updateChannelAuthTypeOptions();
       updateModelOptions();

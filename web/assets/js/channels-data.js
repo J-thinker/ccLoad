@@ -2,6 +2,7 @@ let channelsLoadSequence = 0;
 
 function buildChannelsListParams() {
   const params = new URLSearchParams();
+  if (filters.group && filters.group !== 'all') params.set('group_id', filters.group);
   if (filters.search) {
     params.set(filters.searchExact ? 'channel_name' : 'search', filters.search);
   }

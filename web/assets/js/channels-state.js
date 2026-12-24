@@ -99,6 +99,7 @@ function normalizeSelectedChannelID(id) {
 
 // Filter state
 let filters = {
+  group: 'all',
   search: '',
   searchExact: false,
   status: 'all',

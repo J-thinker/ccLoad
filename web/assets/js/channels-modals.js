@@ -653,6 +653,7 @@ async function showAddModal(authType = 'api_key', channelPreset = '', apiKey = '
 
   setChannelModalTitle(editingChannelAuthType === 'system_one' ? 'channels.addSystemOneChannel' : 'channels.addChannel');
   document.getElementById('channelForm').reset();
+  if (typeof setChannelGroupField === 'function') setChannelGroupField(0);
   document.getElementById('channelName').value = preset?.name || '';
   document.getElementById('channelEnabled').checked = true;
   document.getElementById('channelScheduledCheckEnabled').checked = false;
@@ -790,6 +791,7 @@ async function editChannel(id, { copy = false } = {}) {
       editorData.oauth_credential_info || null
     );
   }
+  if (typeof setChannelGroupField === 'function') setChannelGroupField(channel.group_id);
   document.getElementById('channelPriority').value = channel.priority;
   document.getElementById('channelWeight').value = channel.weight > 0 ? String(channel.weight) : '';
   document.getElementById('channelRPMLimit').value = channel.rpm_limit || 0;
@@ -1293,6 +1295,7 @@ async function saveChannel(event) {
       weight: row.weight
     })),
     protocol_transform_mode: getProtocolTransformMode(),
+    group_id: Number(document.getElementById('channelGroup')?.value) || 0,
     priority: parseInt(document.getElementById('channelPriority').value) || 0,
     weight: channelWeight,
     rpm_limit: parseInt(document.getElementById('channelRPMLimit').value) || 0,
@@ -1569,7 +1572,9 @@ function getSelectedChannelIDs() {
 }
 
 function getVisibleChannelsForSelection() {
-  return Array.isArray(filteredChannels) ? filteredChannels : (channels || []);
+  const list = Array.isArray(filteredChannels) ? filteredChannels : (channels || []);
+  return typeof channelViewMode !== 'undefined' && channelViewMode === 'group'
+    ? list.filter(channel => !collapsedChannelGroups.has(String(channel.group_id || 0))) : list;
 }
 
 function renderBatchSummary(selectedCount) {
@@ -2420,6 +2425,7 @@ async function copyChannel(id, name) {
 
   await ensureProtocolTransformModeCombobox(channel.protocol_transform_mode);
   scheduleChannelDuplicateHintCheck();
+  if (typeof setChannelGroupField === 'function') setChannelGroupField(channel.group_id);
   document.getElementById('channelPriority').value = channel.priority;
   document.getElementById('channelWeight').value = channel.weight > 0 ? String(channel.weight) : '';
   document.getElementById('channelRPMLimit').value = channel.rpm_limit || 0;
@@ -3863,6 +3869,9 @@ function openQuickAddChannelModal(trigger) {
   if (!modal || !input) return false;
 
   quickAddChannelRequestVersion++;
+  if (typeof renderGroupOptions === 'function') {
+    renderGroupOptions(document.getElementById('quickAddChannelGroup'), { selected: document.getElementById('channelGroup')?.value || '0' });
+  }
   quickAddChannelTrigger = trigger || document.activeElement;
   syncModelNormalizationOptions();
   input.value = '';
@@ -3904,6 +3913,8 @@ async function confirmQuickAddChannel() {
     if (requestVersion !== quickAddChannelRequestVersion) return false;
 
     applyQuickAddChannelSetup(setup);
+    const group = document.getElementById('quickAddChannelGroup');
+    if (group && typeof setChannelGroupField === 'function') setChannelGroupField(Number(group.value));
     const modelCount = setup.models.length;
     closeQuickAddChannelModal();
     if (window.showSuccess) {

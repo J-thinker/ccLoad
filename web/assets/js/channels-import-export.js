@@ -119,6 +119,7 @@ async function handleImportCSV(event, importBtn) {
     }
 
     updateCSVImportProgress('success');
+    if (typeof loadChannelGroups === 'function') await loadChannelGroups();
     await reloadChannelsList();
   } catch (err) {
     console.error('Import CSV failed', err);
