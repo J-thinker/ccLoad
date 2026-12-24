@@ -1,0 +1,121 @@
+name: Track ccLoad master with channel groups
+
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: channel-groups-master
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository != 'caidaoli/ccLoad' && github.ref == 'refs/heads/patch/channel-groups'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    outputs:
+      upstream: ${{ steps.source.outputs.upstream }}
+      tree: ${{ steps.merge.outputs.tree }}
+      version: ${{ steps.merge.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: source
+        name: Pin master (skip unchanged scheduled runs)
+        run: |
+          git fetch --no-tags https://github.com/caidaoli/ccLoad.git refs/heads/master
+          sha=$(git rev-parse FETCH_HEAD)
+          if [[ $GITHUB_EVENT_NAME == schedule ]] && git merge-base --is-ancestor "$sha" HEAD; then
+            exit 0
+          fi
+          echo "upstream=$sha" >> "$GITHUB_OUTPUT"
+      - id: merge
+        if: steps.source.outputs.upstream
+        env:
+          UPSTREAM: ${{ steps.source.outputs.upstream }}
+        run: |
+          .github/scripts/merge-channel-groups.sh "$UPSTREAM"
+          tree=$(git write-tree)
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/dist"
+          git diff --cached --binary "$UPSTREAM" -- internal web > "$RUNNER_TEMP/dist/channel-groups.patch"
+          test -s "$RUNNER_TEMP/dist/channel-groups.patch"
+          # Check the exported patch against its exact base without disturbing the merge index.
+          (
+            export GIT_INDEX_FILE="$RUNNER_TEMP/patch-check.index"
+            git read-tree "$UPSTREAM"
+            git apply --cached "$RUNNER_TEMP/dist/channel-groups.patch"
+            git diff --cached --exit-code "$tree" -- internal web
+          )
+          echo "$UPSTREAM" > "$RUNNER_TEMP/dist/upstream.txt"
+          echo "version=v$(date -u +%Y.%-m.%-d)-patch.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@v7
+        if: steps.merge.outputs.tree
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v7
+        if: steps.merge.outputs.tree
+        with:
+          node-version: '24'
+      - name: Test and build Linux amd64
+        if: steps.merge.outputs.tree
+        env:
+          CGO_ENABLED: '0'
+          VERSION: ${{ steps.merge.outputs.version }}
+          COMMIT: ${{ steps.source.outputs.upstream }}
+        run: |
+          go test -tags sonic ./internal/...
+          make verify-web
+          make build BINARY_NAME="$RUNNER_TEMP/dist/ccload-linux-amd64" BUILT_BY=github-actions
+          cd "$RUNNER_TEMP/dist"
+          sha256sum ccload-linux-amd64 channel-groups.patch upstream.txt > checksums.txt
+      - uses: actions/upload-artifact@v7
+        if: steps.merge.outputs.tree
+        with:
+          name: channel-groups
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+
+  publish:
+    needs: verify
+    if: needs.verify.outputs.tree
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      UPSTREAM: ${{ needs.verify.outputs.upstream }}
+      TREE: ${{ needs.verify.outputs.tree }}
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # No upstream build scripts or tests run in the write-enabled job.
+      - name: Reproduce the tested tree and fast-forward the fork only
+        run: |
+          git fetch --no-tags https://github.com/caidaoli/ccLoad.git "$UPSTREAM"
+          .github/scripts/merge-channel-groups.sh "$UPSTREAM"
+          test "$(git write-tree)" = "$TREE"
+          if git rev-parse --verify --quiet MERGE_HEAD; then
+            git commit -m "chore(sync): merge ccLoad master at ${UPSTREAM:0:12}"
+          fi
+          git push origin HEAD:refs/heads/patch/channel-groups
+      - uses: actions/download-artifact@v8
+        if: vars.CHANNEL_GROUPS_RELEASE == 'true'
+        with:
+          name: channel-groups
+          path: ${{ runner.temp }}/dist
+      - name: Publish optional fork release
+        if: vars.CHANNEL_GROUPS_RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$VERSION" >/dev/null 2>&1; then exit 0; fi
+          gh release create "$VERSION" "$RUNNER_TEMP"/dist/* --latest --target "$(git rev-parse HEAD)" \
+            --title "ccLoad channel groups $VERSION" --notes "Channel groups applied to caidaoli/ccLoad master at $UPSTREAM. Linux amd64 only."
