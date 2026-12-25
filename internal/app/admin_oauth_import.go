@@ -196,7 +196,7 @@ func detectOAuthCredentialProvider(raw []byte) (string, error) {
 			return codebuddyauth.ChannelType, nil
 		}
 	}
-	codexFields := hasAnyJSONField(fields, "account_id", "plan_type")
+	codexFields := hasAnyJSONField(fields, "account_id", "plan_type", "tokens")
 	antigravityFields := hasAnyJSONField(fields, "project_id", "timestamp")
 	xaiFields := hasStrongXAIImportMarker(fields)
 	anthropicFields := hasStrongAnthropicImportMarker(fields)
@@ -566,7 +566,7 @@ func (s *Server) prepareOAuthCredentialImportFile(
 			return prepared
 		}
 	case codexauth.ChannelType:
-		credential, err := codexauth.ParseCredential(file.Raw)
+		credential, err := parseImportedCodexCredential(file.Raw)
 		if err != nil {
 			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
 			return prepared
@@ -1011,9 +1011,13 @@ func completeImportedCodexCredential(
 		return validated, nil
 	}
 
-	needsRefresh, err := credential.NeedsRefresh(time.Now(), codexCredentialExpirySkew)
-	if err != nil {
-		return nil, err
+	needsRefresh := credential.AccessToken == "" || credential.Expired == ""
+	if !needsRefresh {
+		var err error
+		needsRefresh, err = credential.NeedsRefresh(time.Now(), codexCredentialExpirySkew)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if !needsRefresh {
 		accepted, probeErr := probeCodexAccessToken(ctx, service.Client, credential)
