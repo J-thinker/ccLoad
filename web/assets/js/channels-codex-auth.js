@@ -36,6 +36,7 @@ let currentOAuthCredential = null;
 let currentOAuthCredentialInfo = null;
 let currentOAuthCredentialView = 'decoded';
 let currentOAuthCredentialAuthType = '';
+let currentOAuthExpiry = '';
 let oauthLoginDialogTrigger = null;
 let oauthCredentialImportDialogTrigger = null;
 const oauthUsageStateByChannelID = new Map();
@@ -356,7 +357,7 @@ function renderOAuthCredentialSummary() {
   const summary = document.getElementById('oauthCredentialSummary');
   const pill = document.getElementById('oauthCredentialExpiryPill');
   const credential = currentOAuthCredential;
-  const expiry = credential ? oauthCredentialExpiryState(credential) : null;
+  const expiry = credential ? oauthCredentialExpiryState(currentOAuthExpiry ? { expired: currentOAuthExpiry } : credential) : null;
   if (pill) {
     pill.hidden = !expiry;
     pill.textContent = expiry ? `Access Token ${expiry.text}` : '';
@@ -506,6 +507,7 @@ function applyChannelAuthEditorMode(
     );
   }
   currentOAuthCredentialAuthType = authType;
+  currentOAuthExpiry = channel?.oauth_expires_at || '';
   renderOAuthCredential(
     credentialVisible ? credential : null,
     codexOAuth ? credentialInfo : null,
@@ -668,27 +670,102 @@ function setXAICredentialImportView(state, textarea, button) {
 }
 
 /**
- * @brief 登录框列出每个账号的结果，认证文件导入框只列出失败和跳过项。
+ * @brief 复用凭据概要的一小时预警阈值，按浏览器本地时间展示访问令牌期限。
+ * @param timestamp 服务端解析的 UTC 时间
+ * @return 带状态的到期文案和色调；未知时为 null
+ */
+function oauthExpiryLabel(timestamp) {
+  const state = oauthCredentialExpiryState({ expired: timestamp });
+  if (!state) return null;
+  return { tone: state.tone, text: window.t(`channels.oauth.expiry.${state.tone}`, {
+    time: formatOAuthCredentialTime(state.expiresAt)
+  }) };
+}
+
+/**
+ * @brief 过滤上游或异常响应可能回显的授权信息；结果只写入文本节点。
+ * @param value 错误、文件名或账号标识
+ * @return 脱敏后的字符串
+ */
+function safeImportText(value) {
+  return String(value || '').replace(/\b(?:Bearer\s+|(?:[\w-]*token|session_?key|api_?key|authorization_code|password|client_secret|sso)["']?\s*[:=]\s*["']?)(?!HTTP\s)[^\s"',;}&]+|\b(?:sk-|at-|rt-)[\w.-]+|\b[\w-]+\.[\w-]{10,}\.[\w-]+|https?:\/\/[^/\s@]+@/gi, '[redacted]');
+}
+
+/**
+ * @brief 单账号接口的错误也可能含无前缀的密钥；只对提交内容做精确替换，不保留原文。
+ * @param url 原单项接口
+ * @param options 请求选项，body 为已验证的 JSON
+ * @return 渠道结果，失败时仅抛出净化后的提示
+ */
+async function fetchSingleImport(url, options) {
+  const redact = value => {
+    let message = safeImportText(value);
+    JSON.parse(options.body, (key, field) => {
+      if (typeof field === 'string' && field && /(?:token|key|secret|pat|password|cookie|session|proxy_url)$/i.test(key)) {
+        message = message.replaceAll(field, '[redacted]');
+      }
+      return field;
+    });
+    return message;
+  };
+  try {
+    const result = await fetchDataWithAuth(url, options);
+    if (result?.channel_name) result.channel_name = redact(result.channel_name);
+    return result;
+  } catch (error) {
+    throw new Error(redact(error?.message || window.t('channels.oauth.importFailed')));
+  }
+}
+
+/**
+ * @brief 展示单账号接口返回的新建或更新结果，不改变提供商的保存语义。
+ * @param result 单项成功响应；失败时为空
+ * @param error 可供用户查看的错误提示
+ */
+function showSingleImportResult(result, error = '') {
+  const prefix = 'oauthLoginDialog';
+  resetOAuthCredentialImportProgress(prefix);
+  const status = error ? 'failed' : result?.created === false ? 'updated' : 'created';
+  const message = error || [window.t(`channels.oauth.progressStatus.${status}`), result?.channel_name].filter(Boolean).join(' · ');
+  setCodexOAuthDialogStatus(safeImportText(message), error ? 'error' : 'success');
+  const { container, progress, counter, detail } = getOAuthCredentialImportProgressElements(prefix);
+  if (container) container.hidden = false;
+  if (progress) progress.value = 1;
+  if (counter) counter.textContent = '1 / 1';
+  if (detail) detail.textContent = window.t('channels.oauth.progressComplete');
+  appendOAuthCredentialImportIssue({ file_name: '#1', channel_name: result?.channel_name, status, error, expires_at: result?.expires_at }, prefix);
+}
+
+/**
+ * @brief 两个弹窗与 xAI 流共用逐条结果；诊断只作为文本展示。
  * @param result 不含原始凭证的单项结果
  * @param prefix 目标对话框控件前缀
  */
 function appendOAuthCredentialImportIssue(result, prefix = 'oauthCredentialImport') {
-  if (!result || (result.status === 'created' && prefix !== 'oauthLoginDialog')) return;
+  if (!result) return;
   const { errors, errorList } = getOAuthCredentialImportProgressElements(prefix);
   if (!errors || !errorList) return;
-  let reason = result.error;
-  if (result.status === 'created') {
-    reason = `${window.t('channels.oauth.progressStatus.created')} ${result.channel_name || ''}`;
-  } else if (!reason) {
+  const status = result.status || 'failed';
+  let reason = result.error || result.channel_name;
+  if (result.expires_at && reason?.endsWith(` (${result.expires_at})`)) {
+    reason = reason.slice(0, -result.expires_at.length - 3);
+  }
+  if (status === 'skipped' && !result.error) {
     reason = result.channel_name
       ? window.t('channels.oauth.progressSkippedExisting', { channel: result.channel_name })
       : window.t('channels.oauth.progressSkippedUnknown');
   }
+  const expiry = oauthExpiryLabel(result.expires_at);
   const item = document.createElement('li');
-  item.textContent = window.t('channels.oauth.progressErrorItem', {
-    file: result.file_name || '',
-    error: reason
+  item.className = `import-result-${status}`;
+  if (expiry && expiry.tone !== 'ok') item.className += ` import-result-${expiry.tone}`;
+  const previous = result.previous_expiry && window.t('channels.oauth.expiry.refreshed', {
+    time: formatOAuthCredentialTime(Date.parse(result.previous_expiry))
   });
+  const detail = window.t('channels.oauth.progressErrorItem', {
+    file: safeImportText(result.file_name), error: safeImportText(reason)
+  });
+  item.textContent = [window.t(`channels.oauth.progressStatus.${status}`), detail, previous, expiry?.text].filter(Boolean).join(' · ');
   errorList.append(item);
   errors.hidden = false;
 }
@@ -713,6 +790,7 @@ function updateOAuthCredentialImportProgress(event, prefix = 'oauthCredentialImp
   if (counts) {
     counts.textContent = window.t('channels.oauth.progressCounts', { created, skipped, failed });
   }
+  if (event.event === 'progress') appendOAuthCredentialImportIssue(event.result, prefix);
   if (!detail) return;
   switch (event.event) {
     case 'preparing':
@@ -722,13 +800,12 @@ function updateOAuthCredentialImportProgress(event, prefix = 'oauthCredentialImp
       detail.textContent = window.t('channels.oauth.progressStarting', { total });
       break;
     case 'processing':
-      detail.textContent = window.t('channels.oauth.progressProcessing', { file: event.file_name || '' });
+      detail.textContent = window.t('channels.oauth.progressProcessing', { file: safeImportText(event.file_name) });
       break;
     case 'progress': {
       const resultStatus = event.result?.status || 'failed';
-      appendOAuthCredentialImportIssue(event.result, prefix);
       detail.textContent = window.t('channels.oauth.progressProcessed', {
-        file: event.result?.file_name || event.file_name || '',
+        file: safeImportText(event.result?.file_name || event.file_name),
         status: window.t(`channels.oauth.progressStatus.${resultStatus}`)
       });
       break;
@@ -736,9 +813,13 @@ function updateOAuthCredentialImportProgress(event, prefix = 'oauthCredentialImp
     case 'reconnecting':
       detail.textContent = window.t('channels.oauth.progressReconnecting');
       break;
-    case 'complete':
+    case 'complete': {
       detail.textContent = window.t('channels.oauth.progressComplete');
+      const { errors, errorList } = getOAuthCredentialImportProgressElements(prefix);
+      const firstFailure = errorList?.querySelector?.('.import-result-failed');
+      (firstFailure || errors)?.scrollIntoView?.({ block: 'nearest' });
       break;
+    }
     default:
       break;
   }
@@ -1344,13 +1425,13 @@ async function importAccioFromDialog(button) {
   if (file) { file.disabled = true; file.value = ''; }
   try {
     setCodexOAuthDialogStatus(window.t('channels.accio.importing'));
-    await submitAccioCredential(region?.value, input, fetchDataWithAuth, flow.controller.signal);
+    const result = await submitAccioCredential(region?.value, input, fetchSingleImport, flow.controller.signal);
     if (activeAccioImportFlow !== flow) return;
-    closeOAuthLoginDialogElement();
+    showSingleImportResult(result);
     setCodexAuthStatus(window.t('channels.accio.oauthComplete'), 'success');
     await reloadChannelsList();
   } catch (error) {
-    if (activeAccioImportFlow === flow) setCodexOAuthDialogStatus(error?.message || window.t('channels.accio.oauthFailed'), 'error');
+    if (activeAccioImportFlow === flow) showSingleImportResult(null, error?.message || window.t('channels.accio.oauthFailed'));
   } finally {
     if (activeAccioImportFlow === flow) {
       activeAccioImportFlow = null;
@@ -1429,13 +1510,13 @@ async function importQoderFromDialog(button) {
   if (method) method.disabled = true;
   try {
     setCodexOAuthDialogStatus(window.t('channels.qoder.importing'));
-    await submitQoderCredential(region?.value, method?.value, input, fetchDataWithAuth, flow.controller.signal);
+    const result = await submitQoderCredential(region?.value, method?.value, input, fetchSingleImport, flow.controller.signal);
     if (activeQoderImportFlow !== flow) return;
-    closeOAuthLoginDialogElement();
+    showSingleImportResult(result);
     setCodexAuthStatus(window.t('channels.qoder.oauthComplete'), 'success');
     await reloadChannelsList();
   } catch (error) {
-    if (activeQoderImportFlow === flow) setCodexOAuthDialogStatus(error?.message || window.t('channels.qoder.oauthFailed'), 'error');
+    if (activeQoderImportFlow === flow) showSingleImportResult(null, error?.message || window.t('channels.qoder.oauthFailed'));
   } finally {
     if (activeQoderImportFlow === flow) {
       activeQoderImportFlow = null;
@@ -2232,7 +2313,7 @@ function oauthLineCredential(token, mode) {
  * @param text 粘贴内容
  * @param mode 凭证格式
  * @param login 登录框对原生格式执行额外结构校验
- * @return 可提交的文件；所有非空项均非法时为 null
+ * @return 可提交的文件；非法记录仅保留位置及错误提示
  */
 function pastedOAuthCredentialFiles(text, mode, login) {
   if (!text.trim()) return [];
@@ -2241,7 +2322,6 @@ function pastedOAuthCredentialFiles(text, mode, login) {
   const parts = json ? splitCredentialObjects(text.trim()) : text.split(/\r?\n/);
   const files = [];
   const proxy = login && pasteUsesLoginProxy(mode) ? oauthProxyURLValue() : '';
-  let valid = 0;
   for (const [index, part] of parts.entries()) {
     const value = part.trim();
     if (!json && !value) continue;
@@ -2261,11 +2341,41 @@ function pastedOAuthCredentialFiles(text, mode, login) {
       if (credential && proxy) credential.proxy_url = proxy;
       if (credential) raw = JSON.stringify(credential);
     }
-    if (raw) valid++;
     const number = String(index + 1).padStart(parts.length >= 10 || !json ? 5 : 1, '0');
-    files.push(new File([raw || '{}'], `${json ? 'paste' : 'line'}-${number}.json`, { type: 'application/json' }));
+    const file = new File([raw || '{}'], `${json ? 'paste' : 'line'}-${number}.json`, { type: 'application/json' });
+    if (!raw) file.importError = window.t(oauthPasteErrorKey(mode, login));
+    files.push(file);
   }
-  return valid ? files : null;
+  return files;
+}
+
+/**
+ * @brief 按输入方式说明格式要求，不拼接用户输入。
+ * @param mode 授权方式
+ * @param login 是否来自登录框
+ * @return 对应的提示键
+ */
+function oauthPasteErrorKey(mode, login) {
+  return ({
+    json: login ? 'channels.codex.authJSONInvalid' : 'channels.oauth.credentialTextInvalid',
+    'anthropic-json': 'channels.oauth.credentialTextInvalid',
+    'anthropic-cookie': 'channels.anthropic.cookieInvalid',
+    'anthropic-setup-cookie': 'channels.anthropic.cookieInvalid',
+    'anthropic-setup': 'channels.anthropic.setupInvalid',
+    personalAccessToken: 'channels.codex.personalAccessTokenInvalid'
+  })[mode] || 'channels.oauth.rtInvalid';
+}
+
+/**
+ * @brief 全部无效时直接展示本地校验结果，不发请求。
+ * @param files 仅含占位内容及安全提示的文件
+ * @param prefix 对话框前缀
+ */
+function showInvalidImportRows(files, prefix) {
+  files.forEach((file, index) => updateOAuthCredentialImportProgress({
+    event: 'progress', processed: index + 1, failed: index + 1, total: files.length,
+    result: { file_name: file.name, status: 'failed', error: file.importError }
+  }, prefix));
 }
 
 /**
@@ -2280,22 +2390,14 @@ function readOAuthCredentialPaste(input, mode, prefix, fileCount = 0) {
   const text = input?.value || '';
   const login = prefix === 'oauthLoginDialog';
   const pasted = pastedOAuthCredentialFiles(text, mode, login);
-  if (pasted && (pasted.length || fileCount)) {
+  if (fileCount || pasted.some(file => !file.importError)) {
     input?.removeAttribute?.('aria-invalid');
     return pasted;
   }
-  let key = login ? 'channels.oauth.pasteRequired' : 'channels.oauth.credentialInputRequired';
-  if (!pasted) {
-    key = ({
-      json: login ? 'channels.codex.authJSONInvalid' : 'channels.oauth.credentialTextInvalid',
-      'anthropic-json': 'channels.oauth.credentialTextInvalid',
-      'anthropic-cookie': 'channels.anthropic.cookieInvalid',
-      'anthropic-setup-cookie': 'channels.anthropic.cookieInvalid',
-      'anthropic-setup': 'channels.anthropic.setupInvalid',
-      personalAccessToken: 'channels.codex.personalAccessTokenInvalid'
-    })[mode] || 'channels.oauth.rtInvalid';
-  }
+  const key = pasted.length ? oauthPasteErrorKey(mode, login)
+    : login ? 'channels.oauth.pasteRequired' : 'channels.oauth.credentialInputRequired';
   resetOAuthCredentialImportProgress(prefix);
+  if (pasted.length) showInvalidImportRows(pasted, prefix);
   setOAuthCredentialImportStatus(window.t(key), 'error', prefix);
   input?.setAttribute?.('aria-invalid', 'true');
   input?.focus?.();
@@ -2378,9 +2480,16 @@ function oauthCallbackFiles(text, links) {
     const ok = code && !/\s/.test(code) && states.has(state);
     if (ok) valid++;
     const raw = ok ? JSON.stringify({ state, authorization_code: code }) : '{}';
-    return new File([raw], `line-${String(index + 1).padStart(5, '0')}.json`, { type: 'application/json' });
+    const file = new File([raw], `line-${String(index + 1).padStart(5, '0')}.json`, { type: 'application/json' });
+    if (!ok) file.importError = window.t('channels.oauth.invalidCallbackBatch');
+    return file;
   });
-  return valid ? files : null;
+  if (!valid) {
+    resetOAuthCredentialImportProgress('oauthLoginDialog');
+    showInvalidImportRows(files, 'oauthLoginDialog');
+    return null;
+  }
+  return files;
 }
 
 /**
@@ -2409,7 +2518,7 @@ async function importOAuthLoginCredentials(provider, method, button,
     if (!controller.signal.aborted && (!result || result.failed > 0)) {
       input.readOnly = false;
       input.setAttribute?.('aria-invalid', 'true');
-      input.focus?.();
+      input.focus?.({ preventScroll: true });
     }
   } finally {
     if (activeOAuthLoginImport === controller) {
@@ -2436,7 +2545,11 @@ async function importOAuthCredentials(files, button, fetcher = fetchWithAuth, op
     prefix = 'oauthCredentialImport', signal } = options;
   const selectedFiles = Array.from(files || []).filter(Boolean);
   if (selectedFiles.length === 0) return null;
+  const invalid = new Map(selectedFiles.filter(file => file.importError).map(file => [file.name, file.importError]));
   const onEvent = event => {
+    if (event.result?.status === 'failed' && invalid.has(event.result.file_name)) {
+      event.result.error = invalid.get(event.result.file_name);
+    }
     if (!signal?.aborted) updateOAuthCredentialImportProgress(event, prefix);
   };
   const formData = new FormData();
@@ -2472,7 +2585,11 @@ async function importOAuthCredentials(files, button, fetcher = fetchWithAuth, op
     setCodexAuthStatus(message, kind);
     setOAuthCredentialImportStatus(message, kind, prefix);
     if (failed > 0) {
-      if (window.showError) window.showError(message);
+      const failure = result.results.find(row => row.status === 'failed');
+      const diagnostic = failure?.error && window.t('channels.oauth.progressErrorItem', {
+        file: safeImportText(failure.file_name), error: safeImportText(failure.error)
+      });
+      window.showError?.(diagnostic ? `${message} ${diagnostic}` : message);
     } else if (window.showSuccess) {
       window.showSuccess(message);
     }
@@ -2480,8 +2597,11 @@ async function importOAuthCredentials(files, button, fetcher = fetchWithAuth, op
     return result;
   } catch (error) {
     if (signal?.aborted) return null;
-    const message = prefix !== 'oauthLoginDialog' && error instanceof OAuthCredentialImportResponseError
-      ? error.message : window.t('channels.oauth.importFailed');
+    const responseError = error instanceof OAuthCredentialImportResponseError;
+    const detail = responseError ? safeImportText(error.message) : '';
+    const message = detail && (prefix !== 'oauthLoginDialog' || (detail === error.message &&
+      /^(too many OAuth credential import jobs|OAuth credential import job|credential import exceeds|credential file|http: request body too large)/i.test(detail)))
+      ? detail : window.t('channels.oauth.importFailed');
     setCodexAuthStatus(message, 'error');
     setOAuthCredentialImportStatus(message, 'error', prefix);
     if (window.showError) window.showError(message);
@@ -3962,6 +4082,7 @@ function setupOAuthActions() {
         return startOAuthImportLinks(providerSelect, method || xaiMethod, authorizeButton, Number(count?.value) || 1);
       }
       providerSelect.disabled = true;
+      resetOAuthCredentialImportProgress('oauthLoginDialog');
       const codebuddyProvider = providerSelect.value === 'codebuddy' || providerSelect.value === 'codebuddy-international';
       const codebuddyEditionValue = providerSelect.value === 'codebuddy-international'
         ? 'international' : codeBuddyEdition();
@@ -3981,16 +4102,16 @@ function setupOAuthActions() {
         try {
           setCodexOAuthDialogStatus(window.t(`${codebuddyI18n}.fileSubmitting`));
           codebuddyFile.value = '';
-          await submitCodeBuddyCredentialFile(
-            codebuddyContent, fetchDataWithAuth, flow.controller.signal, codebuddyEditionValue, oauthProxyURLValue()
+          const result = await submitCodeBuddyCredentialFile(
+            codebuddyContent, fetchSingleImport, flow.controller.signal, codebuddyEditionValue, oauthProxyURLValue()
           );
           if (activeCodeBuddyFileFlow !== flow) return;
-          closeOAuthLoginDialogElement();
+          showSingleImportResult(result);
           setCodexAuthStatus(window.t(`${codebuddyI18n}.oauthComplete`), 'success');
           await reloadChannelsList();
         } catch (error) {
           if (activeCodeBuddyFileFlow !== flow) return;
-          setCodexOAuthDialogStatus(error?.message || window.t(`${codebuddyI18n}.oauthFailed`), 'error');
+          showSingleImportResult(null, error?.message || window.t(`${codebuddyI18n}.oauthFailed`));
         } finally {
           if (activeCodeBuddyFileFlow === flow) {
             activeCodeBuddyFileFlow = null;
@@ -4041,9 +4162,9 @@ function setupOAuthActions() {
         authorizeButton.setAttribute?.('aria-busy', 'true');
         try {
           setCodexOAuthDialogStatus(window.t('channels.cursor.apiKeyValidating'));
-          const result = await submitCursorCredential(input, fetchDataWithAuth, controller?.signal, oauthProxyURLValue());
+          const result = await submitCursorCredential(input, fetchSingleImport, controller?.signal, oauthProxyURLValue());
           if (flow.cancelling || activeCursorImportFlow !== flow) return;
-          closeOAuthLoginDialogElement();
+          showSingleImportResult(result);
           const message = window.t('channels.cursor.importComplete', { channel: result?.channel_name || '' });
           setCodexAuthStatus(message, 'success');
           if (window.showSuccess) window.showSuccess(message);
@@ -4053,7 +4174,7 @@ function setupOAuthActions() {
           input?.setAttribute?.('aria-invalid', 'true');
           input?.focus?.();
           const message = error?.message || window.t('channels.cursor.importFailed');
-          setCodexOAuthDialogStatus(message, 'error');
+          showSingleImportResult(null, message);
           if (window.showError) window.showError(message);
         } finally {
           if (activeCursorImportFlow === flow) activeCursorImportFlow = null;
@@ -4069,10 +4190,10 @@ function setupOAuthActions() {
           setCodexOAuthDialogStatus(window.t('channels.vertex.submitting'));
           if (vertexFile) vertexFile.value = '';
           const result = await submitVertexCredential(
-            vertexContent, vertexLocation?.value, fetchDataWithAuth, flow.controller.signal, oauthProxyURLValue()
+            vertexContent, vertexLocation?.value, fetchSingleImport, flow.controller.signal, oauthProxyURLValue()
           );
           if (activeVertexImportFlow !== flow) return;
-          closeOAuthLoginDialogElement();
+          showSingleImportResult(result);
           const message = window.t(result?.created ? 'channels.vertex.importCreated' : 'channels.vertex.importUpdated', {
             channel: result?.channel_name || ''
           });
@@ -4082,7 +4203,7 @@ function setupOAuthActions() {
         } catch (error) {
           if (activeVertexImportFlow !== flow) return;
           const message = error?.message || window.t('channels.vertex.importFailed');
-          setCodexOAuthDialogStatus(message, 'error');
+          showSingleImportResult(null, message);
           if (window.showError) window.showError(message);
         } finally {
           if (activeVertexImportFlow === flow) {
@@ -4102,9 +4223,9 @@ function setupOAuthActions() {
         authorizeButton.setAttribute?.('aria-busy', 'true');
         try {
           setCodexOAuthDialogStatus(window.t('channels.zai.apiKeyValidating'));
-          const result = await submitZAICodingPlanKey(zaiCodingPlanKey, fetchDataWithAuth, controller?.signal, oauthProxyURLValue(), flow.site);
+          const result = await submitZAICodingPlanKey(zaiCodingPlanKey, fetchSingleImport, controller?.signal, oauthProxyURLValue(), flow.site);
           if (flow.cancelling || activeZAIKeyFlow !== flow) return;
-          closeOAuthLoginDialogElement();
+          showSingleImportResult(result);
           const message = window.t('channels.zai.apiKeyComplete', { channel: result?.channel_name || '' });
           setCodexAuthStatus(message, 'success');
           if (window.showSuccess) window.showSuccess(message);
@@ -4114,7 +4235,7 @@ function setupOAuthActions() {
           zaiCodingPlanKey?.setAttribute?.('aria-invalid', 'true');
           zaiCodingPlanKey?.focus?.();
           const message = error?.message || window.t('channels.zai.apiKeyFailed');
-          setCodexOAuthDialogStatus(message, 'error');
+          showSingleImportResult(null, message);
           if (window.showError) window.showError(message);
         } finally {
           if (activeZAIKeyFlow === flow) {
@@ -4521,6 +4642,7 @@ if (typeof module !== 'undefined' && module.exports) {
     loadCredentialFile,
     submitVertexCredential,
     submitCodeBuddyCredentialFile,
+    oauthExpiryLabel,
     applyChannelAuthEditorMode,
     batchRefreshSelectedOAuthUsage,
     cancelOAuth,

@@ -2278,7 +2278,7 @@ test('OAuth credential dialog submits files and pasted JSON through the same imp
       assert.equal(uploads.length, before);
       assert.equal(elements.get('oauthCredentialImportStatus').textContent,
         value.trim() ? 'channels.oauth.credentialTextInvalid' : 'channels.oauth.credentialInputRequired');
-      assert.equal(elements.get('oauthCredentialImportProgress').hidden, true);
+      assert.equal(elements.get('oauthCredentialImportProgress').hidden, !value.trim());
     }
 
     input.files = [new File(['{}'], 'one.json')];
@@ -2424,10 +2424,11 @@ test('OAuth credential import polls a background job, recovers from network erro
     getElementById: id => elements.get(id) || null,
     createElement: () => ({ textContent: '', dataset: {} })
   };
+  let toast = '';
   global.window = {
     t: (key, params) => `${key}:${Object.values(params || {}).join(':')}`,
     showSuccess() {},
-    showError() {}
+    showError(message) { toast = message; }
   };
   let reloads = 0;
   global.reloadChannelsList = async () => { reloads++; };
@@ -2457,7 +2458,7 @@ test('OAuth credential import polls a background job, recovers from network erro
         created: 1, skipped: 1, failed: 1, next: 3,
         results: [
           { file_name: 'credentials.zip/two.json', status: 'skipped', error: 'credential type could not be determined' },
-          { file_name: 'credentials.zip/three.json', status: 'failed', error: 'invalid credential' }
+          { file_name: 'credentials.zip/three.json', status: 'failed', error: 'invalid credential: Bearer private-secret' }
         ]
       });
     }, { provider: 'xai', priorityIncrement: 10, delay: async () => {} });
@@ -2480,10 +2481,14 @@ test('OAuth credential import polls a background job, recovers from network erro
     assert.equal(elements.get('oauthCredentialImportProgressBar').max, 3);
     assert.equal(elements.get('oauthCredentialImportProgressBar').value, 3);
     assert.equal(elements.get('oauthCredentialImportErrors').hidden, false);
-    assert.equal(elements.get('oauthCredentialImportErrorList').children.length, 2);
-    assert.match(elements.get('oauthCredentialImportErrorList').children[0].textContent, /credentials\.zip\/two\.json/);
-    assert.match(elements.get('oauthCredentialImportErrorList').children[0].textContent, /credential type could not be determined/);
-    assert.match(elements.get('oauthCredentialImportErrorList').children[1].textContent, /invalid credential/);
+    const rows = elements.get('oauthCredentialImportErrorList').children;
+    assert.equal(rows.length, 3);
+    assert.match(rows[0].textContent, /created.*Codex-one/);
+    assert.match(rows[1].textContent, /skipped.*credentials\.zip\/two\.json.*credential type could not be determined/);
+    assert.match(rows[2].textContent, /failed.*invalid credential/);
+    assert.doesNotMatch(rows[2].textContent, /private-secret/);
+    assert.match(toast, /three\.json.*invalid credential/);
+    assert.doesNotMatch(toast, /private-secret/);
     assert.equal(reloads, 1);
   } finally {
     global.FormData = previousFormData;
@@ -3923,7 +3928,7 @@ test('Accio JSON login imports files with the chosen region and cancels pending 
     await form.listeners.submit({ preventDefault() {} });
     assert.deepEqual(requests, ['/admin/accio/credentials/import']);
     assert.equal(reloads, 1);
-    assert.equal(dialog.open, false);
+    assert.equal(dialog.open, true);
     assert.equal(fields.get('accioCredentialContent').value, '');
     assert.equal(fields.get('accioCredentialFile').value, '');
     assert.equal(fields.get('oauthAuthorizeButton').disabled, false);
@@ -4204,5 +4209,18 @@ test('OAuth browser batches pair links by state or order, reject unknown states 
     assert.equal(callback.value, '');
     assert.equal(elements.oauthAuthorizationURL.value, '');
     assert.equal(elements.geminiProjectID.value, '');
+  }
+});
+
+test('token expiry labels distinguish expired, near expiry and valid local times', t => {
+  const { oauthExpiryLabel } = require('./channels-codex-auth.js');
+  const previous = global.window;
+  t.after(() => { global.window = previous; });
+  global.window = { t: (key, params) => params?.time || key };
+  const now = new Date(2026, 5, 1, 12, 0).getTime();
+  t.mock.method(Date, 'now', () => now);
+  assert.equal(oauthExpiryLabel(''), null);
+  for (const [minutes, tone, time] of [[0, 'expired', '12:00'], [5, 'warning', '12:05'], [60, 'ok', '13:00']]) {
+    assert.deepEqual(oauthExpiryLabel(new Date(now + minutes * 60000).toISOString()), { tone, text: `2026-06-01 ${time}` });
   }
 });

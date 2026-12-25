@@ -1994,6 +1994,7 @@ function createChannelCard(channel) {
     .filter(Boolean);
 
   const avatarType = channelAvatarType(channel);
+  const expiry = channel.oauth_expires_at && oauthExpiryLabel(channel.oauth_expires_at);
   const cardData = {
     rowClasses: rowClasses.join(' '),
     id: channel.id,
@@ -2003,6 +2004,7 @@ function createChannelCard(channel) {
 		groupBadge: typeof buildChannelGroupBadge === 'function' ? buildChannelGroupBadge(channel) : '',
     nameMultiplierBadge: buildCornerMultiplierBadge(channel.cost_multiplier_min, channel.cost_multiplier_max),
     oauthPlanBadge: buildOAuthPlanBadge(channel),
+    oauthExpiry: expiry ? `<span class="oauth-credential-pill" data-tone="${expiry.tone}">${escapeChannelRefreshText(expiry.text)}</span>` : '',
     url: configuredURLs.join('\n'),
     reachabilityHtml: buildChannelReachabilityHtml(channel),
     batchRefreshStatusHtml: buildBatchRefreshStatusHtml(batchRefreshResult),
