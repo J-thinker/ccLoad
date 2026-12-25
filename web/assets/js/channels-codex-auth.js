@@ -61,8 +61,67 @@ const OAUTH_LOGIN_PASTE_DESCRIPTIONS = Object.freeze({
   'anthropic-setup': 'channels.anthropic.setupDescription',
   'anthropic-json': 'channels.anthropic.jsonDescription'
 });
+/**
+ * @brief 登录与独立导入共用的假凭据；字段名和分隔符不随界面语言翻译。
+ */
+const OAUTH_PASTE_EXAMPLES = Object.freeze({
+  codex: 'rt_demo_codex_01\nrt_demo_codex_02',
+  'codex-mobile': 'rt_demo_mobile_01\nrt_demo_mobile_02',
+  personalAccessToken: 'at-demo-personal-01\nat-demo-personal-02',
+  anthropic: 'sk-ant-ort01-demo01\nsk-ant-ort01-demo02',
+  'anthropic-cookie': 'sessionKey=sk-ant-sid01-demo01',
+  'anthropic-setup-cookie': 'sessionKey=sk-ant-sid01-demo02',
+  'anthropic-setup': 'sk-ant-oat01-demo01\nsk-ant-oat01-demo02',
+  antigravity: '1//demo_google_01\n1//demo_google_02',
+  refresh_token: 'demo-xai-rt-01\ndemo-xai-rt-02',
+  sso: 'sso=demo-sso-01\nsso-rw=demo-sso-02'
+});
+
+/**
+ * @brief 按提供商生成一个可粘贴的 JSON 对象，地区与登录框选择一致。
+ * @param provider 自动识别时以 Codex auth.json 为例
+ * @param region Accio 和 Qoder 的账户地区
+ * @return 使用假值、保留 JSON 转义的示例文本
+ */
+function oauthJSONExample(provider, region = 'cn') {
+  switch (provider) {
+    case 'accio': return JSON.stringify({ type: 'accio', region, access_token: 'demo-access' });
+    case 'qoder': return JSON.stringify({ type: 'qoder', region, pat: 'demo-pat' });
+    case 'codebuddy': return '{"type":"codebuddy","access_token":"demo-access"}';
+    case 'anthropic': return '{"claudeAiOauth":{"accessToken":"sk-ant-oat01-demo","refreshToken":"sk-ant-ort01-demo","expiresAt":4102444800000}}';
+    case 'antigravity': return '{"type":"antigravity","refresh_token":"1//demo_google_01"}';
+    case 'xai': return '{"type":"xai","access_token":"demo-access","refresh_token":"demo-refresh","expired":"2099-01-01T00:00:00Z"}';
+    case 'vertex': return JSON.stringify({ type: 'service_account', project_id: 'demo-project',
+      client_email: 'demo@demo-project.iam.gserviceaccount.com',
+      private_key: '-----BEGIN PRIVATE KEY-----\nDEMO\n-----END PRIVATE KEY-----\n' });
+    default: return '{"auth_mode":"chatgpt","tokens":{"refresh_token":"rt_demo_codex_01"}}';
+  }
+}
+
+/**
+ * @brief 独立导入框按粘贴格式更新说明；只有 JSON 示例跟随认证类型。
+ */
+function syncOAuthImportExample() {
+  const input = document.getElementById('oauthCredentialImportText');
+  const hint = document.getElementById('oauthCredentialTextHint');
+  if (!input || !hint) return;
+  const mode = document.getElementById('oauthCredentialPasteMode')?.value || 'json';
+  const provider = document.getElementById('oauthImportProviderSelect')?.value || 'auto';
+  const jsonKey = provider === 'codex' ? OAUTH_LOGIN_PASTE_DESCRIPTIONS.json
+    : provider === 'anthropic' ? OAUTH_LOGIN_PASTE_DESCRIPTIONS['anthropic-json']
+    : `channels.oauth.jsonHint.${provider}`;
+  const key = mode === 'json' ? jsonKey : OAUTH_LOGIN_PASTE_DESCRIPTIONS[mode];
+  document.getElementById('oauthCredentialJSONHint').hidden = mode !== 'json';
+  input.placeholder = mode === 'json' ? oauthJSONExample(provider) : OAUTH_PASTE_EXAMPLES[mode];
+  hint.setAttribute('data-i18n', key);
+  hint.textContent = window.t(key);
+}
+
+/**
+ * @brief 各提供商的授权会话与回调示例。
+ */
 const OAUTH_PROVIDER_CONFIGS = Object.freeze({
-  accio: Object.freeze({ provider: 'accio', label: 'Accio', i18n: 'channels.accio', callbackPlaceholder: 'http://localhost:PORT/auth/callback-accio?code=...&state=...', pollOnly: false }),
+  accio: Object.freeze({ provider: 'accio', label: 'Accio', i18n: 'channels.accio', callbackPlaceholder: 'http://localhost:14567/auth/callback-accio?code=demo-code&state=demo-state', pollOnly: false }),
   qoder: Object.freeze({ provider: 'qoder', label: 'Qoder', i18n: 'channels.qoder', callbackPlaceholder: '', pollOnly: true }),
   codebuddy: Object.freeze({
     provider: 'codebuddy', label: 'CodeBuddy', i18n: 'channels.codebuddy',
@@ -74,23 +133,23 @@ const OAUTH_PROVIDER_CONFIGS = Object.freeze({
   }),
   codex: Object.freeze({
     provider: 'codex', label: 'Codex', i18n: 'channels.codex',
-    callbackPlaceholder: 'http://localhost:1455/auth/callback?code=...&state=...'
+    callbackPlaceholder: 'http://localhost:1455/auth/callback?code=demo-code&state=demo-state'
   }),
   antigravity: Object.freeze({
     provider: 'antigravity', label: 'Antigravity', i18n: 'channels.antigravity',
-    callbackPlaceholder: 'http://localhost:51121/oauth-callback?code=...&state=...'
+    callbackPlaceholder: 'http://localhost:51121/oauth-callback?code=demo-code&state=demo-state'
   }),
   xai: Object.freeze({
     provider: 'xai', label: 'xAI', i18n: 'channels.xai',
-    callbackPlaceholder: 'http://127.0.0.1:56121/callback?code=...&state=...'
+    callbackPlaceholder: 'http://127.0.0.1:56121/callback?code=demo-code&state=demo-state'
   }),
   gemini: Object.freeze({
     provider: 'gemini', label: 'Gemini', i18n: 'channels.gemini',
-    callbackPlaceholder: 'code / http://localhost:1455/auth/callback?code=...&state=...', authorizationCode: true
+    callbackPlaceholder: 'http://localhost:1455/auth/callback?code=demo-code&state=demo-state', authorizationCode: true
   }),
   anthropic: Object.freeze({
     provider: 'anthropic', label: 'Anthropic', i18n: 'channels.anthropic',
-    callbackPlaceholder: 'code#state', authorizationCode: true
+    callbackPlaceholder: 'demo-code#demo-state', authorizationCode: true
   }),
   // Z.ai (ZCode) approves in the browser and ccLoad polls for the result, so
   // there is no callback for the administrator to paste back.
@@ -807,6 +866,7 @@ function syncOAuthProviderFields() {
   const xaiMethod = document.getElementById('xaiOAuthMethod')?.value || 'manual';
   const zaiMethod = document.getElementById('zaiOAuthMethod')?.value || 'oauth';
   const xai = provider === 'xai';
+  const xaiDescription = xaiMethod === 'sso' ? 'channels.xai.ssoDescription' : 'channels.xai.importDescription';
   const anthropic = provider === 'anthropic';
   const codex = provider === 'codex';
   const zai = provider === 'zai';
@@ -853,7 +913,16 @@ function syncOAuthProviderFields() {
     pasteField.hidden = !paste;
   }
   clearOAuthCredentialInput(pasteInput);
-  if (pasteInput) pasteInput.required = paste;
+  if (pasteInput) {
+    pasteInput.required = paste;
+    pasteInput.placeholder = paste ? OAUTH_PASTE_EXAMPLES[credentialMethod] || oauthJSONExample(provider) : '';
+  }
+  const jsonProvider = codebuddyProvider ? 'codebuddy' : provider;
+  const jsonField = document.getElementById(`${jsonProvider}CredentialContent`);
+  if (jsonField && (accioJSON || provider === 'qoder' || codebuddyFile || vertex)) {
+    const region = document.getElementById(`${jsonProvider}OAuthRegion`)?.value || 'cn';
+    jsonField.placeholder = oauthJSONExample(jsonProvider, region);
+  }
   const countField = document.getElementById('oauthLinkCountField');
   if (countField) {
     countField.hidden = paste || !(credentialMethod || (xai && xaiMethod === 'manual'));
@@ -886,7 +955,8 @@ function syncOAuthProviderFields() {
   if (secretField) secretField.hidden = !xai || xaiMethod === 'manual';
   if (textarea) {
     textarea.required = xai && xaiMethod !== 'manual';
-    textarea.setAttribute?.('aria-describedby', 'xaiCredentialSecretHint oauthLoginDialogStatus');
+    textarea.placeholder = xai ? OAUTH_PASTE_EXAMPLES[xaiMethod] || '' : '';
+    textarea.setAttribute?.('aria-describedby', 'xaiFormatHint xaiCredentialSecretHint oauthLoginDialogStatus');
     clearOAuthCredentialInput(textarea);
   }
   if (description) {
@@ -905,11 +975,15 @@ function syncOAuthProviderFields() {
       : zai
       ? (zaiAPIKey ? 'channels.zai.apiKeyDescription' : 'channels.zai.oauthDescription')
       : xai
-      ? (xaiMethod === 'manual' ? 'channels.xai.manualDescription' : 'channels.xai.importDescription')
+      ? (xaiMethod === 'manual' ? 'channels.xai.manualDescription' : xaiDescription)
       : pasteDescription || (anthropic ? 'channels.anthropic.codeDescription' : 'channels.oauth.loginDialogDescription');
-    description.setAttribute?.('data-i18n', descriptionKey);
+    const inline = paste || (xai && xaiMethod !== 'manual');
+    const formatHint = inline && document.getElementById(xai ? 'xaiFormatHint' : 'oauthLoginFormatHint');
+    description.hidden = Boolean(formatHint);
+    const target = formatHint || description;
+    target.setAttribute?.('data-i18n', descriptionKey);
     if (typeof window !== 'undefined' && typeof window.t === 'function') {
-      description.textContent = window.t(descriptionKey);
+      target.textContent = window.t(descriptionKey);
     }
   }
   if (authorizeButton) {
@@ -950,6 +1024,11 @@ function setOAuthAuthorizeButtonLabel(provider, method, button = document.getEle
   if (typeof window !== 'undefined' && typeof window.t === 'function') button.textContent = window.t(key);
 }
 
+/**
+ * @brief 重置导入格式与示例后打开凭证对话框。
+ * @param trigger 关闭后恢复焦点的按钮
+ * @return 缺少必需节点时返回 false
+ */
 function openOAuthCredentialImportDialog(trigger = null) {
   const dialog = document.getElementById('oauthCredentialImportDialog');
   const providerSelect = document.getElementById('oauthImportProviderSelect');
@@ -961,6 +1040,7 @@ function openOAuthCredentialImportDialog(trigger = null) {
   const pasteMode = document.getElementById('oauthCredentialPasteMode');
   if (pasteMode) pasteMode.value = 'json';
   providerSelect.value = 'auto';
+  syncOAuthImportExample();
   providerSelect.disabled = false;
   priorityIncrementSelect.value = '10';
   priorityIncrementSelect.disabled = false;
@@ -986,6 +1066,12 @@ function closeOAuthCredentialImportDialog() {
   trigger?.focus?.();
 }
 
+/**
+ * @brief 展示授权链接及与当前方式匹配的回调输入示例。
+ * @param session 服务端返回的链接和状态
+ * @param provider 当前认证类型
+ * @return 缺少链接、状态或必要节点时返回 false
+ */
 function showOAuthSession(session, provider = 'codex') {
   if (!session?.url || !session?.state) return false;
   const config = oauthProviderConfig(provider);
@@ -1019,15 +1105,19 @@ function showOAuthSession(session, provider = 'codex') {
   if (loginActions) loginActions.hidden = true;
   else if (authorizeButton) authorizeButton.hidden = true;
   sessionFields.hidden = false;
+  const googleCode = config.provider === 'gemini' && document.getElementById('geminiOAuthMethod')?.value !== 'ai_studio';
   const sessionKey = config.pollOnly
     ? `${config.i18n}.sessionDescription`
-    : config.provider === 'gemini'
-      ? (document.getElementById('geminiOAuthMethod')?.value === 'ai_studio' ? 'channels.oauth.sessionDescription' : 'channels.gemini.description')
-      : (config.authorizationCode ? 'channels.anthropic.sessionDescription' : 'channels.oauth.sessionDescription');
-  if (sessionDescription) sessionDescription.textContent = window.t(sessionKey);
-  const callbackKey = config.authorizationCode ? 'channels.anthropic.authorizationCode' : 'channels.oauth.callbackURL';
-  const hintKey = config.provider === 'gemini' ? sessionKey : config.authorizationCode ? 'channels.anthropic.authorizationCodeHint' : 'channels.oauth.callbackHint';
-  const submitKey = config.authorizationCode ? 'channels.anthropic.submitAuthorizationCode' : 'channels.oauth.submitCallback';
+    : googleCode ? 'channels.gemini.description'
+    : config.provider === 'anthropic' ? 'channels.anthropic.sessionDescription' : 'channels.oauth.sessionDescription';
+  if (sessionDescription) {
+    sessionDescription.setAttribute?.('data-i18n', sessionKey);
+    sessionDescription.textContent = window.t(sessionKey);
+  }
+  const pasteCode = googleCode || config.provider === 'anthropic';
+  const callbackKey = pasteCode ? 'channels.anthropic.authorizationCode' : 'channels.oauth.callbackURL';
+  const hintKey = googleCode ? sessionKey : pasteCode ? 'channels.anthropic.authorizationCodeHint' : 'channels.oauth.callbackHint';
+  const submitKey = pasteCode ? 'channels.anthropic.submitAuthorizationCode' : 'channels.oauth.submitCallback';
   if (callbackLabel) {
     callbackLabel.setAttribute?.('data-i18n', callbackKey);
     callbackLabel.textContent = window.t(callbackKey);
@@ -1042,7 +1132,7 @@ function showOAuthSession(session, provider = 'codex') {
   }
   const callbackFormElement = document.getElementById('oauthCallbackForm');
   if (callbackFormElement) callbackFormElement.hidden = Boolean(config.pollOnly);
-  callbackURL.placeholder = config.callbackPlaceholder;
+  callbackURL.placeholder = googleCode ? '4/0demo-google-code' : config.callbackPlaceholder;
   authorizationURL.value = session.url;
   openLink.href = session.url;
   callbackURL.value = '';
@@ -4248,6 +4338,8 @@ function setupOAuthActions() {
     cleanupDialog.dataset.overlayBound = '1';
   }
   if (importForm && importProviderSelect && importPriorityIncrementSelect && importInput && importSubmitButton && !importForm.dataset.bound) {
+    document.getElementById('oauthCredentialPasteMode')?.addEventListener('change', syncOAuthImportExample);
+    importProviderSelect.addEventListener?.('change', syncOAuthImportExample);
     importForm.addEventListener('submit', async event => {
       event.preventDefault();
       const mode = document.getElementById('oauthCredentialPasteMode')?.value || 'json';

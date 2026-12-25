@@ -1,3 +1,6 @@
+/**
+ * @brief 绑定渠道导入菜单的文件和粘贴入口。
+ */
 function setupImportExport() {
   setupChannelPaste();
   const importBtn = document.getElementById('importCsvBtn');

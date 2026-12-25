@@ -443,7 +443,7 @@
                 </div>
                 <div id="geminiProjectField" class="oauth-field" hidden>
                   <label for="geminiProjectID" data-i18n="channels.gemini.projectID">Google Cloud 项目 ID（可选，留空自动发现）</label>
-                  <input id="geminiProjectID" class="form-input" autocomplete="off" spellcheck="false">
+                  <input id="geminiProjectID" placeholder="demo-project" class="form-input" autocomplete="off" spellcheck="false">
                 </div>
               </div>
               <div id="antigravityOAuthControls" class="oauth-provider-controls" hidden>
@@ -459,7 +459,8 @@
                 <label for="oauthLoginCredentialText" data-i18n="channels.oauth.credentialText">粘贴凭证</label>
                 <textarea id="oauthLoginCredentialText" class="form-input oauth-url" rows="5"
                   autocomplete="off" autocapitalize="none" spellcheck="false"
-                  aria-describedby="oauthLoginDialogDescription oauthLoginCredentialHint oauthLoginDialogStatus"></textarea>
+                  aria-describedby="oauthLoginFormatHint oauthLoginCredentialHint oauthLoginDialogStatus"></textarea>
+                <p id="oauthLoginFormatHint" class="oauth-field-hint"></p>
                 <p id="oauthLoginCredentialHint" class="oauth-field-hint"
                   data-i18n="channels.oauth.secretHint">提交后输入会立即清除，不会保存在浏览器中。</p>
               </div>
@@ -476,7 +477,8 @@
                   <label for="xaiCredentialValues" data-i18n="channels.xai.secretLabel">凭证（每行一个）</label>
                   <textarea id="xaiCredentialValues" name="xai_credential_values" class="form-input oauth-url"
                     rows="5" autocomplete="off" autocapitalize="none" spellcheck="false"
-                    aria-describedby="xaiCredentialSecretHint oauthLoginDialogStatus"></textarea>
+                    aria-describedby="xaiFormatHint xaiCredentialSecretHint oauthLoginDialogStatus"></textarea>
+                  <p id="xaiFormatHint" class="oauth-field-hint"></p>
                   <p id="xaiCredentialSecretHint" class="oauth-field-hint"
                     data-i18n="channels.oauth.secretHint">提交后输入会立即清除，不会保存在浏览器中。</p>
                 </div>
@@ -502,7 +504,7 @@
                   <input id="accioCredentialFile" type="file" class="form-input" accept=".json,application/json" aria-describedby="accioCredentialHint">
                   <label for="accioCredentialContent" data-i18n="channels.accio.json">凭据 JSON</label>
                   <textarea id="accioCredentialContent" class="form-input oauth-url" rows="7" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="accioCredentialHint oauthLoginDialogStatus"></textarea>
-                  <p id="accioCredentialHint" class="oauth-field-hint" data-i18n="channels.accio.jsonHint">选择文件或粘贴官方 / ccLoad 凭据 JSON，并明确选择地区。提交后清空。</p>
+                  <p id="accioCredentialHint" class="oauth-field-hint" data-i18n="channels.accio.jsonHint">选择文件或粘贴单个 Accio JSON 对象。必填 access_token（或 accessToken），地区 region 为 cn 或 global，须与所选地区一致。提交后清空。</p>
                 </div>
               </div>
               <div id="qoderOAuthControls" class="oauth-provider-controls" hidden>
@@ -523,12 +525,13 @@
                 </div>
                 <div id="qoderPATField" class="oauth-field" hidden>
                   <label for="qoderPAT">Personal Access Token (PAT)</label>
-                  <input id="qoderPAT" type="password" class="form-input" autocomplete="off" spellcheck="false">
+                  <p class="oauth-field-hint" data-i18n="channels.qoder.patHint">只填一个所选地区的 PAT，不加 Bearer 或引号。</p>
+                  <input id="qoderPAT" placeholder="demo-pat" type="password" class="form-input" autocomplete="off" spellcheck="false">
                 </div>
                 <div id="qoderJSONField" class="oauth-field" hidden>
                   <label for="qoderCredentialContent" data-i18n="channels.qoder.json">凭证 JSON</label>
                   <textarea id="qoderCredentialContent" class="form-input oauth-url" rows="7" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="qoderCredentialHint"></textarea>
-                  <p id="qoderCredentialHint" class="oauth-field-hint" data-i18n="channels.qoder.jsonHint">粘贴 ccLoad Qoder 凭证 JSON，region 必须与所选地区一致；提交后清空。</p>
+                  <p id="qoderCredentialHint" class="oauth-field-hint" data-i18n="channels.qoder.jsonHint">粘贴单个 Qoder JSON 对象，必填 region（cn 或 global，与所选地区一致）及 pat 或 access_token。提交后清空。</p>
                 </div>
                 <p class="oauth-field-hint" data-i18n="channels.qoder.checkinHint">国内版签到不需要组件。国际版自动签到在 Linux / macOS 自动下载官方组件；Windows 复用已安装的 Qoder 或 qodercli 组件。缺少组件不影响推理。</p>
                 <div id="qoderUMIDControls" class="oauth-field" hidden>
@@ -558,7 +561,7 @@
                   <label for="codebuddyCredentialContent" data-i18n="channels.codebuddy.contentLabel">认证文件内容（JSON）</label>
                   <textarea id="codebuddyCredentialContent" class="form-input oauth-url" rows="8" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="codebuddyCredentialFileHint oauthLoginDialogStatus"></textarea>
                   <div id="codebuddyCredentialFileHint" class="oauth-field-hint">
-                    <p data-i18n="channels.codebuddy.fileHint">选择文件自动填入内容，或直接粘贴认证 JSON。提交后清空内容，仅导入当前登录账号。</p>
+                    <p data-i18n="channels.codebuddy.fileHint">选择文件或粘贴一个 JSON 对象，必填 access_token 或 auth.accessToken。仅导入当前账号，提交后清空。</p>
                   </div>
                 </div>
               </div>
@@ -579,17 +582,17 @@
                 </div>
                 <div id="zaiAPIKeyField" class="oauth-field" hidden>
                   <label for="zaiCodingPlanKey" data-i18n="channels.zai.apiKeyLabel">Coding Plan API Key</label>
-                  <input id="zaiCodingPlanKey" name="zai_coding_plan_key" type="text"
+                  <input id="zaiCodingPlanKey" placeholder="demo-key.demo-secret" name="zai_coding_plan_key" type="text"
                     class="form-input" autocomplete="off" autocapitalize="none" spellcheck="false"
                     aria-describedby="zaiAPIKeyHint oauthLoginDialogStatus">
                   <p id="zaiAPIKeyHint" class="oauth-field-hint"
-                    data-i18n="channels.zai.apiKeyHint">提交后输入会立即从页面清除。ccLoad 只把它保存在渠道凭证中。</p>
+                    data-i18n="channels.zai.apiKeyHint">只填一个 Coding Plan API Key，不加 Bearer。提交后清空，仅保存在渠道凭证中。</p>
                 </div>
               </div>
               <div id="cursorOAuthControls" class="oauth-provider-controls" hidden>
                 <div id="cursorAPIKeyField" class="oauth-field" hidden>
                   <label for="cursorUserAPIKey" data-i18n="channels.cursor.apiKeyLabel">Cursor User API Key</label>
-                  <input id="cursorUserAPIKey" name="cursor_user_api_key" type="text"
+                  <input id="cursorUserAPIKey" placeholder="key-demo-cursor" name="cursor_user_api_key" type="text"
                     class="form-input" autocomplete="off" autocapitalize="none" spellcheck="false"
                     aria-describedby="cursorAPIKeyGetHint cursorAPIKeyHint oauthLoginDialogStatus">
                   <p id="cursorAPIKeyGetHint" class="oauth-field-hint">
@@ -598,7 +601,7 @@
                       data-i18n="channels.cursor.openDashboard">打开 Cursor Dashboard</a>
                   </p>
                   <p id="cursorAPIKeyHint" class="oauth-field-hint"
-                    data-i18n="channels.cursor.apiKeyHint">提交后输入会立即从页面清除。ccLoad 用它换取 CLI 会话令牌。</p>
+                    data-i18n="channels.cursor.apiKeyHint">只填一个 User API Key，不加 Bearer。提交后清空，用于换取 CLI 会话令牌。</p>
                 </div>
               </div>
               <div id="vertexOAuthControls" class="oauth-provider-controls" hidden>
@@ -608,7 +611,7 @@
                   <label for="vertexCredentialContent" data-i18n="channels.vertex.contentLabel">服务账号密钥内容（JSON）</label>
                   <textarea id="vertexCredentialContent" class="form-input oauth-url" rows="8" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="vertexCredentialFileHint oauthLoginDialogStatus"></textarea>
                   <div id="vertexCredentialFileHint" class="oauth-field-hint">
-                    <p data-i18n="channels.vertex.fileHint">选择文件自动填入内容，或直接粘贴 JSON。支持 Google 服务账号密钥和 CLIProxyAPI Vertex 凭证文件。提交后清空内容。</p>
+                    <p data-i18n="channels.vertex.fileHint">选择文件或粘贴一个服务账号 JSON，必填 type=service_account、project_id、client_email 和完整 PEM private_key（换行写作 \n）。也支持 CLIProxyAPI Vertex 文件。提交后清空。</p>
                   </div>
                 </div>
                 <div class="oauth-field">
@@ -686,11 +689,10 @@
                 <label id="oauthCallbackLabel" for="oauthCallbackURL" data-i18n="channels.oauth.callbackURL">回调 URL</label>
                 <textarea id="oauthCallbackURL" class="form-input oauth-url" rows="3"
                   autocomplete="off" spellcheck="false" aria-describedby="oauthCallbackHint oauthLoginDialogStatus"
-                  data-i18n-placeholder="channels.oauth.callbackPlaceholder"
-                  placeholder="http://localhost:1455/auth/callback?code=...&amp;state=..."></textarea>
+                  placeholder="http://localhost:1455/auth/callback?code=demo-code&amp;state=demo-state"></textarea>
                 <p id="oauthCallbackHint" class="oauth-field-hint"
                   data-i18n="channels.oauth.callbackHint">
-                  localhost 页面打不开是正常的；复制浏览器地址栏中的完整 URL，粘贴后提交即可。
+                  复制地址栏中的完整回调 URL，保留 code 和 state 参数，用 &amp; 分隔。localhost 页面打不开也可复制。
                 </p>
                 <div class="oauth-actions">
                   <button type="button" class="btn btn-secondary" data-action="close-oauth-login"
@@ -797,8 +799,9 @@
             <div class="oauth-field">
               <label for="oauthCredentialImportText" data-i18n="channels.oauth.credentialText">粘贴凭证</label>
               <textarea id="oauthCredentialImportText" class="form-input oauth-url" rows="5" autocomplete="off"
-                autocapitalize="none" spellcheck="false" aria-describedby="oauthCredentialTextHint oauthCredentialImportStatus"></textarea>
-              <p id="oauthCredentialTextHint" class="oauth-field-hint" data-i18n="channels.oauth.credentialTextHint">可粘贴一个或多个 JSON 对象、聚合包，或按所选格式每行输入一个刷新令牌。已选文件会一并导入。</p>
+                autocapitalize="none" spellcheck="false" aria-describedby="oauthCredentialTextHint oauthCredentialJSONHint oauthCredentialImportStatus"></textarea>
+              <p id="oauthCredentialTextHint" class="oauth-field-hint"></p>
+              <p id="oauthCredentialJSONHint" class="oauth-field-hint" data-i18n="channels.oauth.credentialTextHint">多个 JSON 对象可按行分隔或放入数组，也支持聚合包。已选文件一并导入。</p>
             </div>
             <div class="oauth-actions">
               <button type="button" class="btn btn-secondary" data-action="close-oauth-import"
@@ -2092,7 +2095,7 @@
           autocomplete="off" spellcheck="false" aria-invalid="false"
           aria-describedby="quickAddChannelDescription quickAddChannelHint quickAddChannelError"
           data-i18n-placeholder="channels.quickAdd.placeholder"
-          placeholder="OPENAI_BASE_URL=https://api.example.com&#10;OPENAI_API_KEY=sk-..."></textarea>
+          placeholder="OPENAI_BASE_URL=https://api.example.com&#10;OPENAI_API_KEY=sk-demo"></textarea>
         <fieldset class="model-normalization-options">
           <legend class="model-normalization-options__legend" data-i18n="channels.modelNormalizationOptions">模型处理</legend>
           <div class="model-normalization-options__list">
@@ -2106,7 +2109,7 @@
             </label>
           </div>
         </fieldset>
-        <p id="quickAddChannelHint" class="quick-add-channel-hint" data-i18n="channels.quickAdd.hint">支持 JSON、环境变量、URL/Key 标签文本。密钥仅用于本次模型探测，不会在确认前保存。</p>
+        <p id="quickAddChannelHint" class="quick-add-channel-hint" data-i18n="channels.quickAdd.hint">必填 URL 和 Key。环境变量每行一项，用 = 分隔；也可粘贴 URL: https://api.example.com  API Key: sk-demo 或 JSON {"base_url":"https://api.example.com","api_key":"sk-demo"}。密钥仅用于本次模型探测，不会在确认前保存。</p>
         <p id="quickAddChannelError" class="quick-add-channel-error" role="alert" hidden></p>
         <div id="quickAddChannelStatus" class="quick-add-channel-status" role="status"></div>
         <div class="form-actions quick-add-channel-actions">

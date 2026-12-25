@@ -1916,6 +1916,50 @@ function setupOAuthPasteDialog(t) {
   };
 }
 
+test('OAuth login switches inline hints and examples with the selected credential format', t => {
+  const { elements, input, select } = setupOAuthPasteDialog(t);
+  const locales = {};
+  for (const locale of ['zh-CN', 'en']) {
+    vm.runInNewContext(readFileSync(require.resolve(`../locales/${locale}.js`), 'utf8'), { window: locales });
+  }
+  for (const [provider, method, example, key] of [
+    ['codex', 'personalAccessToken', /^at-demo-/, 'codex.personalAccessTokenDescription'],
+    ['codex', 'codex', /^rt_demo_codex_01\nrt_demo_codex_02$/, 'oauth.rtDescription'],
+    ['codex', 'codex-mobile', /^rt_demo_mobile_/, 'codex.mobileRTDescription'],
+    ['codex', 'json', /"tokens":\{"refresh_token":/, 'codex.authJSONDescription'],
+    ['anthropic', 'anthropic-cookie', /^sessionKey=sk-ant-sid/, 'anthropic.cookieDescription'],
+    ['anthropic', 'anthropic-setup-cookie', /^sessionKey=sk-ant-sid/, 'anthropic.cookieDescription'],
+    ['anthropic', 'anthropic-setup', /^sk-ant-oat/, 'anthropic.setupDescription'],
+    ['anthropic', 'anthropic', /^sk-ant-ort/, 'oauth.rtDescription'],
+    ['anthropic', 'anthropic-json', /"claudeAiOauth":.*"refreshToken"/, 'anthropic.jsonDescription'],
+    ['antigravity', 'antigravity', /^1\/\/demo_google_/, 'oauth.rtDescription'],
+    ['xai', 'refresh_token', /^demo-xai-rt-/, 'xai.importDescription'],
+    ['xai', 'sso', /^sso=demo-.*\nsso-rw=/, 'xai.ssoDescription']
+  ]) {
+    select(elements.oauthProviderSelect, provider);
+    select(elements[`${provider}OAuthMethod`], method);
+    const hint = provider === 'xai' ? elements.xaiFormatHint : elements.oauthLoginFormatHint;
+    assert.match((provider === 'xai' ? elements.xaiCredentialValues : input).placeholder, example);
+    assert.equal(hint.textContent, `channels.${key}`);
+    for (const locale of Object.values(locales.I18N_LOCALES)) assert.ok(locale[hint['data-i18n']]);
+  }
+  select(elements.xaiOAuthMethod, 'manual');
+  assert.equal(elements.xaiCredentialValues.placeholder, '');
+  assert.equal(elements.oauthLoginDialogDescription.hidden, false);
+  select(elements.oauthProviderSelect, 'accio');
+  select(elements.accioOAuthMethod, 'json');
+  select(elements.accioOAuthRegion, 'global');
+  assert.equal(JSON.parse(elements.accioCredentialContent.placeholder).region, 'global');
+  select(elements.oauthProviderSelect, 'qoder');
+  select(elements.qoderOAuthMethod, 'json');
+  assert.equal(JSON.parse(elements.qoderCredentialContent.placeholder).pat, 'demo-pat');
+  select(elements.oauthProviderSelect, 'codebuddy');
+  select(elements.codebuddyOAuthMethod, 'file');
+  assert.equal(JSON.parse(elements.codebuddyCredentialContent.placeholder).access_token, 'demo-access');
+  select(elements.oauthProviderSelect, 'vertex');
+  assert.match(JSON.parse(elements.vertexCredentialContent.placeholder).private_key, /BEGIN PRIVATE KEY-----\n/);
+});
+
 test('OAuth login submits RT, Mobile RT and auth.json through multipart import and shows job results', async t => {
   const { elements, input, select, submit } = setupOAuthPasteDialog(t);
   const requests = [];
@@ -2098,7 +2142,9 @@ test('OAuth credential dialog submits files and pasted JSON through the same imp
     close() { this.open = false; this.closeCalls++; }
   });
   const form = makeTarget({});
-  const provider = { value: 'auto', disabled: false };
+  const provider = makeTarget({ value: 'auto', disabled: false });
+  const mode = makeTarget({ value: 'json' });
+  const hint = { setAttribute(name, value) { this[name] = value; } };
   const priority = { value: '10', disabled: false };
   const input = { files: [new File(['{}'], 'one.json')] };
   const text = { value: '', focus() {} };
@@ -2110,6 +2156,7 @@ test('OAuth credential dialog submits files and pasted JSON through the same imp
     ['oauthImportPriorityIncrement', priority],
     ['oauthCredentialImportInput', input],
     ['oauthCredentialImportText', text],
+    ['oauthCredentialPasteMode', mode], ['oauthCredentialTextHint', hint], ['oauthCredentialJSONHint', {}],
     ['oauthCredentialImportSubmit', submit],
     ['oauthCredentialImportStatus', { textContent: '', hidden: true, dataset: {} }],
     ['oauthCredentialImportProgress', { hidden: true }],
@@ -2141,6 +2188,25 @@ test('OAuth credential dialog submits files and pasted JSON through the same imp
   global.reloadChannelsList = async () => {};
   try {
     setupOAuthActions();
+    openOAuthCredentialImportDialog();
+    assert.ok(JSON.parse(text.placeholder).tokens.refresh_token);
+    for (const [name, field] of Object.entries({ codex: 'tokens', anthropic: 'claudeAiOauth', accio: 'region',
+      qoder: 'pat', codebuddy: 'access_token', antigravity: 'refresh_token', xai: 'expired', vertex: 'private_key' })) {
+      provider.value = name;
+      provider.listeners.change();
+      assert.ok(JSON.parse(text.placeholder)[field], name);
+      assert.match(hint.textContent, new RegExp(name, 'i'));
+    }
+    for (const [name, prefix] of [['codex', 'rt_demo_codex'], ['codex-mobile', 'rt_demo_mobile'], ['antigravity', '1//']]) {
+      mode.value = name;
+      mode.listeners.change();
+      assert.ok(text.placeholder.startsWith(prefix));
+      assert.equal(elements.get('oauthCredentialJSONHint').hidden, true);
+    }
+    openOAuthCredentialImportDialog();
+    assert.equal(elements.get('oauthCredentialJSONHint').hidden, false);
+    assert.equal(hint.textContent, 'channels.oauth.jsonHint.auto');
+    assert.ok(JSON.parse(text.placeholder).tokens.refresh_token);
     await form.listeners.submit({ preventDefault() {} });
     assert.equal(dialog.open, true);
     assert.equal(dialog.closeCalls, 0);
@@ -2182,7 +2248,7 @@ test('OAuth credential dialog submits files and pasted JSON through the same imp
     await form.listeners.submit({ preventDefault() {} });
     assert.deepEqual(uploads.at(-1).map(file => file.name), ['one.json', 'paste-1.json']);
     input.files = [];
-    elements.set('oauthCredentialPasteMode', { value: 'codex' });
+    mode.value = 'codex';
     text.value = '\n first \r\n\nsecond';
     await form.listeners.submit({ preventDefault() {} });
     assert.deepEqual(uploads.at(-1).map(file => file.name), ['line-00002.json', 'line-00004.json']);
@@ -4043,6 +4109,9 @@ test('OAuth browser batches pair links by state or order, reject unknown states 
     assert.equal(elements.oauthOpenLink.hidden, true);
     assert.equal(elements.oauthAuthorizationURL.value, links.map(link => link.url).join('\n'));
     const callback = elements.oauthCallbackURL;
+    if (provider === 'anthropic') assert.equal(callback.placeholder, 'demo-code#demo-state');
+    else if (provider === 'gemini' && method !== 'ai_studio') assert.match(callback.placeholder, /^4\//);
+    else assert.match(callback.placeholder, /^http:.*\?code=demo-code&state=demo-state$/);
     const finish = () => elements.oauthCallbackForm.listeners.submit({ preventDefault() {} });
     callback.value = 'secret#unknown';
     await finish();
