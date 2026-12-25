@@ -59,7 +59,17 @@ function buildChannelModelPopoverHtml(names) {
 }
 
 /**
- * @brief 在完整请求名中搜索，滚动时只替换带缓冲的等高窗口；少量命中恢复可折行标签。
+ * @brief 按弹层实际右边缘左移，兼容窄屏下改由名称单元格定位的布局。
+ * @param popover 已挂载并填充候选的模型弹层。
+ */
+function positionChannelModelPopover(popover) {
+  popover.style.left = '';
+  const right = popover.getBoundingClientRect().right;
+  popover.style.left = `${Math.min(0, window.innerWidth - 24 - right)}px`;
+}
+
+/**
+ * @brief 在完整请求名中搜索，滚动时只替换带缓冲的可变行高窗口；少量命中恢复可折行标签。
  * @param popover 已挂载的渠道模型弹层。
  * @param names 当前渠道的全部去重请求名，含行内可见项。
  */
@@ -84,7 +94,10 @@ function mountChannelModelSearch(popover, names) {
    * @brief 以十行为步长更新窗口，上下留白保持滚动条对应完整结果集。
    */
   function renderWindow() {
-    const first = Math.floor(results.scrollTop / rowHeight);
+    if (start === 0 && matches.length <= windowSize) return;
+    const atEnd = start >= 0 && results.scrollTop + results.clientHeight >= results.scrollHeight - 1;
+    const { first, inset } = start < 0 ? { first: 0, inset: 0 } :
+      window.virtualRowAnchor(list.children, start, results.scrollTop, rowHeight);
     const next = Math.max(0, Math.min(matches.length - windowSize, Math.floor(first / 10) * 10 - 10));
     if (next === start) return;
     start = next;
@@ -95,6 +108,10 @@ function mountChannelModelSearch(popover, names) {
       list.innerHTML = buildChannelModelPopoverHtml(matches.slice(start, end));
     } else {
       list.textContent = window.t('channels.noMatchingModels');
+    }
+    positionChannelModelPopover(popover);
+    if (matches.length > windowSize) {
+      results.scrollTop = atEnd ? results.scrollHeight : list.children[Math.min(first, matches.length - 1) - start].offsetTop + inset;
     }
   }
 
@@ -246,6 +263,7 @@ async function toggleChannelModelPopover(btn) {
   } else {
     const shown = new Set([...btn.parentElement.querySelectorAll('.ch-model-list > .ch-model-chip:not([hidden])')].map(chip => chip.dataset.model));
     popover.innerHTML = buildChannelModelPopoverHtml(names.filter(name => !shown.has(name)));
+    positionChannelModelPopover(popover);
   }
 }
 

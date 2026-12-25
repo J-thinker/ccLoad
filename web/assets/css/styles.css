@@ -3052,14 +3052,16 @@ html[data-resolved-theme="dark"] .time-range-selector {
   z-index: var(--z-dropdown);
 }
 
-/* 等高候选不折行；窄屏和超长名称可横向滑动查看后缀。 */
+/* 虚拟窗口自行维护滚动锚点；仅在视口放不下时拆分长名称。 */
 .filter-dropdown--virtual {
-  overflow-x: auto;
   overflow-anchor: none;
 }
 
-.filter-dropdown--virtual .filter-dropdown-item {
-  min-width: max-content;
+.filter-dropdown--virtual .filter-dropdown-item__label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  overflow: visible;
+  text-overflow: clip;
 }
 
 .filter-dropdown-item {

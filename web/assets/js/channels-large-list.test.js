@@ -18,7 +18,11 @@ function channelFilters(longName) {
     removeAttribute(key) { delete this[key]; },
     set innerHTML(value) { this.children = []; },
     append(...nodes) { this.children.push(...nodes); },
-    appendChild(node) { this.children.push(node); },
+    appendChild(node) {
+      node.offsetTop = Number(node.dataset.index || 0) * 40;
+      node.offsetHeight = 40;
+      this.children.push(node);
+    },
     closest: () => null, querySelector: () => null,
     querySelectorAll(selector) {
       assert.notEqual(selector, '.filter-dropdown-item__label', 'must not measure individual labels');
@@ -42,7 +46,7 @@ function channelFilters(longName) {
   context.createSearchableCombobox = context.window.createSearchableCombobox;
   vm.runInContext(fs.readFileSync(require.resolve('./channels-filters.js'), 'utf8'), context);
   context.setupFilterListeners();
-  return { nodes, filters: context.filters };
+  return { nodes, filters: context.filters, virtualRowAnchor: context.window.virtualRowAnchor };
 }
 
 test('大渠道筛选只挂载窗口内的行，滚动、输入与键盘仍可选到末项', () => {
@@ -72,23 +76,44 @@ test('大渠道筛选只挂载窗口内的行，滚动、输入与键盘仍可�
   }
 });
 
-test('超长候选不逐条量宽，按视口限宽并可通过后缀精确筛选', () => {
+test('只量当前窗口的整栏内容宽，滚动遇到长名扩宽，后缀筛选重新量宽', () => {
   const name = 'provider/' + 'long-'.repeat(50) + 'unique-suffix';
   const { nodes, filters } = channelFilters(name);
   const input = nodes.modelFilter;
   const menu = nodes.modelFilterDropdown;
+  let reads = 0;
+  menu.getBoundingClientRect = () => {
+    reads++;
+    assert.equal(menu.style.width, 'max-content');
+    assert.equal(menu.style.maxWidth, '1012px');
+    assert.ok(menu.children.length <= 40);
+    return { width: menu.children.some(row => row.dataset.value === name) ? 1012 : 400 };
+  };
+  input.getBoundingClientRect = () => ({ width: 160, left: 900, bottom: 40 });
   input.events.mousedown();
-  const width = parseFloat(menu.style.width);
-  assert.ok(width > 400 && width <= 1024);
-  menu.scrollLeft = 200;
+  assert.equal(menu.style.left, '618px');
+  menu.scrollTop = 4990 * 40;
+  menu.events.scroll();
+  assert.equal(menu.style.left, '6px');
+  menu.events.scroll();
+  assert.equal(reads, 2);
   input.value = 'UNIQUE-SUFFIX';
   input.events.input();
-  assert.equal(menu.scrollLeft, 0);
+  assert.equal(reads, 3);
+  assert.equal(menu.style.left, '6px');
   assert.equal(menu.children.length, 1);
   assert.equal(menu.children[0].children[0].title, name);
   menu.children[0].events.click({ preventDefault() {}, stopPropagation() {} });
   assert.equal(filters.model, name);
   assert.equal(filters.modelExact, true);
+});
+
+test('折行时按实际行顶定位，跨过窗口后才按单行留白计算', () => {
+  const { virtualRowAnchor } = channelFilters();
+  const rows = [400, 440, 600].map((offsetTop, i) => ({ offsetTop, offsetHeight: i === 1 ? 160 : 40 }));
+  for (const [top, first, inset] of [[85, 2, 5], [585, 11, 145], [601, 12, 1], [725, 15, 5]]) {
+    assert.deepEqual({ ...virtualRowAnchor(rows, 10, top, 40) }, { first, inset });
+  }
 });
 
 test('摘要只挂载预览；弹层滚动覆盖全部模型，搜索含行内项及末项', t => {
@@ -100,16 +125,25 @@ test('摘要只挂载预览；弹层滚动覆盖全部模型，搜索含行内�
   const copied = [];
   const saved = global.window;
   t.after(() => { global.window = saved; });
-  global.window = { t: key => key, copyToClipboard: async name => copied.push(name) };
+  global.window = { virtualRowAnchor: channelFilters().virtualRowAnchor, innerWidth: 1024, t: key => key, copyToClipboard: async name => copied.push(name) };
   const input = { value: '', focus() {}, addEventListener(type, handler) { this[type] = handler; } };
   const count = {};
-  const list = { classList: { toggle() {} }, style: {} };
+  const list = {
+    classList: { toggle() {} }, style: {},
+    get children() {
+      return Array.from({ length: 40 }, (_, i) => ({ offsetTop: parseFloat(this.style.paddingTop) + i * 32, offsetHeight: 28 }));
+    }
+  };
   const results = {
     style: { setProperty(key, value) { this[key] = value; } },
     querySelector: () => list, addEventListener(type, handler) { this[type] = handler; }
   };
   const nodes = { input, '[role="status"]': count, '.ch-model-results': results };
-  mountChannelModelSearch({ querySelector: selector => nodes[selector] }, names);
+  const popover = {
+    querySelector: selector => nodes[selector], style: {}, getBoundingClientRect: () => ({ right: 1100 })
+  };
+  mountChannelModelSearch(popover, names);
+  assert.equal(popover.style.left, '-100px');
   const height = parseFloat(results.style['--model-row-height']);
   const chips = () => Array.from(list.innerHTML.matchAll(/data-model="([^"]+)"/g), m => m[1]);
   const seen = new Set();

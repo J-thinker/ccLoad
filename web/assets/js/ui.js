@@ -1866,6 +1866,35 @@ window.WebAuth = window.WebAuth || {
 // ============================================================
 (function () {
   /**
+   * @brief 屏外按单行留白，窗口内按实际行顶二分定位，避免折行后换窗跳过候选。
+   * @param rows 当前挂载的行，其 offsetParent 必须是滚动容器。
+   * @param start 首行在结果集中的索引。
+   * @param top 容器已滚动的像素数。
+   * @param height 屏外单行占位高度，含行间距。
+   * @return 首个可见行的索引和行内像素偏移。
+   */
+  function virtualRowAnchor(rows, start, top, height) {
+    const last = rows[rows.length - 1];
+    const bottom = last.offsetTop + Math.max(height, last.offsetHeight);
+    if (top >= bottom) {
+      const delta = top - bottom;
+      return { first: start + rows.length + Math.floor(delta / height), inset: delta % height };
+    }
+    if (top < rows[0].offsetTop) {
+      return { first: Math.floor(top / height), inset: top % height };
+    }
+    let lo = 0;
+    let hi = rows.length;
+    while (hi - lo > 1) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (rows[mid].offsetTop <= top) lo = mid;
+      else hi = mid;
+    }
+    return { first: start + lo, inset: top - rows[lo].offsetTop };
+  }
+  window.virtualRowAnchor = virtualRowAnchor;
+
+  /**
    * @brief 创建可搜索下拉选择框
    * @param {Object} config - 配置对象
    * @param {HTMLElement|string} [config.container] - 容器元素或ID（生成模式必需）
@@ -1882,7 +1911,7 @@ window.WebAuth = window.WebAuth || {
    * @param {boolean} [config.allowCustomInput] - 允许提交非下拉选项的自定义输入
    * @param {boolean} [config.commitEmptyAsFirst] - 输入为空回车/失焦时提交第一项（通常为“全部”），覆盖默认的取消/恢复行为
    * @param {boolean} [config.showAllOptionsOnOpen] - 打开时先展示完整选项，开始输入后再按关键字过滤
-   * @param {boolean} [config.virtualRows] - 仅用于等高单行候选；选项变化后须调用 refresh
+   * @param {boolean} [config.virtualRows] - 仅用于纯文本候选；选项变化后须调用 refresh
    * @param {number} [config.dropdownMinWidth] - 下拉面板最小宽度；选项带 description 时用于避免说明文字过度折行
    * @returns {Object} 组件实例
    */
@@ -1958,27 +1987,22 @@ window.WebAuth = window.WebAuth || {
     input.setAttribute('aria-expanded', 'false');
     dropdown.setAttribute('role', 'listbox');
 
-    // 仅等高文本列表复用一次展开期间的选项；动态图文菜单仍实时读取。
+    // 仅虚拟文本列表复用一次展开期间的选项；动态图文菜单仍实时读取。
     const rowHeight = 40;
     const windowSize = 40;
     let options = null;
     let matches = [];
     let windowStart = -1;
-    let estimatedWidth = 0;
+    let windowWidth = 0;
     if (virtualRows) dropdown.classList.add('filter-dropdown--virtual');
 
     /**
-     * @brief 虚拟列表按选项快照估算一次宽度，避免逐行测量和滚动时跳宽。
+     * @brief 虚拟列表复用选项快照，滚动时只渲染当前窗口。
      * @return 当前候选全集，非虚拟菜单仍实时读取。
      */
     function getOptions() {
       if (!virtualRows) return readOptions();
-      if (!options) {
-        options = readOptions();
-        const longest = options.reduce((max, item) => Math.max(max, String(item.label).length), 0);
-        // 按常见英文模型名估算字宽，加上内边距和滚动条；低估时仍可横向滚动。
-        estimatedWidth = longest * 8 + 48;
-      }
+      if (!options) options = readOptions();
       return options;
     }
     let activeIndex = -1;
@@ -2156,12 +2180,14 @@ window.WebAuth = window.WebAuth || {
 
     /**
      * @brief 查询变化时从头显示；滚动与键盘导航复用已过滤的全集。
-     * @param reuse 是否保留当前查询和滚动位置。
+     * @param first 滚动或键盘定位的目标行；省略时重新过滤。
+     * @param inset 已滚入目标行的像素数，换窗后保留行内位置。
      */
-    function renderDropdown(reuse = false) {
+    function renderDropdown(first, inset = 0) {
       if (dropdown.dataset.open !== '1') return;
 
-      if (!reuse) {
+      if (first === undefined) {
+        windowWidth = 0;
         matches = getDropdownItems();
         if (virtualRows) dropdown.scrollTop = dropdown.scrollLeft = 0;
       }
@@ -2169,7 +2195,7 @@ window.WebAuth = window.WebAuth || {
       const virtual = virtualRows && items.length > windowSize;
       // 640px 的菜单最多显示 16 行，以 8 行为步长预留上下缓冲区。
       windowStart = virtual ? Math.max(0, Math.min(items.length - windowSize,
-        Math.floor(dropdown.scrollTop / rowHeight / 8) * 8 - 8)) : 0;
+        Math.floor((first ?? 0) / 8) * 8 - 8)) : 0;
       const end = virtual ? windowStart + windowSize : items.length;
       dropdown.innerHTML = '';
 
@@ -2185,7 +2211,7 @@ window.WebAuth = window.WebAuth || {
         row.dataset.value = item.value;
         row.dataset.index = String(idx);
         if (virtual) {
-          row.style.height = `${rowHeight}px`;
+          row.style.minHeight = `${rowHeight}px`;
           row.setAttribute('aria-setsize', String(items.length));
           row.setAttribute('aria-posinset', String(idx + 1));
           if (idx === windowStart) row.style.marginTop = `${idx * rowHeight}px`;
@@ -2250,15 +2276,26 @@ window.WebAuth = window.WebAuth || {
       } else {
         input.removeAttribute('aria-activedescendant');
       }
+      if (first !== undefined) {
+        positionDropdown();
+        const row = dropdown.children[first - windowStart];
+        dropdown.scrollTop = row.offsetTop + inset;
+      }
     }
 
     if (virtualRows) dropdown.addEventListener('scroll', () => {
       if (dropdown.dataset.open !== '1' || matches.length <= windowSize) return;
-      const first = Math.floor(dropdown.scrollTop / rowHeight);
-      if ((first < windowStart + 4 && windowStart > 0) ||
-          (first > windowStart + 20 && windowStart + windowSize < matches.length)) {
-        renderDropdown(true);
-      }
+      const rows = dropdown.children;
+      const top = dropdown.scrollTop;
+      if ((windowStart === 0 || top >= rows[4].offsetTop) &&
+          (windowStart + windowSize === matches.length || top < rows[21].offsetTop)) return;
+
+      const atEnd = top + dropdown.clientHeight >= dropdown.scrollHeight - 1;
+      const { first, inset } = virtualRowAnchor(rows, windowStart, top, rowHeight);
+      renderDropdown(Math.min(first, matches.length - 1), inset);
+      // 拖到边界后，新挂载的折行可能改变总高度，仍保持贴边。
+      if (atEnd) dropdown.scrollTop = dropdown.scrollHeight;
+      else if (top === 0) dropdown.scrollTop = 0;
     });
 
     /**
@@ -2272,8 +2309,16 @@ window.WebAuth = window.WebAuth || {
       const viewportWidth = window.innerWidth || 0;
       const availableWidth = Math.max(0, viewportWidth - margin * 2);
       const baseWidth = Math.min(Math.max(rect.width, dropdownMinWidth), availableWidth);
-      let contentWidth = Math.max(baseWidth, estimatedWidth);
-      if (!virtualRows) {
+      let contentWidth = baseWidth;
+      if (virtualRows) {
+        // max-content 由浏览器按已挂载的文本、字重、内边距和滚动条排版。
+        // 只读一次整栏宽度，同一查询滚动时只扩不缩，避免指针下的菜单来回移动。
+        dropdown.style.minWidth = `${Math.min(availableWidth, Math.max(baseWidth, windowWidth))}px`;
+        dropdown.style.maxWidth = `${availableWidth}px`;
+        dropdown.style.width = 'max-content';
+        windowWidth = dropdown.getBoundingClientRect().width;
+        contentWidth = Math.max(baseWidth, windowWidth);
+      } else {
         dropdown.style.width = `${Math.ceil(baseWidth)}px`;
         // 只按标题扩宽，说明文字仍可折行；计入图标、内边距和滚动条。
         const chromeWidth = dropdown.offsetWidth - dropdown.clientWidth;
@@ -2289,7 +2334,7 @@ window.WebAuth = window.WebAuth || {
       const width = Math.min(Math.ceil(contentWidth), availableWidth);
       const left = Math.max(margin, Math.min(rect.left, viewportWidth - margin - width));
       dropdown.style.left = `${Math.round(left)}px`;
-      dropdown.style.width = `${Math.round(width)}px`;
+      if (!virtualRows) dropdown.style.width = `${Math.round(width)}px`;
       dropdown.style.top = `${Math.round(rect.bottom + margin)}px`;
 
       // 高度受视口约束：下方放不下且上方更宽裕时向上展开，超出部分由 overflow 滚动
@@ -2355,8 +2400,7 @@ window.WebAuth = window.WebAuth || {
       if (!virtualRows) {
         renderDropdown();
       } else if (activeIndex < windowStart || activeIndex >= windowStart + windowSize) {
-        dropdown.scrollTop = activeIndex * rowHeight;
-        renderDropdown(true);
+        renderDropdown(activeIndex);
       } else {
         dropdown.querySelector('.filter-dropdown-item.active')?.classList.remove('active');
         const row = dropdown.children[activeIndex - windowStart];
