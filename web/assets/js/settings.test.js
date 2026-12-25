@@ -480,6 +480,7 @@ async function loadSettingsPage(t, settings, inputValues, { filterModels = [], r
   const privacyPreviews = [];
 
   global.window = {
+    addEventListener() {},
     matchMedia: () => ({ matches: false, addEventListener() {} }),
     t(key, params = {}) {
       if (key === 'settings.msg.confirmSave') return confirmMessage;
@@ -550,6 +551,7 @@ async function loadSettingsPage(t, settings, inputValues, { filterModels = [], r
   global.showError = (error) => { errors.push(error); };
   global.showSuccess = (message) => { successes.push(message); };
   global.fetchDataWithAuth = async (url, options) => {
+    if (url === "/admin/api-key") return options.method === "POST" ? { enabled: true, key: "test-secret" } : { enabled: false };
     requests.push({ url, options });
     if (url.startsWith('/admin/model-pricing?')) {
       return new Promise((resolve) => {
@@ -2562,4 +2564,27 @@ test('reasoning apply rejects oversized custom snapshots even when every individ
   assert.equal(page.hasUnsavedChanges(), false);
   assert.equal(page.reasoningError.hidden, false);
   assert.equal(page.reasoningModal.attributes.get('aria-hidden'), 'false');
+});
+
+test('管理密钥仅生成时显示，关闭清空，轮换与吊销需确认', async (t) => {
+  const extraElements = Object.fromEntries(['rotate', 'revoke', 'status', 'result', 'value', 'copy', 'dismiss']
+    .map(name => [`admin-key-${name}`, { select() {} }]));
+  const page = await loadSettingsPage(t, [], {}, { extraElements });
+  const rotate = extraElements['admin-key-rotate'];
+  const revoke = extraElements['admin-key-revoke'];
+  const value = extraElements['admin-key-value'];
+  assert.equal(revoke.hidden, true);
+  await rotate.onclick();
+  assert.equal(value.value, 'test-secret');
+  extraElements['admin-key-dismiss'].onclick();
+  assert.equal(value.value, '');
+  await rotate.onclick();
+  assert.equal(value.value, '');
+  await revoke.onclick();
+  assert.equal(revoke.hidden, false);
+  assert.equal(page.prompts.length, 2);
+  page.setAllowSave(true);
+  await revoke.onclick();
+  assert.equal(revoke.hidden, true);
+  assert.equal(page.hasUnsavedChanges(), false);
 });
