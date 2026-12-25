@@ -685,9 +685,15 @@
             <div class="oauth-field">
               <label for="oauthCredentialImportInput" data-i18n="channels.oauth.credentialFiles">凭证文件</label>
               <input id="oauthCredentialImportInput" name="credential_files" type="file" class="form-input"
-                accept=".json,.txt,.zip,.tar.gz,.tgz,application/json,text/plain,application/zip,application/gzip,application/x-gzip" multiple required aria-describedby="oauthCredentialImportHint oauthCredentialImportStatus" />
+                accept=".json,.txt,.zip,.tar.gz,.tgz,application/json,text/plain,application/zip,application/gzip,application/x-gzip" multiple aria-describedby="oauthCredentialImportHint oauthCredentialImportStatus" />
               <p id="oauthCredentialImportHint" class="oauth-field-hint"
                 data-i18n="channels.oauth.credentialFilesHint">支持同时选择 JSON、TXT、ZIP、tar.gz 或 tgz 文件；JSON/TXT 可包含 CLIProxyAPI 或 Sub2API 聚合凭证。</p>
+            </div>
+            <div class="oauth-field">
+              <label for="oauthCredentialImportText" data-i18n="channels.oauth.credentialText">粘贴凭证 JSON</label>
+              <textarea id="oauthCredentialImportText" class="form-input oauth-url" rows="5" autocomplete="off"
+                autocapitalize="none" spellcheck="false" aria-describedby="oauthCredentialTextHint oauthCredentialImportStatus"></textarea>
+              <p id="oauthCredentialTextHint" class="oauth-field-hint" data-i18n="channels.oauth.credentialTextHint">可粘贴单个凭证、多个 JSON 对象或聚合凭证。已选文件会一并导入。</p>
             </div>
             <div class="oauth-actions">
               <button type="button" class="btn btn-secondary" data-action="close-oauth-import"

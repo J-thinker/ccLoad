@@ -865,8 +865,13 @@ function openOAuthCredentialImportDialog(trigger = null) {
   return true;
 }
 
+/**
+ * @brief 关闭导入对话框，清除粘贴的凭证并恢复触发按钮焦点。
+ */
 function closeOAuthCredentialImportDialog() {
   const dialog = document.getElementById('oauthCredentialImportDialog');
+  const text = document.getElementById('oauthCredentialImportText');
+  if (text) text.value = '';
   if (dialog?.open) dialog.close();
   const trigger = oauthCredentialImportDialogTrigger;
   oauthCredentialImportDialogTrigger = null;
@@ -1863,6 +1868,42 @@ async function restartOAuth(provider, button) {
   } finally {
     if (button) button.disabled = false;
   }
+}
+
+/**
+ * @brief 将粘贴的对象序列或对象数组拆成文件，保留原文，由导入任务解析凭证和聚合包。
+ * @param text 已去除首尾空白的 JSON 文本
+ * @return 按粘贴顺序排列的文件；格式无效时返回 null
+ */
+function pastedOAuthCredentialFiles(text) {
+  const array = text.startsWith('[');
+  if (array && !text.endsWith(']')) return null;
+  const source = array ? text.slice(1, -1) : text;
+  const files = [];
+  let depth = 0;
+  let start = 0;
+  let end = 0;
+  // 跳过字符串中的花括号，只在最外层对象结束时切分。
+  for (const match of source.matchAll(/"(?:\\.|[^"\\])*"|[{}]/g)) {
+    if (match[0] === '{') {
+      if (depth++ === 0) {
+        start = match.index;
+        if (source.slice(end, start).trim() !== (array && files.length ? ',' : '')) return null;
+      }
+    } else if (match[0] === '}') {
+      if (--depth < 0) return null;
+      if (depth !== 0) continue;
+      end = match.index + 1;
+      const raw = source.slice(start, end);
+      try {
+        JSON.parse(raw);
+      } catch {
+        return null;
+      }
+      files.push(new File([raw], `paste-${files.length + 1}.json`, { type: 'application/json' }));
+    }
+  }
+  return files.length && !source.slice(end).trim() ? files : null;
 }
 
 async function importOAuthCredentials(
@@ -3267,6 +3308,7 @@ function setupOAuthActions() {
   const importProviderSelect = document.getElementById('oauthImportProviderSelect');
   const importPriorityIncrementSelect = document.getElementById('oauthImportPriorityIncrement');
   const importInput = document.getElementById('oauthCredentialImportInput');
+  const importText = document.getElementById('oauthCredentialImportText');
   const importSubmitButton = document.getElementById('oauthCredentialImportSubmit');
   const credentialCopyButton = document.getElementById('codexCredentialCopyButton');
   const credentialRefreshButton = document.getElementById('codexCredentialRefreshButton');
@@ -3836,10 +3878,20 @@ function setupOAuthActions() {
   if (importForm && importProviderSelect && importPriorityIncrementSelect && importInput && importSubmitButton && !importForm.dataset.bound) {
     importForm.addEventListener('submit', async event => {
       event.preventDefault();
+      const text = importText?.value.trim();
+      const pasted = text ? pastedOAuthCredentialFiles(text) : [];
+      if (!pasted || (!pasted.length && !importInput.files.length)) {
+        resetOAuthCredentialImportProgress();
+        setOAuthCredentialImportStatus(window.t(pasted
+          ? 'channels.oauth.credentialInputRequired'
+          : 'channels.oauth.credentialTextInvalid'), 'error');
+        importText?.focus();
+        return;
+      }
       importProviderSelect.disabled = true;
       importPriorityIncrementSelect.disabled = true;
       await importOAuthCredentials(
-        importInput.files,
+        [...importInput.files, ...pasted],
         importSubmitButton,
         fetchWithAuth,
         importProviderSelect.value,

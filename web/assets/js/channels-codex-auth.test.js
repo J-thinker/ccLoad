@@ -1913,10 +1913,9 @@ test('OAuth credential import dialog defaults to automatic detection with priori
   }
 });
 
-test('completed OAuth credential import keeps the dialog open for result review', async () => {
+test('OAuth credential dialog submits files and pasted JSON through the same import job', async () => {
   const previousDocument = global.document;
   const previousWindow = global.window;
-  const previousFormData = global.FormData;
   const previousFetch = global.fetchWithAuth;
   const previousReload = global.reloadChannelsList;
   const makeTarget = properties => ({
@@ -1932,7 +1931,8 @@ test('completed OAuth credential import keeps the dialog open for result review'
   const form = makeTarget({});
   const provider = { value: 'auto', disabled: false };
   const priority = { value: '10', disabled: false };
-  const input = { files: [{ name: 'one.json' }] };
+  const input = { files: [new File(['{}'], 'one.json')] };
+  const text = { value: '', focus() {} };
   const submit = { disabled: false };
   const elements = new Map([
     ['oauthCredentialImportDialog', dialog],
@@ -1940,6 +1940,7 @@ test('completed OAuth credential import keeps the dialog open for result review'
     ['oauthImportProviderSelect', provider],
     ['oauthImportPriorityIncrement', priority],
     ['oauthCredentialImportInput', input],
+    ['oauthCredentialImportText', text],
     ['oauthCredentialImportSubmit', submit],
     ['oauthCredentialImportStatus', { textContent: '', hidden: true, dataset: {} }],
     ['oauthCredentialImportProgress', { hidden: true }],
@@ -1950,18 +1951,16 @@ test('completed OAuth credential import keeps the dialog open for result review'
     ['oauthCredentialImportErrors', { hidden: true }],
     ['oauthCredentialImportErrorList', { replaceChildren() {}, append() {} }]
   ]);
-  class FakeFormData { append() {} }
-  global.FormData = FakeFormData;
   global.document = {
     getElementById: id => elements.get(id) || null,
     querySelectorAll: () => [],
     createElement: () => ({ textContent: '' })
   };
   global.window = { t: key => key, showSuccess() {}, showError() {} };
-  let requestCount = 0;
-  global.fetchWithAuth = async () => {
-    requestCount++;
-    const data = requestCount === 1
+  const uploads = [];
+  global.fetchWithAuth = async (url, options) => {
+    if (options?.body) uploads.push(options.body.getAll('files'));
+    const data = options?.body
       ? { job_id: 'ocij-dialog', total: 1 }
       : {
           job_id: 'ocij-dialog', status: 'succeeded', processed: 1, total: 1,
@@ -1976,10 +1975,48 @@ test('completed OAuth credential import keeps the dialog open for result review'
     await form.listeners.submit({ preventDefault() {} });
     assert.equal(dialog.open, true);
     assert.equal(dialog.closeCalls, 0);
+    assert.equal(uploads[0][0].name, 'one.json');
+
+    input.files = [];
+    const single = JSON.stringify({ type: 'codex', access_token: 'a"}{b' });
+    const bundle = JSON.stringify({
+      type: 'sub2api-data', version: 1,
+      accounts: ['first', 'second'].map(id => ({
+        platform: 'openai', type: 'oauth', credentials: { account_id: id, access_token: id }
+      }))
+    }, null, 2);
+    for (const [value, expected] of [
+      [single, [single]], [bundle, [bundle]],
+      [`${single}\n${bundle}`, [single, bundle]], [`[${single},${single}]`, [single, single]]
+    ]) {
+      text.value = value;
+      const before = uploads.length;
+      await form.listeners.submit({ preventDefault() {} });
+      assert.equal(uploads.length, before + 1);
+      assert.deepEqual(await Promise.all(uploads.at(-1).map(file => file.text())), expected);
+      assert.equal(elements.get('oauthCredentialImportStatus').textContent, 'channels.oauth.importSummary');
+      assert.equal(elements.get('oauthCredentialImportProgress').hidden, false);
+    }
+
+    const before = uploads.length;
+    for (const value of ['  ', 'not JSON', '{bad}', `${single} garbage`, `${single} {`]) {
+      text.value = value;
+      await form.listeners.submit({ preventDefault() {} });
+      assert.equal(uploads.length, before);
+      assert.equal(elements.get('oauthCredentialImportStatus').textContent,
+        value.trim() ? 'channels.oauth.credentialTextInvalid' : 'channels.oauth.credentialInputRequired');
+      assert.equal(elements.get('oauthCredentialImportProgress').hidden, true);
+    }
+
+    input.files = [new File(['{}'], 'one.json')];
+    text.value = single;
+    await form.listeners.submit({ preventDefault() {} });
+    assert.deepEqual(uploads.at(-1).map(file => file.name), ['one.json', 'paste-1.json']);
+    dialog.listeners.cancel({ preventDefault() {} });
+    assert.equal(text.value, '');
   } finally {
     global.document = previousDocument;
     global.window = previousWindow;
-    global.FormData = previousFormData;
     global.fetchWithAuth = previousFetch;
     global.reloadChannelsList = previousReload;
   }
