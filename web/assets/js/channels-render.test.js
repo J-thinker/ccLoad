@@ -120,6 +120,27 @@ test('OAuth 计划徽标支持 Antigravity paidTier 并转义内容', () => {
   }
 });
 
+test('Codex 额度窗口旁仅在凭证提供订阅到期时间时显示日期', (t) => {
+  const previousWindow = global.window;
+  t.after(() => { global.window = previousWindow; });
+  global.window = { t: key => key === 'channels.oauth.subscriptionExpires' ? '订阅到期' : key };
+  const channel = {
+    id: 93, auth_type: 'codex_oauth',
+    oauth_usage: {
+      provider: 'codex',
+      windows: [{ kind: 'primary', remaining_percent: 25, limit_window_seconds: 18000 }],
+      subscription_active_until: '2027-01-15T23:30:00Z'
+    }
+  };
+  const html = buildOAuthUsageStatusHtml(channel);
+  assert.match(html, /role="progressbar"/);
+  assert.match(html, /订阅到期 2027-01-15<\/div>/);
+  delete channel.oauth_usage.subscription_active_until;
+  const withoutExpiry = buildOAuthUsageStatusHtml(channel);
+  assert.match(withoutExpiry, /role="progressbar"/);
+  assert.doesNotMatch(withoutExpiry, /订阅到期|ch-oauth-usage__credits-summary/);
+});
+
 test('Codex 额度重置保留操作绑定、禁用状态和错误转义', () => {
   const previousWindow = global.window;
   const previousGetUsageState = global.getOAuthUsageState;

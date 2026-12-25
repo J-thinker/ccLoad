@@ -2090,6 +2090,7 @@ window.I18N_LOCALES['zh-CN'] = {
   'channels.oauth.usageFailed': '额度刷新失败',
   'channels.oauth.credentialRefreshUnsupported': '当前渠道不支持刷新凭证',
   'channels.oauth.usageInvalid': '额度响应无效',
+  'channels.oauth.subscriptionExpires': '订阅到期',
   'channels.oauth.usageWeekly': '周限额',
   'channels.oauth.usageMonthly': '月限额',
   'channels.oauth.usageDays': '{count}天额度',

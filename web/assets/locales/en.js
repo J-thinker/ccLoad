@@ -2090,6 +2090,7 @@ window.I18N_LOCALES['en'] = {
   'channels.oauth.usageFailed': 'Quota refresh failed',
   'channels.oauth.credentialRefreshUnsupported': 'This channel does not support credential refresh.',
   'channels.oauth.usageInvalid': 'Invalid quota response',
+  'channels.oauth.subscriptionExpires': 'Subscription expires',
   'channels.oauth.usageWeekly': 'Weekly quota',
   'channels.oauth.usageMonthly': 'Monthly quota',
   'channels.oauth.usageDays': '{count}-day quota',

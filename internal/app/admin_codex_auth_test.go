@@ -6746,6 +6746,7 @@ func TestHandleOAuthUsageReturnsCodexQuotaWithoutLeakingCredential(t *testing.T)
 		Type: "codex", AccessToken: "at-quota-secret", RefreshToken: "rt-quota-secret",
 		Expired:        time.Now().UTC().Add(7 * 24 * time.Hour).Format(time.RFC3339),
 		AccountID:      "account-quota",
+		IDToken:        codexTestIDToken(t, "quota@example.com", "account-quota"),
 		PlanType:       "plus",
 		AccountFedRAMP: true,
 	}
@@ -6833,6 +6834,9 @@ func TestHandleOAuthUsageReturnsCodexQuotaWithoutLeakingCredential(t *testing.T)
 	if response.Data.Provider != codexauth.ChannelType || response.Data.PlanType != "pro" || len(response.Data.Windows) != 3 {
 		t.Fatalf("usage summary = %#v", response.Data)
 	}
+	if until := response.Data.SubscriptionActiveUntil; until == nil || until.Format(time.RFC3339) != codexTestSubscriptionActiveUntil {
+		t.Fatalf("Codex subscription expiry = %v", until)
+	}
 	primaryQuotaCost := response.Data.QuotaCostUsage.FindWindow("codex|primary")
 	if primaryQuotaCost == nil || primaryQuotaCost.StandardCostMicroUSD != 0 ||
 		len(response.Data.QuotaCostUsage.Windows) != 3 {
@@ -6863,6 +6867,30 @@ func TestHandleOAuthUsageReturnsCodexQuotaWithoutLeakingCredential(t *testing.T)
 		list.Data[0].OAuthUsage.RateLimitResetCredits == nil ||
 		list.Data[0].OAuthUsage.RateLimitResetCredits.AvailableCount != 2 {
 		t.Fatalf("persisted Codex usage = %+v", list.Data)
+	}
+	if until := list.Data[0].OAuthUsage.SubscriptionActiveUntil; until == nil || !until.Equal(*response.Data.SubscriptionActiveUntil) {
+		t.Fatalf("listed Codex subscription expiry = %v", until)
+	}
+	cfg, err := store.GetConfig(t.Context(), channel.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := codexauth.ParseCredential([]byte(cfg.OAuthCredential))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(stored.OAuthUsage), "subscription_active_until") {
+		t.Fatal("subscription expiry must not be persisted in usage snapshots")
+	}
+	// 即使快照带有旧日期，当前凭证缺失该声明时也不能沿用。
+	stored.IDToken = ""
+	stored.OAuthUsage = bytes.Replace(stored.OAuthUsage, []byte(`"summary":{`), []byte(`"summary":{"subscription_active_until":"2027-01-15T00:00:00Z",`), 1)
+	cfg.OAuthCredential, err = stored.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if usage := channelOAuthMetadataFromCredential(cfg).oauthUsage; usage == nil || usage.SubscriptionActiveUntil != nil {
+		t.Fatalf("usage without current subscription claim = %+v", usage)
 	}
 }
 

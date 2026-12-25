@@ -211,7 +211,8 @@ type oauthUsageWindow struct {
  * @details 保留原生积分与未知值，不将积分解释为 token。
  */
 type oauthUsageSummary struct {
-	zaiIdentity [32]byte ///< 实际 ZAI 采样身份，仅供回写校验，不持久化。
+	SubscriptionActiveUntil *time.Time `json:"subscription_active_until,omitempty"` ///< Codex 当前凭证的订阅到期时间，仅用于展示。
+	zaiIdentity             [32]byte   ///< 实际 ZAI 采样身份，仅供回写校验，不持久化。
 	// 请求元数据来自实际使用的凭证，不持久化，也不暴露给客户端。
 	codexAccountID   string
 	codexRequestedAt time.Time
@@ -1773,6 +1774,15 @@ func (s *Server) persistOAuthUsage(
 			}
 		}
 		persisted, _, persistedRequestAt := persistedOAuthUsage(state.oauthUsage, summary.Provider)
+		var subscriptionUntil *time.Time
+		if state.codexSubscriptionUntil != nil {
+			if until, ok := state.codexSubscriptionUntil(); ok {
+				subscriptionUntil = &until
+			}
+			if persisted != nil {
+				persisted.SubscriptionActiveUntil = subscriptionUntil
+			}
+		}
 		if state.restartQuotaEpoch != nil {
 			epoch := state.quotaCostUsage.EpochTime()
 			stale := requestedAt.Before(epoch) || sampledAt.Before(epoch) ||
@@ -1813,6 +1823,7 @@ func (s *Server) persistOAuthUsage(
 		}
 		storedSummary := *summary
 		storedSummary.QuotaCostUsage = nil
+		storedSummary.SubscriptionActiveUntil = nil
 		if state.provider == antigravityauth.ChannelType && persisted != nil {
 			storedSummary.Windows = keepAntigravityQuotaWindows(summary.Windows, persisted.Windows, sampledAt)
 		}
@@ -1855,6 +1866,7 @@ func (s *Server) persistOAuthUsage(
 		if nextQuotaCostUsage != nil {
 			costs = s.loadOAuthQuotaCostViews(ctx, map[int64]*oauthcost.Usage{currentCfg.ID: nextQuotaCostUsage}, sampledAt)[currentCfg.ID]
 		}
+		storedSummary.SubscriptionActiveUntil = subscriptionUntil
 		return attachOAuthQuotaCostUsage(&storedSummary, costs), nil
 	}
 }

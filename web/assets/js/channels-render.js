@@ -1727,10 +1727,12 @@ function buildOAuthUsageStatusHtml(channel) {
     : '';
   // 体验套餐不随付费窗口折叠，未生效状态和时间必须直接可见。
   const windowRows = buildOAuthUsageRowsHtml(channel.id, rows);
+  const subscriptionDate = isCodex && String(state.data?.subscription_active_until || '').match(/^\d{4}-\d{2}-\d{2}/)?.[0];
   const paidName = state.data?.zai_plans?.paid_name || window.t('channels.zai.paidPlan');
   return `<div class="ch-oauth-usage">
     ${isZAI && rows.length ? `<section class="ch-oauth-usage__plan" aria-label="${escapeChannelRefreshText(paidName)}">
       <div class="ch-oauth-usage__plan-name" title="${escapeChannelRefreshText(paidName)}">${escapeChannelRefreshText(paidName)}</div>${windowRows}</section>` : windowRows}
+    ${subscriptionDate ? `<div class="ch-oauth-usage__credits-summary">${escapeChannelRefreshText(window.t('channels.oauth.subscriptionExpires'))} ${subscriptionDate}</div>` : ''}
     ${zaiRows.join('')}
     ${anthropicCreditsHtml}
     ${isCodex ? (buildCodexResetCreditsHtml(state.data, state, channel.id) || buildCodexPurchasedCreditsHtml(state.data)) : ''}

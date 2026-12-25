@@ -22,14 +22,18 @@ import (
 	"ccLoad/internal/zaiauth"
 )
 
+/**
+ * @brief 额度回写时从当前凭证提取的状态与操作。
+ */
 type oauthUsageCredentialState struct {
-	accountID         string
-	restartQuotaEpoch func(time.Time) *oauthcost.Usage
-	provider          string
-	authType          string
-	oauthUsage        json.RawMessage
-	quotaCostUsage    *oauthcost.Usage
-	encode            func(json.RawMessage, *oauthcost.Usage) (string, error)
+	codexSubscriptionUntil func() (time.Time, bool) ///< 只在组装额度响应时解码当前 ID token。
+	accountID              string
+	restartQuotaEpoch      func(time.Time) *oauthcost.Usage
+	provider               string
+	authType               string
+	oauthUsage             json.RawMessage
+	quotaCostUsage         *oauthcost.Usage
+	encode                 func(json.RawMessage, *oauthcost.Usage) (string, error)
 }
 
 // tracksQuotaCost 与存储层事务读同一份真值表，避免两边各写一份 switch 后
@@ -114,7 +118,8 @@ func parseOAuthUsageCredentialState(cfg *model.Config) (*oauthUsageCredentialSta
 		return &oauthUsageCredentialState{
 			provider: codexauth.ChannelType, authType: model.AuthTypeCodexOAuth,
 			oauthUsage: credential.OAuthUsage, quotaCostUsage: credential.QuotaCostUsage,
-			accountID: credential.AccountID,
+			accountID:              credential.AccountID,
+			codexSubscriptionUntil: credential.SubscriptionActiveUntil,
 			restartQuotaEpoch: func(at time.Time) *oauthcost.Usage {
 				credential.RestartQuotaEpochFromPoll(at)
 				return credential.QuotaCostUsage

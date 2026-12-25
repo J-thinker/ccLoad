@@ -819,6 +819,9 @@ func channelOAuthMetadataFromCredential(cfg *model.Config) channelOAuthMetadata 
 	if until, ok := credential.SubscriptionActiveUntil(); ok {
 		metadata.subscriptionActiveUntil = &until
 	}
+	if usage != nil {
+		usage.SubscriptionActiveUntil = metadata.subscriptionActiveUntil
+	}
 	return metadata
 }
 
