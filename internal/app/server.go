@@ -1961,7 +1961,12 @@ func (s *Server) setupWebRoutes(r *gin.Engine) {
 
 	// 需要身份验证的admin APIs（使用Token认证）
 	admin := r.Group("/admin", ZstdMiddleware())
-	admin.Use(s.authService.RequireAdminAuth())
+	// 密钥生命周期仅允许网页登录的管理员操作。
+	webAdmin := admin.Group("", s.authService.RequireAdminAuth())
+	webAdmin.GET("/api-key", s.handleAdminAPIKey)
+	webAdmin.POST("/api-key", s.handleAdminAPIKey)
+	webAdmin.DELETE("/api-key", s.handleAdminAPIKey)
+	admin.Use(s.authService.withAdminAPIKey(s.authService.RequireAdminAuth()))
 	{
 		// 渠道管理
 		admin.GET("/channels", s.HandleChannels)
@@ -2112,14 +2117,15 @@ func (s *Server) setupWebRoutes(r *gin.Engine) {
 
 	// Web 仪表盘只读 API。API Token 会话由服务端强制绑定 auth_token_id。
 	dashboard := r.Group("/dashboard", ZstdMiddleware())
+	reports := dashboard.Group("", s.authService.withAdminAPIKey(s.authService.RequireWebAuth()))
+	reports.GET("/logs", s.HandleErrors)
+	reports.GET("/stats", s.HandleStats)
 	dashboard.Use(s.authService.RequireWebAuth())
 	{
 		dashboard.GET("/session", s.authService.HandleWebSession)
 		dashboard.GET("/summary", s.HandleDashboardSummary)
-		dashboard.GET("/logs", s.HandleErrors)
 		dashboard.GET("/logs/bootstrap", s.HandleLogsBootstrap)
 		dashboard.GET("/metrics", s.HandleMetrics)
-		dashboard.GET("/stats", s.HandleStats)
 		dashboard.GET("/stats/filter-options", s.HandleStatsFilterOptions)
 		dashboard.GET("/models", s.HandleGetModels)
 		dashboard.GET("/channels", s.HandleDashboardChannels)

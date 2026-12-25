@@ -3,6 +3,11 @@ package config
 
 import "time"
 
+/**
+ * @brief 仅供管理 API 鉴权使用的内部摘要，空值表示未启用。
+ */
+const AdminAPIKeyHashSettingKey = "admin_api_key_hash"
+
 // OAuth 上游地址设置键。键名是用户可见配置契约，保持既有大小写。
 const (
 	APITokenLoginEnabledSettingKey = "api_token_login_enabled"

@@ -55,6 +55,7 @@ var internalSettingKeys = map[string]bool{
 	"TypeSafe_enabled":                     true,
 	"TypeSafe_api_key":                     true,
 	config.PrivacyPlaceholderKeySettingKey: true,
+	config.AdminAPIKeyHashSettingKey:       true,
 }
 
 func isHiddenSetting(key string) bool {
@@ -238,7 +239,7 @@ func (s *Server) AdminGetSetting(c *gin.Context) {
 
 	// 管理接口必须返回持久化后的最新值，不能复用等待重启的运行时缓存。
 	setting, err := s.configService.GetSettingFresh(c.Request.Context(), key)
-	if errors.Is(err, model.ErrSettingNotFound) || isHiddenSetting(key) {
+	if errors.Is(err, model.ErrSettingNotFound) || isHiddenSetting(key) || (setting != nil && isHiddenSetting(setting.Key)) {
 		RespondErrorMsg(c, http.StatusNotFound, fmt.Sprintf("setting not found: %s", key))
 		return
 	}
