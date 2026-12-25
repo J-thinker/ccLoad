@@ -2,6 +2,8 @@ const { saveZAIFreeFirst, syncZAIOptions } = require('./channels-zai.js');
 Object.assign(global, require('./channels-zai.js'));
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const vm = require('node:vm');
 global.isCredentialChannelAuthType = require('./channels-render.js').isCredentialChannelAuthType;
 global.channelShowsOAuthUsage = require('./channels-render.js').channelShowsOAuthUsage;
 
@@ -1282,13 +1284,13 @@ test('xAI credential import renders streamed item progress in the OAuth dialog',
     ['oauthAuthorizeButton', button],
     ['oauthSessionFields', { hidden: true }],
     ['oauthLoginDialogStatus', { textContent: '', hidden: true, dataset: {} }],
-    ['xaiCredentialImportProgress', progress],
-    ['xaiCredentialImportProgressBar', { max: 1, value: 0 }],
-    ['xaiCredentialImportProgressCounter', { textContent: '' }],
-    ['xaiCredentialImportProgressDetail', { textContent: '' }],
-    ['xaiCredentialImportProgressCounts', { textContent: '' }],
-    ['xaiCredentialImportErrors', { hidden: true }],
-    ['xaiCredentialImportErrorList', errorList]
+    ['oauthLoginDialogProgress', progress],
+    ['oauthLoginDialogProgressBar', { max: 1, value: 0 }],
+    ['oauthLoginDialogProgressCounter', { textContent: '' }],
+    ['oauthLoginDialogProgressDetail', { textContent: '' }],
+    ['oauthLoginDialogProgressCounts', { textContent: '' }],
+    ['oauthLoginDialogErrors', { hidden: true }],
+    ['oauthLoginDialogErrorList', errorList]
   ]);
   const previous = new Map();
   const setGlobal = (key, value) => {
@@ -1324,11 +1326,11 @@ test('xAI credential import renders streamed item progress in the OAuth dialog',
     setupOAuthActions();
     await form.listeners.submit({ preventDefault() {} });
 
-    assert.equal(elements.get('xaiCredentialImportProgress').hidden, false);
+    assert.equal(elements.get('oauthLoginDialogProgress').hidden, false);
     assert.equal(progress.focused, true);
-    assert.equal(elements.get('xaiCredentialImportProgressBar').max, 2);
-    assert.equal(elements.get('xaiCredentialImportProgressBar').value, 2);
-    assert.equal(elements.get('xaiCredentialImportErrors').hidden, false);
+    assert.equal(elements.get('oauthLoginDialogProgressBar').max, 2);
+    assert.equal(elements.get('oauthLoginDialogProgressBar').value, 2);
+    assert.equal(elements.get('oauthLoginDialogErrors').hidden, false);
     assert.equal(errorList.children.length, 1);
     assert.match(errorList.children[0].textContent, /#2/);
     assert.equal(reloads, 1);
@@ -1351,6 +1353,7 @@ test('closing and pagehide abort active OAuth secret submissions and clear brows
   const provider = { value: 'xai', disabled: false };
   const codexMethod = makeTarget({ value: 'oauth', disabled: false });
   const codexPersonalAccessToken = { value: '', removeAttribute() {}, setAttribute() {}, focus() {} };
+  const pasteInput = { value: '' };
   const method = makeTarget({ value: 'refresh_token' });
   const textarea = { value: 'rt-hanging', removeAttribute() {}, setAttribute() {}, focus() {} };
   const button = { disabled: false, setAttribute() {}, removeAttribute() {} };
@@ -1365,6 +1368,7 @@ test('closing and pagehide abort active OAuth secret submissions and clear brows
     ['oauthProviderSelect', provider],
     ['codexOAuthMethod', codexMethod],
     ['codexPersonalAccessToken', codexPersonalAccessToken],
+    ['oauthLoginCredentialText', pasteInput],
     ['xaiOAuthMethod', method],
     ['xaiCredentialValues', textarea],
     ['oauthAuthorizeButton', button],
@@ -1434,12 +1438,25 @@ test('closing and pagehide abort active OAuth secret submissions and clear brows
     assert.equal(codexPersonalAccessToken.value, '');
     assert.equal(reloads, 0);
 
+    dialog.open = true;
+    codexMethod.value = 'codex-mobile';
+    pasteInput.value = 'pending-mobile-rt';
+    const pasteSubmit = form.listeners.submit({ preventDefault() {} });
+    assert.equal(pasteInput.value, '');
+    assert.equal(codexMethod.disabled, true);
+    dialog.listeners.cancel({ preventDefault() {} });
+    await pasteSubmit;
+    assert.equal(signals[3]?.aborted, true);
+    assert.equal(reloads, 0);
+
     textarea.value = 'unsubmitted-secret';
     codexPersonalAccessToken.value = 'at-unsubmitted-secret';
+    pasteInput.value = 'unsubmitted-rt';
     pageListeners.pagehide();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(textarea.value, '');
     assert.equal(codexPersonalAccessToken.value, '');
+    assert.equal(pasteInput.value, '');
   } finally {
     for (const [key, descriptor] of previous) {
       if (descriptor === undefined) delete global[key];
@@ -1747,7 +1764,7 @@ test('OAuth login toolbar waits for explicit authorization after provider select
     ['xaiOAuthMethod', xaiMethod],
     ['xaiOAuthControls', { hidden: true }],
     ['xaiCredentialSecretField', secretField],
-    ['xaiCredentialImportProgress', xaiProgress],
+    ['oauthLoginDialogProgress', xaiProgress],
     ['xaiCredentialValues', { value: '', removeAttribute() {}, setAttribute() {} }],
     ['cursorOAuthControls', { hidden: true }],
     ['cursorAPIKeyField', { hidden: true }],
@@ -1873,6 +1890,197 @@ test('OAuth login toolbar waits for explicit authorization after provider select
     global.fetchDataWithAuth = previousFetch;
     global.reloadChannelsList = previousReload;
   }
+});
+
+/**
+ * @brief 仅取登录框实际标记，避免测试误用独立导入框的选项或进度节点。
+ */
+const oauthLoginHTML = readFileSync(require.resolve('../../channels.html'), 'utf8')
+  .match(/<dialog id="oauthLoginDialog"[\s\S]*?<\/dialog>/)[0];
+
+test('OAuth login offers five Codex methods and two Antigravity methods in both locales', () => {
+  const window = {};
+  for (const locale of ['zh-CN', 'en']) {
+    vm.runInNewContext(readFileSync(require.resolve(`../locales/${locale}.js`), 'utf8'), { window });
+  }
+  for (const [id, expected] of [
+    ['codexOAuthMethod', [
+      ['oauth', '浏览器 OAuth', 'Browser OAuth'],
+      ['personalAccessToken', 'Personal Access Token', 'Personal Access Token'],
+      ['codex', '手动 RT', 'Manual RT'],
+      ['codex-mobile', 'Mobile RT', 'Mobile RT'],
+      ['json', 'auth.json 粘贴', 'Paste auth.json']
+    ]],
+    ['antigravityOAuthMethod', [
+      ['oauth', '浏览器 OAuth', 'Browser OAuth'],
+      ['antigravity', '手动 RT', 'Manual RT']
+    ]]
+  ]) {
+    const select = oauthLoginHTML.match(new RegExp(`<select id="${id}"[\\s\\S]*?</select>`))[0];
+    const options = [...select.matchAll(/<option value="([^"]+)" data-i18n="([^"]+)">([^<]+)<\/option>/g)];
+    assert.deepEqual(options.map(([, value, key, label]) => {
+      assert.equal(label, window.I18N_LOCALES['zh-CN'][key]);
+      return [value, label, window.I18N_LOCALES.en[key]];
+    }), expected);
+  }
+  assert.match(oauthLoginHTML, /<textarea id="oauthLoginCredentialText"[^>]*autocomplete="off"/);
+});
+
+/**
+ * @brief 用登录框内的节点驱动实际 change、submit 和 cancel 监听器。
+ * @param t 测试上下文，结束时恢复页面依赖
+ * @return 控件、选择方式和提交表单的测试入口
+ */
+function setupOAuthPasteDialog(t) {
+  const elements = Object.fromEntries([...oauthLoginHTML.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => [id, {
+    value: '', dataset: {}, listeners: {}, children: [],
+    addEventListener(type, listener) { this.listeners[type] = listener; },
+    setAttribute(name, value) { this[name] = value; },
+    removeAttribute(name) { delete this[name]; },
+    append(item) { this.children.push(item); },
+    replaceChildren() { this.children = []; },
+    focus() { this.focused = true; },
+    showModal() { this.open = true; },
+    close() { this.open = false; }
+  }]));
+  const previous = {
+    document: global.document, window: global.window,
+    fetchWithAuth: global.fetchWithAuth, reloadChannelsList: global.reloadChannelsList
+  };
+  t.after(() => Object.assign(global, previous));
+  global.document = {
+    getElementById: id => elements[id], querySelectorAll: () => [], createElement: () => ({})
+  };
+  global.window = { t: (key, params) => params ? `${key}:${Object.values(params).join(':')}` : key };
+  setupOAuthActions();
+  openOAuthLoginDialog();
+  return {
+    elements,
+    input: elements.oauthLoginCredentialText,
+    select(method, value) { method.value = value; method.listeners.change(); },
+    submit: () => elements.oauthLoginForm.listeners.submit({ preventDefault() {} })
+  };
+}
+
+test('OAuth login submits RT, Mobile RT and auth.json through multipart import and shows job results', async t => {
+  const { elements, input, select, submit } = setupOAuthPasteDialog(t);
+  const requests = [];
+  let reloads = 0;
+  let files;
+  global.reloadChannelsList = async () => { reloads++; };
+  global.fetchWithAuth = async (url, options) => {
+    requests.push({ url, ...options });
+    if (options.method === 'POST') files = options.body.getAll('files');
+    const results = files.map(({ name }) => ({ file_name: name, status: 'created' }));
+    const data = options.method === 'POST' ? { job_id: 'job-1', total: files.length }
+      : { status: 'succeeded', results, created: results.length };
+    return { ok: true, text: async () => JSON.stringify({ success: true, data }) };
+  };
+  const native = '{\n  "auth_mode": "chatgpt",\n  "tokens": {"refresh_token":"native-rt"}\n}';
+  assert.equal(elements.oauthLoginCredentialField.hidden, true);
+  for (const [provider, mode, value, expected] of [
+    ['codex', 'codex', ' first \r\n\nsecond', [
+      { type: 'codex', refresh_token: 'first' }, { type: 'codex', refresh_token: 'second' }
+    ]],
+    ['codex', 'codex-mobile', 'mobile-rt', [
+      { type: 'codex', client_id: 'app_LlGpXReQgckcGGUo2JrYvtJK', refresh_token: 'mobile-rt' }
+    ]],
+    ['codex', 'json', native, [JSON.parse(native)]],
+    ['antigravity', 'antigravity', 'google-rt', [{ type: 'antigravity', refresh_token: 'google-rt' }]]
+  ]) {
+    if (provider !== elements.oauthProviderSelect.value) select(elements.oauthProviderSelect, provider);
+    assert.equal(elements[`${provider}OAuthControls`].hidden, false);
+    select(elements[`${provider}OAuthMethod`], mode);
+    assert.equal(elements.oauthLoginCredentialField.hidden, false);
+    assert.equal(input.required, true);
+    assert.equal(elements.oauthProxyControls.hidden, true);
+    assert.equal(elements.oauthAuthorizeButton.textContent, 'channels.oauth.importCredentials');
+    assert.equal(elements.oauthLoginDialogProgress.hidden, true);
+    input.value = value;
+    const pending = submit();
+    assert.equal(input.value, '');
+    assert.equal(elements.oauthAuthorizeButton.disabled, true);
+    await pending;
+    assert.equal(requests.length, 2);
+    const [post, poll] = requests.splice(0);
+    assert.equal(post.url, '/admin/oauth/credentials/import/jobs');
+    assert.equal(post.method, 'POST');
+    assert.ok(post.body instanceof FormData);
+    assert.equal(post.body.get('provider'), provider);
+    assert.equal(post.body.get('priority_increment'), '10');
+    assert.deepEqual(await Promise.all(files.map(async file => JSON.parse(await file.text()))), expected);
+    if (mode === 'json') assert.equal(await files[0].text(), native);
+    assert.equal(poll.url, '/admin/oauth/credentials/import/jobs/job-1?after=0');
+    assert.equal(poll.method, 'GET');
+    assert.equal(elements.oauthLoginDialog.open, true);
+    assert.equal(elements.oauthLoginDialogProgress.hidden, false);
+    assert.equal(elements.oauthLoginDialogProgressBar.value, expected.length);
+    assert.equal(elements.oauthLoginDialogStatus.textContent, `channels.oauth.importSummary:${expected.length}:0:0`);
+  }
+  assert.equal(reloads, 4);
+  select(elements.antigravityOAuthMethod, 'oauth');
+  assert.equal(elements.oauthLoginCredentialField.hidden, true);
+  assert.equal(elements.oauthProxyControls.hidden, false);
+  assert.equal(elements.oauthAuthorizeButton.textContent, 'channels.oauth.startAuthorization');
+});
+
+test('OAuth login rejects empty and malformed pastes locally and clears secrets on switch and close', async t => {
+  const { elements, input, select, submit } = setupOAuthPasteDialog(t);
+  const status = elements.oauthLoginDialogStatus;
+  let calls = 0;
+  global.fetchWithAuth = async () => { calls++; throw new Error('unexpected request'); };
+  for (const [mode, value, error] of [
+    ['codex', ' \n ', 'channels.oauth.pasteRequired'], ['codex-mobile', 'two tokens', 'channels.oauth.rtInvalid'],
+    ['codex', '{"refresh_token":"secret"}', 'channels.oauth.rtInvalid'],
+    ['json', '{"tokens":"secret"', 'channels.codex.authJSONInvalid'],
+    ['json', '{"unrelated":"secret"}', 'channels.codex.authJSONInvalid']
+  ]) {
+    select(elements.codexOAuthMethod, mode);
+    assert.equal(input.value, '');
+    input.focused = false;
+    input.value = value;
+    await submit();
+    assert.equal(status.dataset.kind, 'error');
+    assert.equal(status.textContent, error);
+    assert.equal(input['aria-invalid'], 'true');
+    assert.equal(input.focused, true);
+    assert.equal(elements.oauthProviderSelect.disabled, false);
+  }
+  assert.equal(calls, 0);
+  elements.oauthLoginDialog.listeners.cancel({ preventDefault() {} });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(elements.oauthLoginDialog.open, false);
+  assert.equal(input.value, '');
+  assert.equal(elements.codexOAuthMethod.value, 'oauth');
+});
+
+test('OAuth login focuses rejected credentials and never echoes a transport exception', async t => {
+  const { elements, input, select, submit } = setupOAuthPasteDialog(t);
+  const status = elements.oauthLoginDialogStatus;
+  global.reloadChannelsList = async () => {};
+  global.fetchWithAuth = async (_, options) => {
+    const data = options.method === 'POST' ? { job_id: 'job-2', total: 1 } : {
+      status: 'succeeded', failed: 1,
+      results: [{ file_name: 'paste-1.json', status: 'failed', error: 'missing refresh_token' }]
+    };
+    return { ok: true, text: async () => JSON.stringify({ success: true, data }) };
+  };
+  select(elements.codexOAuthMethod, 'json');
+  input.value = '{"tokens":{"access_token":"secret"}}';
+  await submit();
+  assert.equal(input.focused, true);
+  assert.equal(input.value, '');
+  assert.equal(status.dataset.kind, 'error');
+  assert.equal(elements.oauthLoginDialogErrors.hidden, false);
+  assert.match(elements.oauthLoginDialogErrorList.children[0].textContent, /paste-1.json:missing refresh_token/);
+
+  global.fetchWithAuth = async () => { throw new Error('secret'); };
+  select(elements.codexOAuthMethod, 'codex');
+  input.value = 'secret';
+  await submit();
+  assert.equal(status.textContent, 'channels.oauth.importFailed');
+  assert.equal(input.value, '');
+  assert.equal(elements.oauthAuthorizeButton.disabled, false);
 });
 
 test('OAuth credential import dialog defaults to automatic detection with priority increments of 10', () => {
@@ -2187,7 +2395,7 @@ test('OAuth credential import polls a background job, recovers from network erro
           { file_name: 'credentials.zip/three.json', status: 'failed', error: 'invalid credential' }
         ]
       });
-    }, 'xai', 10, async () => {});
+    }, { provider: 'xai', priorityIncrement: 10, delay: async () => {} });
 
     assert.equal(result.created, 1);
     assert.equal(result.skipped, 1);

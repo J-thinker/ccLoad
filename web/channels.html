@@ -83,11 +83,11 @@
                       </span>
                     </button>
                     <button type="button" class="channel-page-menu__item" role="menuitem" data-oauth-provider="codex"
-                      data-i18n-title="channels.oauth.providerCodexDesc" title="浏览器 OAuth 或 Personal Access Token">
+                      data-i18n-title="channels.oauth.providerCodexDesc" title="浏览器 OAuth、PAT、手动 RT、Mobile RT 或 auth.json">
                       <span class="channel-page-menu__icon channel-provider-avatar" data-auth-type="codex_oauth" data-provider-icon aria-hidden="true"></span>
                       <span class="channel-page-menu__text">
                         <span class="channel-page-menu__title" data-i18n="channels.oauth.providerCodex">Codex</span>
-                        <span class="channel-page-menu__desc" data-i18n="channels.oauth.providerCodexDesc">浏览器 OAuth 或 Personal Access Token</span>
+                        <span class="channel-page-menu__desc" data-i18n="channels.oauth.providerCodexDesc">浏览器 OAuth、PAT、手动 RT、Mobile RT 或 auth.json</span>
                       </span>
                     </button>
                     <button type="button" class="channel-page-menu__item" role="menuitem" data-oauth-provider="anthropic"
@@ -99,11 +99,11 @@
                       </span>
                     </button>
                     <button type="button" class="channel-page-menu__item" role="menuitem" data-oauth-provider="antigravity"
-                      data-i18n-title="channels.oauth.providerAntigravityDesc" title="浏览器 OAuth 登录">
+                      data-i18n-title="channels.oauth.providerAntigravityDesc" title="浏览器 OAuth 或手动 RT">
                       <span class="channel-page-menu__icon channel-provider-avatar" data-auth-type="antigravity_oauth" data-provider-icon aria-hidden="true"></span>
                       <span class="channel-page-menu__text">
                         <span class="channel-page-menu__title" data-i18n="channels.oauth.providerAntigravity">Antigravity</span>
-                        <span class="channel-page-menu__desc" data-i18n="channels.oauth.providerAntigravityDesc">浏览器 OAuth 登录</span>
+                        <span class="channel-page-menu__desc" data-i18n="channels.oauth.providerAntigravityDesc">浏览器 OAuth 或手动 RT</span>
                       </span>
                     </button>
                     <button type="button" class="channel-page-menu__item" role="menuitem" data-oauth-provider="codebuddy"
@@ -370,11 +370,11 @@
                 <label for="oauthProviderSelect" data-i18n="channels.oauth.credentialType">认证类型</label>
                 <select id="oauthProviderSelect" name="oauth_provider" class="form-input">
                   <option value="codex" data-i18n="channels.oauth.providerCodex" data-icon-auth-type="codex_oauth"
-                    data-i18n-description="channels.oauth.providerCodexDesc" data-description="浏览器 OAuth 或 Personal Access Token">Codex</option>
+                    data-i18n-description="channels.oauth.providerCodexDesc" data-description="浏览器 OAuth、PAT、手动 RT、Mobile RT 或 auth.json">Codex</option>
                   <option value="anthropic" data-i18n="channels.oauth.providerAnthropic" data-icon-auth-type="anthropic_oauth"
                     data-i18n-description="channels.oauth.providerAnthropicDesc" data-description="浏览器登录后粘贴授权码">Anthropic</option>
                   <option value="antigravity" data-i18n="channels.oauth.providerAntigravity" data-icon-auth-type="antigravity_oauth"
-                    data-i18n-description="channels.oauth.providerAntigravityDesc" data-description="浏览器 OAuth 登录">Antigravity</option>
+                    data-i18n-description="channels.oauth.providerAntigravityDesc" data-description="浏览器 OAuth 或手动 RT">Antigravity</option>
                   <option value="codebuddy" data-i18n="channels.oauth.providerCodeBuddy" data-icon-auth-type="codebuddy_oauth"
                     data-i18n-description="channels.oauth.providerCodeBuddyDesc" data-description="国内版 / 国际版，浏览器 OAuth 或认证文件">CodeBuddy</option>
                   <option value="accio" data-icon-auth-type="accio_oauth" data-i18n-description="channels.accio.description">Accio</option>
@@ -395,6 +395,9 @@
                   <select id="codexOAuthMethod" name="codex_oauth_method" class="form-input">
                     <option value="oauth" data-i18n="channels.codex.methodOAuth">浏览器 OAuth</option>
                     <option value="personalAccessToken" data-i18n="channels.codex.methodPersonalAccessToken">Personal Access Token</option>
+                    <option value="codex" data-i18n="channels.oauth.methodRT">手动 RT</option>
+                    <option value="codex-mobile" data-i18n="channels.codex.methodMobileRT">Mobile RT</option>
+                    <option value="json" data-i18n="channels.codex.methodAuthJSON">auth.json 粘贴</option>
                   </select>
                 </div>
                 <div id="codexPersonalAccessTokenField" class="oauth-field" hidden>
@@ -406,6 +409,23 @@
                   <p id="codexPersonalAccessTokenHint" class="oauth-field-hint"
                     data-i18n="channels.codex.personalAccessTokenHint">输入以 at- 开头的令牌。提交后输入会立即清除；令牌到期或被撤销后需要重新授权。</p>
                 </div>
+              </div>
+              <div id="antigravityOAuthControls" class="oauth-provider-controls" hidden>
+                <div class="oauth-field">
+                  <label for="antigravityOAuthMethod" data-i18n="channels.antigravity.methodLabel">Antigravity 授权方式</label>
+                  <select id="antigravityOAuthMethod" name="antigravity_oauth_method" class="form-input">
+                    <option value="oauth" data-i18n="channels.codex.methodOAuth">浏览器 OAuth</option>
+                    <option value="antigravity" data-i18n="channels.oauth.methodRT">手动 RT</option>
+                  </select>
+                </div>
+              </div>
+              <div id="oauthLoginCredentialField" class="oauth-field" hidden>
+                <label for="oauthLoginCredentialText" data-i18n="channels.oauth.credentialText">粘贴凭证</label>
+                <textarea id="oauthLoginCredentialText" class="form-input oauth-url" rows="5"
+                  autocomplete="off" autocapitalize="none" spellcheck="false"
+                  aria-describedby="oauthLoginDialogDescription oauthLoginCredentialHint oauthLoginDialogStatus"></textarea>
+                <p id="oauthLoginCredentialHint" class="oauth-field-hint"
+                  data-i18n="channels.oauth.secretHint">提交后输入会立即清除，不会保存在浏览器中。</p>
               </div>
               <div id="xaiOAuthControls" class="oauth-provider-controls" hidden>
                 <div class="oauth-field">
@@ -422,27 +442,7 @@
                     rows="5" autocomplete="off" autocapitalize="none" spellcheck="false"
                     aria-describedby="xaiCredentialSecretHint oauthLoginDialogStatus"></textarea>
                   <p id="xaiCredentialSecretHint" class="oauth-field-hint"
-                    data-i18n="channels.xai.secretHint">提交后输入会立即清除，不会保存在浏览器中。</p>
-                </div>
-                <div id="xaiCredentialImportProgress" class="oauth-import-progress" tabindex="-1"
-                  aria-labelledby="xaiCredentialImportProgressTitle" hidden>
-                  <div class="oauth-import-progress-header">
-                    <strong id="xaiCredentialImportProgressTitle"
-                      data-i18n="channels.oauth.progressTitle">导入进度</strong>
-                    <span id="xaiCredentialImportProgressCounter" class="oauth-import-progress-counter"></span>
-                  </div>
-                  <progress id="xaiCredentialImportProgressBar" max="1" value="0"
-                    aria-labelledby="xaiCredentialImportProgressTitle"
-                    aria-describedby="xaiCredentialImportProgressDetail xaiCredentialImportProgressCounts"></progress>
-                  <p id="xaiCredentialImportProgressDetail" class="oauth-import-progress-detail" role="status"
-                    aria-live="polite"></p>
-                  <p id="xaiCredentialImportProgressCounts" class="oauth-import-progress-counts"></p>
-                  <div id="xaiCredentialImportErrors" class="oauth-import-errors" role="status" aria-live="polite"
-                    aria-labelledby="xaiCredentialImportErrorsTitle" hidden>
-                    <strong id="xaiCredentialImportErrorsTitle"
-                      data-i18n="channels.oauth.progressErrorsTitle">失败详情</strong>
-                    <ul id="xaiCredentialImportErrorList"></ul>
-                  </div>
+                    data-i18n="channels.oauth.secretHint">提交后输入会立即清除，不会保存在浏览器中。</p>
                 </div>
               </div>
               <div id="accioOAuthControls" class="oauth-provider-controls" hidden>
@@ -600,6 +600,26 @@
                   data-i18n="common.close">关闭</button>
                 <button id="oauthAuthorizeButton" type="submit" class="btn btn-primary"
                   data-i18n="channels.oauth.startAuthorization">开始授权</button>
+              </div>
+              <div id="oauthLoginDialogProgress" class="oauth-import-progress" tabindex="-1"
+                aria-labelledby="oauthLoginDialogProgressTitle" hidden>
+                <div class="oauth-import-progress-header">
+                  <strong id="oauthLoginDialogProgressTitle"
+                    data-i18n="channels.oauth.progressTitle">导入进度</strong>
+                  <span id="oauthLoginDialogProgressCounter" class="oauth-import-progress-counter"></span>
+                </div>
+                <progress id="oauthLoginDialogProgressBar" max="1" value="0"
+                  aria-labelledby="oauthLoginDialogProgressTitle"
+                  aria-describedby="oauthLoginDialogProgressDetail oauthLoginDialogProgressCounts"></progress>
+                <p id="oauthLoginDialogProgressDetail" class="oauth-import-progress-detail" role="status"
+                  aria-live="polite"></p>
+                <p id="oauthLoginDialogProgressCounts" class="oauth-import-progress-counts"></p>
+                <div id="oauthLoginDialogErrors" class="oauth-import-errors" role="status" aria-live="polite"
+                  aria-labelledby="oauthLoginDialogErrorsTitle" hidden>
+                  <strong id="oauthLoginDialogErrorsTitle"
+                    data-i18n="channels.oauth.progressErrorsTitle">未导入详情</strong>
+                  <ul id="oauthLoginDialogErrorList"></ul>
+                </div>
               </div>
             </form>
 

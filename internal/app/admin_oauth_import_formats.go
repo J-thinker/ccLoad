@@ -36,7 +36,7 @@ func parseImportedCodexCredential(raw []byte) (*codexauth.Credential, error) {
 		Email:        firstSub2APIMapString(fields, "email"),
 	}
 	if c.RefreshToken == "" {
-		return nil, errors.New("Codex auth.json is missing refresh_token; export a renewable credential")
+		return nil, errors.New("codex auth.json is missing refresh_token; export a renewable credential")
 	}
 	claims := parseSub2APIJWTPayload(c.AccessToken)
 	idClaims := parseSub2APIJWTPayload(c.IDToken)
@@ -118,7 +118,7 @@ func parseImportedAntigravityCredential(ctx context.Context, service *antigravit
 	}
 	refreshed, err := service.Refresh(ctx, seed.RefreshToken)
 	if err != nil {
-		return nil, errors.New("Antigravity refresh failed")
+		return nil, errors.New("antigravity refresh failed")
 	}
 	return seed.MergeRefresh(refreshed)
 }

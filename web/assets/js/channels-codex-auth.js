@@ -10,6 +10,10 @@ class OAuthCredentialImportResponseError extends Error {
 }
 let activeCodexOAuthFlow = null;
 let activeCodexPersonalAccessTokenFlow = null;
+/**
+ * @brief 登录框正在跟踪的批量导入请求；关闭时仅停止页面轮询。
+ */
+let activeOAuthLoginImport = null;
 let codexOAuthStopPromise = null;
 let activeXAIImportFlow = null;
 let xaiImportStopPromise = null;
@@ -39,6 +43,15 @@ const oauthUsageOperationByChannelID = new Map();
 const oauthUsageLastOperationByChannelID = new Map();
 let oauthUsageOperationSequence = 0;
 const activeChannelUsageAutoRefreshPendingIDs = new Set();
+/**
+ * @brief 登录方式沿用凭证导入框的粘贴格式值，区分普通与移动端刷新令牌。
+ */
+const OAUTH_LOGIN_PASTE_DESCRIPTIONS = Object.freeze({
+  codex: 'channels.oauth.rtDescription',
+  'codex-mobile': 'channels.codex.mobileRTDescription',
+  json: 'channels.codex.authJSONDescription',
+  antigravity: 'channels.oauth.rtDescription'
+});
 const OAUTH_PROVIDER_CONFIGS = Object.freeze({
   accio: Object.freeze({ provider: 'accio', label: 'Accio', i18n: 'channels.accio', callbackPlaceholder: 'http://localhost:PORT/auth/callback-accio?code=...&state=...', pollOnly: false }),
   qoder: Object.freeze({ provider: 'qoder', label: 'Qoder', i18n: 'channels.qoder', callbackPlaceholder: '', pollOnly: true }),
@@ -445,13 +458,14 @@ function setCodexOAuthDialogStatus(message, kind = '') {
 }
 
 /**
- * @brief 更新凭证导入对话框的公共认证状态。
+ * @brief 更新发起导入的对话框状态。
  * @param message 纯文本提示；空值隐藏。
  * @param kind 提示级别，空值使用默认样式。
+ * @param prefix 导入框或登录框的节点前缀。
  * @note 修改导入状态节点。
  */
-function setOAuthCredentialImportStatus(message, kind = '') {
-  setOAuthStatus(document.getElementById('oauthCredentialImportStatus'), message, kind);
+function setOAuthCredentialImportStatus(message, kind = '', prefix = 'oauthCredentialImport') {
+  setOAuthStatus(document.getElementById(`${prefix}Status`), message, kind);
 }
 
 function getOAuthCredentialImportProgressElements(prefix = 'oauthCredentialImport') {
@@ -481,12 +495,18 @@ function resetOAuthCredentialImportProgress(prefix = 'oauthCredentialImport') {
   errorList?.replaceChildren();
 }
 
+/**
+ * @brief 在登录框的 xAI 编辑表单与共用导入进度之间切换。
+ * @param state 编辑、导入中或结果状态
+ * @param textarea xAI 凭证输入框
+ * @param button 提交按钮，省略时使用登录框主按钮
+ */
 function setXAICredentialImportView(state, textarea, button) {
   if (typeof document === 'undefined') return;
   const secretField = document.getElementById('xaiCredentialSecretField');
   const method = document.getElementById('xaiOAuthMethod');
   const submitButton = button || document.getElementById('oauthAuthorizeButton');
-  const { container, detail } = getOAuthCredentialImportProgressElements('xaiCredentialImport');
+  const { container, detail } = getOAuthCredentialImportProgressElements('oauthLoginDialog');
   const showingResult = state === 'importing' || state === 'result';
 
   if (secretField) secretField.hidden = showingResult;
@@ -497,7 +517,7 @@ function setXAICredentialImportView(state, textarea, button) {
     if (detail) detail.textContent = window.t('channels.xai.importing');
     container?.focus?.();
   } else if (state === 'edit') {
-    resetOAuthCredentialImportProgress('xaiCredentialImport');
+    resetOAuthCredentialImportProgress('oauthLoginDialog');
     textarea?.removeAttribute?.('aria-invalid');
   }
 }
@@ -569,6 +589,12 @@ function updateOAuthCredentialImportProgress(event, prefix = 'oauthCredentialImp
   }
 }
 
+/**
+ * @brief 按菜单预选提供商，每次打开都从默认授权方式开始。
+ * @param trigger 关闭后恢复焦点的入口
+ * @param provider 初始认证类型
+ * @return 登录控件齐全且已初始化时返回 true
+ */
 function openOAuthLoginDialog(trigger = null, provider = 'codex') {
   const dialog = document.getElementById('oauthLoginDialog');
   const providerSelect = document.getElementById('oauthProviderSelect');
@@ -605,7 +631,7 @@ function openOAuthLoginDialog(trigger = null, provider = 'codex') {
   callbackURL.value = '';
   callbackURL.removeAttribute?.('aria-invalid');
   resetXAIOAuthDialog();
-  resetCodexPersonalAccessTokenDialog();
+  resetOAuthCredentialMethods();
   for (const id of ['qoderOAuthRegion', 'qoderOAuthMethod']) {
     const field = document.getElementById(id);
     if (field) { field.disabled = false; field.value = id === 'qoderOAuthRegion' ? 'cn' : 'oauth'; }
@@ -620,12 +646,15 @@ function openOAuthLoginDialog(trigger = null, provider = 'codex') {
   return true;
 }
 
+/**
+ * @brief 关闭登录框，清除凭证并将焦点还给菜单入口。
+ */
 function closeOAuthLoginDialogElement() {
   const dialog = document.getElementById('oauthLoginDialog');
   if (dialog?.open) dialog.close();
   if (document.getElementById('oauthProviderSelect')?.value === 'accio') clearAccioOAuthSession();
   resetXAIOAuthDialog();
-  resetCodexPersonalAccessTokenDialog();
+  resetOAuthCredentialMethods();
   for (const id of ['qoderOAuthRegion', 'qoderOAuthMethod']) {
     const field = document.getElementById(id);
     if (field) { field.disabled = false; field.value = id === 'qoderOAuthRegion' ? 'cn' : 'oauth'; }
@@ -637,6 +666,9 @@ function closeOAuthLoginDialogElement() {
   trigger?.focus?.();
 }
 
+/**
+ * @brief 清除 xAI 输入并将登录操作恢复为默认的浏览器授权。
+ */
 function resetXAIOAuthDialog() {
   const controls = document.getElementById('xaiOAuthControls');
   const method = document.getElementById('xaiOAuthMethod');
@@ -649,40 +681,60 @@ function resetXAIOAuthDialog() {
     method.disabled = false;
   }
   if (secretField) secretField.hidden = true;
-  clearXAICredentialSecrets(textarea);
+  clearOAuthCredentialInput(textarea);
   if (textarea) textarea.required = false;
-  resetOAuthCredentialImportProgress('xaiCredentialImport');
   if (authorizeButton) authorizeButton.hidden = false;
   setOAuthAuthorizeButtonLabel('codex', 'manual');
 }
 
-function clearXAICredentialSecrets(textarea = document.getElementById('xaiCredentialValues')) {
-  if (!textarea) return;
-  textarea.value = '';
-  textarea.removeAttribute?.('aria-invalid');
-}
-
-function resetCodexPersonalAccessTokenDialog() {
-  const controls = document.getElementById('codexOAuthControls');
-  const method = document.getElementById('codexOAuthMethod');
+/**
+ * @brief 重置 Codex 和 Antigravity 的授权方式，不保留上一轮的凭证或导入结果。
+ */
+function resetOAuthCredentialMethods() {
+  activeOAuthLoginImport?.abort();
+  activeOAuthLoginImport = null;
+  for (const id of ['codexOAuthMethod', 'antigravityOAuthMethod']) {
+    const method = document.getElementById(id);
+    if (method) {
+      method.value = 'oauth';
+      method.disabled = false;
+    }
+  }
   const field = document.getElementById('codexPersonalAccessTokenField');
   const input = document.getElementById('codexPersonalAccessToken');
-  if (controls) controls.hidden = false;
-  if (method) {
-    method.value = 'oauth';
-    method.disabled = false;
-  }
   if (field) field.hidden = true;
-  clearCodexPersonalAccessToken(input);
+  clearOAuthCredentialInput(input);
   if (input) input.required = false;
+  const pasteInput = document.getElementById('oauthLoginCredentialText');
+  clearOAuthCredentialInput(pasteInput);
+  if (pasteInput) pasteInput.readOnly = false;
+  resetOAuthCredentialImportProgress('oauthLoginDialog');
 }
 
-function clearCodexPersonalAccessToken(input = document.getElementById('codexPersonalAccessToken')) {
+/**
+ * @brief 清空凭证输入及其校验标记。
+ * @param input 令牌或粘贴文本输入框，缺失时忽略
+ */
+function clearOAuthCredentialInput(input) {
   if (!input) return;
   input.value = '';
   input.removeAttribute?.('aria-invalid');
 }
 
+/**
+ * @brief 取支持批量粘贴的提供商当前使用的授权方式控件。
+ * @param provider 登录框当前认证类型
+ * @return Codex 或 Antigravity 的下拉框；其他类型返回 null
+ */
+function oauthCredentialMethod(provider) {
+  if (provider !== 'codex' && provider !== 'antigravity') return null;
+  return document.getElementById(`${provider}OAuthMethod`);
+}
+
+/**
+ * @brief 切换认证类型或授权方式时同步可见字段、校验要求和操作文案。
+ * @note 粘贴凭证不跨方式复用；批量导入不支持登录会话代理。
+ */
 function syncOAuthProviderFields() {
   const provider = document.getElementById('oauthProviderSelect')?.value || 'codex';
   syncQoderOAuthFields(provider);
@@ -718,7 +770,9 @@ function syncOAuthProviderFields() {
     codebuddyContent.required = codebuddyFile;
     if (!codebuddyFile) codebuddyContent.value = '';
   }
-  const codexMethod = document.getElementById('codexOAuthMethod')?.value || 'oauth';
+  const credentialMethod = oauthCredentialMethod(provider)?.value;
+  const pasteDescription = OAUTH_LOGIN_PASTE_DESCRIPTIONS[credentialMethod];
+  const paste = Boolean(pasteDescription);
   const xaiMethod = document.getElementById('xaiOAuthMethod')?.value || 'manual';
   const zaiMethod = document.getElementById('zaiOAuthMethod')?.value || 'oauth';
   const xai = provider === 'xai';
@@ -729,7 +783,7 @@ function syncOAuthProviderFields() {
   const vertex = provider === 'vertex';
   const zaiAPIKey = zai && zaiMethod === 'api_key';
   const cursorAPIKey = cursor;
-  const codexPersonalAccessToken = codex && codexMethod === 'personalAccessToken';
+  const codexPersonalAccessToken = codex && credentialMethod === 'personalAccessToken';
   const controls = document.getElementById('xaiOAuthControls');
   const secretField = document.getElementById('xaiCredentialSecretField');
   const textarea = document.getElementById('xaiCredentialValues');
@@ -744,14 +798,26 @@ function syncOAuthProviderFields() {
   const vertexContent = document.getElementById('vertexCredentialContent');
   const vertexLocation = document.getElementById('vertexLocation');
   const codexControls = document.getElementById('codexOAuthControls');
+  const antigravityControls = document.getElementById('antigravityOAuthControls');
+  const pasteField = document.getElementById('oauthLoginCredentialField');
+  const pasteInput = document.getElementById('oauthLoginCredentialText');
+  const proxyControls = document.getElementById('oauthProxyControls');
   const codexPersonalAccessTokenField = document.getElementById('codexPersonalAccessTokenField');
   const codexPersonalAccessTokenInput = document.getElementById('codexPersonalAccessToken');
   const sessionFields = document.getElementById('oauthSessionFields');
   const authorizeButton = document.getElementById('oauthAuthorizeButton');
   const description = document.getElementById('oauthLoginDialogDescription');
-  resetOAuthCredentialImportProgress('xaiCredentialImport');
+  resetOAuthCredentialImportProgress('oauthLoginDialog');
   if (controls) controls.hidden = !xai;
   if (codexControls) codexControls.hidden = !codex;
+  if (antigravityControls) antigravityControls.hidden = provider !== 'antigravity';
+  if (pasteField) {
+    if (paste || !pasteField.hidden) setCodexOAuthDialogStatus('');
+    pasteField.hidden = !paste;
+  }
+  clearOAuthCredentialInput(pasteInput);
+  if (pasteInput) pasteInput.required = paste;
+  if (proxyControls) proxyControls.hidden = paste;
   if (zaiControls) zaiControls.hidden = !zai;
   if (cursorControls) cursorControls.hidden = !cursor;
   if (vertexControls) vertexControls.hidden = !vertex;
@@ -771,14 +837,13 @@ function syncOAuthProviderFields() {
     cursorAPIKeyInput.required = cursorAPIKey;
     if (!cursorAPIKey) clearCursorSecret(cursorAPIKeyInput);
   }
-  // Let Cursor's custom empty-value handler run so it can open the Dashboard.
-  // Keep the input required for assistive technology and other form semantics.
-  if (authorizeButton) authorizeButton.formNoValidate = cursorAPIKey;
-  if (sessionFields && (accioJSON || codebuddyFile || xai || codexPersonalAccessToken || zaiAPIKey || cursorAPIKey || vertex)) sessionFields.hidden = true;
+  // 保留 required 的辅助语义，空输入由对应流程提示并聚焦。
+  if (authorizeButton) authorizeButton.formNoValidate = cursorAPIKey || paste;
+  if (sessionFields && (accioJSON || codebuddyFile || xai || codexPersonalAccessToken || paste || zaiAPIKey || cursorAPIKey || vertex)) sessionFields.hidden = true;
   if (codexPersonalAccessTokenField) codexPersonalAccessTokenField.hidden = !codexPersonalAccessToken;
   if (codexPersonalAccessTokenInput) {
     codexPersonalAccessTokenInput.required = codexPersonalAccessToken;
-    if (!codexPersonalAccessToken) clearCodexPersonalAccessToken(codexPersonalAccessTokenInput);
+    if (!codexPersonalAccessToken) clearOAuthCredentialInput(codexPersonalAccessTokenInput);
   }
   if (secretField) secretField.hidden = !xai || xaiMethod === 'manual';
   if (textarea) {
@@ -805,7 +870,7 @@ function syncOAuthProviderFields() {
       ? (xaiMethod === 'manual' ? 'channels.xai.manualDescription' : 'channels.xai.importDescription')
       : (anthropic
           ? 'channels.anthropic.codeDescription'
-          : 'channels.oauth.loginDialogDescription');
+          : pasteDescription || 'channels.oauth.loginDialogDescription');
     description.setAttribute?.('data-i18n', descriptionKey);
     if (typeof window !== 'undefined' && typeof window.t === 'function') {
       description.textContent = window.t(descriptionKey);
@@ -813,11 +878,17 @@ function syncOAuthProviderFields() {
   }
   if (authorizeButton) {
     authorizeButton.hidden = false;
-    const method = accio ? document.getElementById('accioOAuthMethod')?.value : provider === 'qoder' ? document.getElementById('qoderOAuthMethod')?.value : codebuddyProvider ? codebuddyMethod : codex ? codexMethod : (xai ? xaiMethod : (zai ? zaiMethod : 'oauth'));
+    const method = codebuddyProvider ? codebuddyMethod : document.getElementById(`${provider}OAuthMethod`)?.value;
     setOAuthAuthorizeButtonLabel(provider, method, authorizeButton);
   }
 }
 
+/**
+ * @brief 根据登录方式设置提交按钮及切换语言时使用的翻译键。
+ * @param provider 当前认证类型
+ * @param method 当前授权方式
+ * @param button 登录表单提交按钮
+ */
 function setOAuthAuthorizeButtonLabel(provider, method, button = document.getElementById('oauthAuthorizeButton')) {
   if (!button) return;
   const codebuddyInternational = provider === 'codebuddy-international' ||
@@ -836,6 +907,8 @@ function setOAuthAuthorizeButtonLabel(provider, method, button = document.getEle
     ? (method === 'api_key' ? 'channels.zai.apiKeySubmit' : 'channels.oauth.startAuthorization')
     : provider === 'xai'
     ? (method === 'manual' ? 'channels.xai.generateLink' : 'channels.xai.importSecrets')
+    : OAUTH_LOGIN_PASTE_DESCRIPTIONS[method]
+    ? 'channels.oauth.importCredentials'
     : (provider === 'codex' && method === 'personalAccessToken'
         ? 'channels.codex.personalAccessTokenSubmit'
         : 'channels.oauth.startAuthorization');
@@ -872,8 +945,7 @@ function openOAuthCredentialImportDialog(trigger = null) {
  */
 function closeOAuthCredentialImportDialog() {
   const dialog = document.getElementById('oauthCredentialImportDialog');
-  const text = document.getElementById('oauthCredentialImportText');
-  if (text) text.value = '';
+  clearOAuthCredentialInput(document.getElementById('oauthCredentialImportText'));
   if (dialog?.open) dialog.close();
   const trigger = oauthCredentialImportDialogTrigger;
   oauthCredentialImportDialogTrigger = null;
@@ -1457,6 +1529,18 @@ async function submitCursorCredential(input, fetcher = fetchDataWithAuth, signal
   }
 }
 
+/**
+ * @brief 提交 xAI 凭证并将流式结果显示在登录框的共用进度区。
+ * @param method 刷新令牌或 SSO Cookie
+ * @param textarea 每行一份凭证的输入框
+ * @param button 提交期间禁用的按钮
+ * @param fetcher 带认证的请求函数
+ * @param signal 中止请求和进度跟踪的信号
+ * @param delay 断流恢复时的等待函数
+ * @param proxyURL 导入及新建渠道使用的代理
+ * @return 导入汇总；无效输入或请求失败时拒绝
+ * @note 发起请求前清空凭证输入。
+ */
 async function submitXAICredentialBatch(
   method,
   textarea,
@@ -1480,14 +1564,14 @@ async function submitXAICredentialBatch(
     method: normalizedMethod, values: secret, priority_increment: 10, proxy_url: String(proxyURL || '').trim()
   });
   secret = '';
-  clearXAICredentialSecrets(textarea);
+  clearOAuthCredentialInput(textarea);
   if (button) {
     button.disabled = true;
     button.setAttribute?.('aria-busy', 'true');
   }
   let completed = false;
   try {
-    if (typeof document !== 'undefined') resetOAuthCredentialImportProgress('xaiCredentialImport');
+    if (typeof document !== 'undefined') resetOAuthCredentialImportProgress('oauthLoginDialog');
     setXAICredentialImportView('importing', textarea, button);
     const responsePromise = fetcher('/admin/xai/credentials/import/stream', {
       method: 'POST',
@@ -1499,7 +1583,7 @@ async function submitXAICredentialBatch(
     const response = await responsePromise;
     const onEvent = typeof document === 'undefined'
       ? () => {}
-      : event => updateOAuthCredentialImportProgress(event, 'xaiCredentialImport');
+      : event => updateOAuthCredentialImportProgress(event, 'oauthLoginDialog');
     const result = await readXAICredentialImportStream(response, onEvent, {
       fetcher, delay, signal
     });
@@ -1514,6 +1598,14 @@ async function submitXAICredentialBatch(
   }
 }
 
+/**
+ * @brief 通过单独的 PAT 接口校验并保存 Codex 渠道。
+ * @param input PAT 输入框，提交前清空
+ * @param fetcher 带认证的请求函数
+ * @param signal 中止请求的信号
+ * @param proxyURL 登录及渠道使用的代理
+ * @return 渠道保存结果；输入无效或请求失败时拒绝
+ */
 async function submitCodexPersonalAccessToken(input, fetcher = fetchDataWithAuth, signal = undefined, proxyURL = '') {
   let accessToken = String(input?.value || '').trim();
   if (!accessToken) {
@@ -1528,7 +1620,7 @@ async function submitCodexPersonalAccessToken(input, fetcher = fetchDataWithAuth
   }
   let body = JSON.stringify({ access_token: accessToken, proxy_url: String(proxyURL || '').trim() });
   accessToken = '';
-  clearCodexPersonalAccessToken(input);
+  clearOAuthCredentialInput(input);
   try {
     return await fetcher('/admin/codex/personal-access-token', {
       method: 'POST',
@@ -1568,6 +1660,14 @@ async function pollOAuthStatus(provider, state, options = {}) {
   throw new Error(window.t(`${config.i18n}.oauthTimedOut`));
 }
 
+/**
+ * @brief 创建浏览器授权会话，等待回调并刷新渠道。
+ * @param provider 认证类型
+ * @param button 授权期间禁用的提交按钮
+ * @param site Z.ai 站点
+ * @return 授权结果；失败或取消时返回 null
+ * @note 会话期间锁定授权方式，避免切换到导入表单后无法提交回调。
+ */
 async function startOAuth(provider, button, site = undefined) {
   const config = oauthProviderConfig(provider);
   if (config.provider === 'zai') return startZAIOAuth(button, site, {
@@ -1584,7 +1684,9 @@ async function startOAuth(provider, button, site = undefined) {
   ready.catch(() => {});
   const flow = { state: '', provider: config.provider, button, cancelling: false, ready, readySettled: false };
   activeCodexOAuthFlow = flow;
+  const method = oauthCredentialMethod(provider);
   try {
+    if (method) method.disabled = true;
     if (button) button.disabled = true;
     setCodexAuthStatus(window.t(`${config.i18n}.oauthStarting`));
     let startOptions = oauthStartOptions(config.provider, { proxyURL: oauthProxyURLValue() });
@@ -1631,6 +1733,7 @@ async function startOAuth(provider, button, site = undefined) {
   } finally {
     if (activeCodexOAuthFlow === flow) {
       activeCodexOAuthFlow = null;
+      if (method) method.disabled = false;
       if (button) button.disabled = false;
       if (config.provider === 'accio') {
         for (const id of ['accioOAuthRegion', 'accioOAuthMethod']) {
@@ -1658,6 +1761,11 @@ function oauthStartOptions(provider, { proxyURL = '', site = 'zai' } = {}) {
   };
 }
 
+/**
+ * @brief 中止 xAI 进度跟踪并清空未提交的凭证。
+ * @param options closeDialog 为 false 时保留登录框
+ * @return 清理完成的 Promise；并发调用复用同一次清理
+ */
 async function stopActiveXAIImport(options = {}) {
   const closeDialog = options.closeDialog !== false;
   if (xaiImportStopPromise) return xaiImportStopPromise;
@@ -1667,12 +1775,12 @@ async function stopActiveXAIImport(options = {}) {
       flow.cancelling = true;
       flow.controller?.abort?.();
       if (activeXAIImportFlow === flow) activeXAIImportFlow = null;
-      clearXAICredentialSecrets(flow.textarea);
+      clearOAuthCredentialInput(flow.textarea);
       if (flow.button) flow.button.disabled = false;
     }
     const providerSelect = document.getElementById('oauthProviderSelect');
     if (providerSelect) providerSelect.disabled = false;
-    clearXAICredentialSecrets();
+    clearOAuthCredentialInput(document.getElementById('xaiCredentialValues'));
     if (closeDialog) {
       closeOAuthLoginDialogElement();
       setCodexAuthStatus('');
@@ -1687,7 +1795,15 @@ async function stopActiveXAIImport(options = {}) {
   }
 }
 
+/**
+ * @brief 中止登录请求和进度跟踪，清除对话框内的凭证。
+ * @param options closeDialog 为 false 时保留登录框
+ * @return 当前授权停止后完成的 Promise；浏览器会话取消失败时拒绝
+ * @note 已提交的批量凭证任务仍由服务端执行。
+ */
 async function stopActiveOAuth(options = {}) {
+  activeOAuthLoginImport?.abort();
+  clearOAuthCredentialInput(document.getElementById('oauthLoginCredentialText'));
   if (activeAccioImportFlow) {
     activeAccioImportFlow.controller.abort();
     activeAccioImportFlow.button.disabled = false;
@@ -1782,6 +1898,9 @@ function stopActiveZAIKeyImport() {
   if (site && activeCodexOAuthFlow?.provider !== 'zai') site.disabled = false;
 }
 
+/**
+ * @brief 停止 PAT 校验并清除输入，包括未提交的令牌。
+ */
 function stopActiveCodexPersonalAccessToken() {
   const flow = activeCodexPersonalAccessTokenFlow;
   if (flow) {
@@ -1793,7 +1912,7 @@ function stopActiveCodexPersonalAccessToken() {
       flow.button.removeAttribute?.('aria-busy');
     }
   }
-  clearCodexPersonalAccessToken(flow?.input);
+  clearOAuthCredentialInput(flow?.input || document.getElementById('codexPersonalAccessToken'));
   const method = document.getElementById('codexOAuthMethod');
   if (method) method.disabled = false;
 }
@@ -1875,9 +1994,10 @@ async function restartOAuth(provider, button) {
 /**
  * @brief 将粘贴的对象序列或对象数组拆成文件，保留原文，由导入任务解析凭证和聚合包。
  * @param text 已去除首尾空白的 JSON 文本
+ * @param authJSON 登录框只接受原生 auth.json 外层结构，具体凭证字段由后端校验
  * @return 按粘贴顺序排列的文件；格式无效时返回 null
  */
-function pastedOAuthCredentialFiles(text) {
+function pastedOAuthCredentialFiles(text, authJSON = false) {
   const array = text.startsWith('[');
   if (array && !text.endsWith(']')) return null;
   const source = array ? text.slice(1, -1) : text;
@@ -1898,7 +2018,8 @@ function pastedOAuthCredentialFiles(text) {
       end = match.index + 1;
       const raw = source.slice(start, end);
       try {
-        JSON.parse(raw);
+        const { tokens } = JSON.parse(raw);
+        if (authJSON && (!tokens || typeof tokens !== 'object' || Array.isArray(tokens))) return null;
       } catch {
         return null;
       }
@@ -1912,31 +2033,107 @@ function pastedOAuthCredentialFiles(text) {
  * @brief 裸令牌只交给显式选择的提供商，空行不改变后续行号。
  * @param text 粘贴的原文
  * @param mode 输入方式
- * @return 每个非空行对应一个独立的导入文件
+ * @return 每个非空行对应一个独立的导入文件；误粘 JSON 或行内含空白时返回 null
  */
 function pastedRefreshTokenFiles(text, mode) {
-  return text.split(/\r?\n/).flatMap((line, index) => {
+  const files = [];
+  for (const [index, line] of text.split(/\r?\n/).entries()) {
     const token = line.trim();
-    if (!token) return [];
+    if (!token) continue;
+    if (/\s|^[{["]/.test(token)) return null;
     // sub2api@7c874ac frontend/src/components/account/CreateAccountModal.vue: OPENAI_MOBILE_RT_CLIENT_ID
     const credential = mode === 'codex-mobile'
       ? { type: 'codex', client_id: 'app_LlGpXReQgckcGGUo2JrYvtJK', refresh_token: token }
       : { type: mode, refresh_token: token };
     const name = `line-${String(index + 1).padStart(5, '0')}.json`;
-    return [new File([JSON.stringify(credential)], name, { type: 'application/json' })];
-  });
+    files.push(new File([JSON.stringify(credential)], name, { type: 'application/json' }));
+  }
+  return files;
 }
 
-async function importOAuthCredentials(
-  files,
-  button,
-  fetcher = fetchWithAuth,
-  provider = 'auto',
-  priorityIncrement = 10,
-  delay = codexOAuthDelay
-) {
+/**
+ * @brief 两个对话框共用粘贴校验；只有同时选择了文件时才允许留空。
+ * @param input 粘贴输入框
+ * @param mode 所选 JSON 或刷新令牌格式
+ * @param prefix 当前对话框的状态及进度节点前缀
+ * @param fileCount 另选的上传文件数
+ * @return 粘贴生成的文件列表；输入无效时提示并聚焦，返回 null
+ */
+function readOAuthCredentialPaste(input, mode, prefix, fileCount = 0) {
+  const text = input?.value || '';
+  const login = prefix === 'oauthLoginDialog';
+  const pasted = mode !== 'json' ? pastedRefreshTokenFiles(text, mode)
+    : text.trim() ? pastedOAuthCredentialFiles(text.trim(), login) : [];
+  if (pasted && (pasted.length || fileCount)) {
+    input?.removeAttribute?.('aria-invalid');
+    return pasted;
+  }
+  let key = login ? 'channels.oauth.pasteRequired' : 'channels.oauth.credentialInputRequired';
+  if (!pasted) {
+    key = mode !== 'json' ? 'channels.oauth.rtInvalid'
+      : login ? 'channels.codex.authJSONInvalid' : 'channels.oauth.credentialTextInvalid';
+  }
+  resetOAuthCredentialImportProgress(prefix);
+  setOAuthCredentialImportStatus(window.t(key), 'error', prefix);
+  input?.setAttribute?.('aria-invalid', 'true');
+  input?.focus?.();
+  return null;
+}
+
+/**
+ * @brief 将登录框粘贴内容交给批量导入，保留对话框以便查看逐项结果。
+ * @param provider 认证类型下拉框
+ * @param method 当前提供商的授权方式下拉框
+ * @param button 登录框提交按钮
+ * @return 导入跟踪结束或校验失败时完成的 Promise
+ * @note 提交前清空输入，避免凭证残留和重复提交。
+ */
+async function importOAuthLoginCredentials(provider, method, button) {
+  const input = document.getElementById('oauthLoginCredentialText');
+  const files = readOAuthCredentialPaste(input, method.value, 'oauthLoginDialog');
+  if (!files) return;
+  const controller = new AbortController();
+  activeOAuthLoginImport = controller;
+  clearOAuthCredentialInput(input);
+  input.readOnly = true;
+  provider.disabled = true;
+  method.disabled = true;
+  try {
+    const result = await importOAuthCredentials(files, button, fetchWithAuth, {
+      provider: provider.value, prefix: 'oauthLoginDialog', signal: controller.signal
+    });
+    if (!controller.signal.aborted && (!result || result.failed > 0)) {
+      input.setAttribute?.('aria-invalid', 'true');
+      input.focus?.();
+    }
+  } finally {
+    if (activeOAuthLoginImport === controller) {
+      activeOAuthLoginImport = null;
+      input.readOnly = false;
+      provider.disabled = false;
+      method.disabled = false;
+      button.disabled = false;
+    }
+  }
+}
+
+/**
+ * @brief 提交凭证导入任务并在发起任务的对话框内展示进度和结果。
+ * @param files 选取或由粘贴生成的文件
+ * @param button 提交期间禁用的按钮
+ * @param fetcher 带管理认证的请求函数
+ * @param options 凭证类型、优先级增量、轮询等待函数、进度节点前缀和中止信号
+ * @return 任务汇总；无文件、请求失败或中止跟踪时返回 null
+ * @note 新建渠道后刷新列表；中止页面请求不取消后台任务。
+ */
+async function importOAuthCredentials(files, button, fetcher = fetchWithAuth, options = {}) {
+  const { provider = 'auto', priorityIncrement = 10, delay = codexOAuthDelay,
+    prefix = 'oauthCredentialImport', signal } = options;
   const selectedFiles = Array.from(files || []).filter(Boolean);
   if (selectedFiles.length === 0) return null;
+  const onEvent = event => {
+    if (!signal?.aborted) updateOAuthCredentialImportProgress(event, prefix);
+  };
   const formData = new FormData();
   selectedFiles.forEach(file => formData.append('files', file));
   formData.append('provider', provider);
@@ -1945,30 +2142,29 @@ async function importOAuthCredentials(
     if (button) button.disabled = true;
     const importingMessage = window.t('channels.oauth.importing', { count: selectedFiles.length });
     setCodexAuthStatus(importingMessage);
-    setOAuthCredentialImportStatus(importingMessage);
-    resetOAuthCredentialImportProgress();
-    updateOAuthCredentialImportProgress({ event: 'preparing', file_count: selectedFiles.length });
+    setOAuthCredentialImportStatus(importingMessage, '', prefix);
+    resetOAuthCredentialImportProgress(prefix);
+    onEvent({ event: 'preparing', file_count: selectedFiles.length });
     const response = await fetcher('/admin/oauth/credentials/import/jobs', {
       method: 'POST',
-      body: formData
+      body: formData,
+      signal
     });
     const started = await parseOAuthCredentialImportResponse(response);
+    if (signal?.aborted) return null;
     if (!started?.job_id) throw new Error(window.t('channels.oauth.importFailed'));
-    updateOAuthCredentialImportProgress({ event: 'start', total: started.total });
+    onEvent({ event: 'start', total: started.total });
     const result = await pollOAuthCredentialImportJob(
-      started.job_id,
-      started.total,
-      fetcher,
-      updateOAuthCredentialImportProgress,
-      delay
+      started.job_id, started.total, fetcher, onEvent, delay, { signal }
     );
+    if (signal?.aborted) return null;
     const created = Number(result?.created) || 0;
     const skipped = Number(result?.skipped) || 0;
     const failed = Number(result?.failed) || 0;
     const message = window.t('channels.oauth.importSummary', { created, skipped, failed });
     const kind = failed > 0 ? 'error' : 'success';
     setCodexAuthStatus(message, kind);
-    setOAuthCredentialImportStatus(message, kind);
+    setOAuthCredentialImportStatus(message, kind, prefix);
     if (failed > 0) {
       if (window.showError) window.showError(message);
     } else if (window.showSuccess) {
@@ -1977,18 +2173,20 @@ async function importOAuthCredentials(
     if (created > 0) await reloadChannelsList();
     return result;
   } catch (error) {
-    const message = error?.message || window.t('channels.oauth.importFailed');
+    if (signal?.aborted) return null;
+    const message = error instanceof OAuthCredentialImportResponseError
+      ? error.message : window.t('channels.oauth.importFailed');
     setCodexAuthStatus(message, 'error');
-    setOAuthCredentialImportStatus(message, 'error');
+    setOAuthCredentialImportStatus(message, 'error', prefix);
     if (window.showError) window.showError(message);
     try {
       await reloadChannelsList();
-    } catch (reloadError) {
-      console.warn('Failed to reload channels after an interrupted OAuth credential import', reloadError);
+    } catch {
+      console.warn('Failed to reload channels after an interrupted OAuth credential import');
     }
     return null;
   } finally {
-    if (button) button.disabled = false;
+    if (button && !signal?.aborted) button.disabled = false;
   }
 }
 
@@ -2015,6 +2213,16 @@ async function parseAdminJobResponse(response, fallbackKey) {
   return payload.data;
 }
 
+/**
+ * @brief 按已读游标轮询凭证导入结果，暂时断线时有限重试。
+ * @param jobID 服务端任务编号
+ * @param total 任务凭证总数
+ * @param fetcher 带认证的请求函数
+ * @param onEvent 接收进度及逐项结果的回调
+ * @param delay 两次轮询之间的等待函数
+ * @param recovery 已处理的结果、计数和中止信号
+ * @return 导入汇总；任务中断、请求失败或终止跟踪时拒绝
+ */
 async function pollOAuthCredentialImportJob(jobID, total, fetcher, onEvent, delay, recovery = {}) {
   let cursor = Math.max(0, Number(recovery.cursor) || 0);
   let created = Math.max(0, Number(recovery.created) || 0);
@@ -2041,7 +2249,7 @@ async function pollOAuthCredentialImportJob(jobID, total, fetcher, onEvent, dela
       }
       consecutiveNetworkErrors++;
       if (consecutiveNetworkErrors > OAUTH_CREDENTIAL_IMPORT_MAX_NETWORK_ERRORS) {
-        throw new Error(window.t('channels.oauth.importProgressUnavailable', { job: jobID }));
+        throw new OAuthCredentialImportResponseError(window.t('channels.oauth.importProgressUnavailable', { job: jobID }));
       }
       onEvent({ event: 'reconnecting', processed: cursor, total, created, skipped, failed });
       await delay(Math.min(
@@ -2076,7 +2284,7 @@ async function pollOAuthCredentialImportJob(jobID, total, fetcher, onEvent, dela
       return summary;
     }
     if (view?.status && view.status !== 'running') {
-      throw new Error(view.error || window.t('channels.oauth.importJobStopped'));
+      throw new OAuthCredentialImportResponseError(view.error || window.t('channels.oauth.importJobStopped'));
     }
     onEvent({
       event: 'processing', processed: cursor, total,
@@ -3286,6 +3494,10 @@ async function batchRefreshSelectedOAuthUsage(fetcher = fetchWithAuth) {
   }
 }
 
+/**
+ * @brief 为渠道页的登录、凭证导入和清理操作绑定一次事件处理器。
+ * @note 登录方式和粘贴格式由当前可见的提供商控件决定。
+ */
 function setupOAuthActions() {
   const addMenu = document.getElementById('channelAddMenu');
   const loginDialog = document.getElementById('oauthLoginDialog');
@@ -3364,9 +3576,10 @@ function setupOAuthActions() {
     xaiMethod.addEventListener('change', syncOAuthProviderFields);
     xaiMethod.dataset.bound = '1';
   }
-  if (codexMethod && !codexMethod.dataset.bound) {
-    codexMethod.addEventListener('change', syncOAuthProviderFields);
-    codexMethod.dataset.bound = '1';
+  for (const method of [codexMethod, document.getElementById('antigravityOAuthMethod')]) {
+    if (!method || method.dataset.bound) continue;
+    method.addEventListener('change', syncOAuthProviderFields);
+    method.dataset.bound = '1';
   }
   if (codebuddyMethod && !codebuddyMethod.dataset.bound) {
     codebuddyMethod.addEventListener('change', syncOAuthProviderFields);
@@ -3433,8 +3646,12 @@ function setupOAuthActions() {
   if (loginForm && providerSelect && authorizeButton && !loginForm.dataset.bound) {
     loginForm.addEventListener('submit', async event => {
       event.preventDefault();
-      if (activeCodexOAuthFlow || activeCodexPersonalAccessTokenFlow || activeXAIImportFlow ||
+      if (activeCodexOAuthFlow || activeCodexPersonalAccessTokenFlow || activeOAuthLoginImport || activeXAIImportFlow ||
         activeZAIKeyFlow || activeCursorImportFlow || activeCodeBuddyFileFlow || activeVertexImportFlow || activeQoderImportFlow || activeAccioImportFlow) return;
+      const method = oauthCredentialMethod(providerSelect.value);
+      if (OAUTH_LOGIN_PASTE_DESCRIPTIONS[method?.value]) {
+        return importOAuthLoginCredentials(providerSelect, method, authorizeButton);
+      }
       providerSelect.disabled = true;
       const codebuddyProvider = providerSelect.value === 'codebuddy' || providerSelect.value === 'codebuddy-international';
       const codebuddyEditionValue = providerSelect.value === 'codebuddy-international'
@@ -3715,8 +3932,6 @@ function setupOAuthActions() {
   }
   if (!oauthPagehideBound && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     window.addEventListener('pagehide', () => {
-      clearCodexPersonalAccessToken();
-      clearXAICredentialSecrets();
       void stopActiveOAuth({ closeDialog: false }).catch(() => {});
     });
     oauthPagehideBound = true;
@@ -3900,26 +4115,14 @@ function setupOAuthActions() {
     importForm.addEventListener('submit', async event => {
       event.preventDefault();
       const mode = document.getElementById('oauthCredentialPasteMode')?.value || 'json';
-      const text = importText?.value || '';
-      const pasted = mode !== 'json' ? pastedRefreshTokenFiles(text, mode)
-        : text.trim() ? pastedOAuthCredentialFiles(text.trim()) : [];
-      if (!pasted || (!pasted.length && !importInput.files.length)) {
-        resetOAuthCredentialImportProgress();
-        setOAuthCredentialImportStatus(window.t(pasted
-          ? 'channels.oauth.credentialInputRequired'
-          : 'channels.oauth.credentialTextInvalid'), 'error');
-        importText?.focus();
-        return;
-      }
+      const pasted = readOAuthCredentialPaste(importText, mode, 'oauthCredentialImport', importInput.files.length);
+      if (!pasted) return;
       importProviderSelect.disabled = true;
       importPriorityIncrementSelect.disabled = true;
-      await importOAuthCredentials(
-        [...importInput.files, ...pasted],
-        importSubmitButton,
-        fetchWithAuth,
-        pasted.length && mode !== 'json' ? 'auto' : importProviderSelect.value,
-        Number(importPriorityIncrementSelect.value)
-      );
+      await importOAuthCredentials([...importInput.files, ...pasted], importSubmitButton, fetchWithAuth, {
+        provider: pasted.length && mode !== 'json' ? 'auto' : importProviderSelect.value,
+        priorityIncrement: Number(importPriorityIncrementSelect.value)
+      });
       importProviderSelect.disabled = false;
       importPriorityIncrementSelect.disabled = false;
     });
