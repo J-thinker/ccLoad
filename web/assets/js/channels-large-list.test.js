@@ -2,13 +2,14 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const { buildChannelModelListHtml, buildChannelModelPopoverHtml } = require('./channels-render.js');
+const { buildChannelModelListHtml, mountChannelModelSearch } = require('./channels-render.js');
 
 /**
  * @brief 在独立页面上下文运行真实 combobox 和筛选绑定，记录实际挂载的候选行。
+ * @param longName 可选的超长模型名。
  * @return 两个输入框和下拉面板的 DOM 桩。
  */
-function channelFilters() {
+function channelFilters(longName) {
   const element = (id = '') => ({
     id, style: {}, dataset: {}, children: [], events: {}, value: '', scrollTop: 0,
     classList: { add() {}, toggle() {}, contains: () => false },
@@ -36,6 +37,7 @@ function channelFilters() {
     allAvailableModels: Array.from({ length: 5000 }, (_, i) => `model-${i}`),
     allAvailableChannelNames: Array.from({ length: 500 }, (_, i) => `channel-${i}`)
   });
+  if (longName) context.allAvailableModels.push(longName);
   vm.runInContext(fs.readFileSync(require.resolve('./ui.js'), 'utf8'), context);
   context.createSearchableCombobox = context.window.createSearchableCombobox;
   vm.runInContext(fs.readFileSync(require.resolve('./channels-filters.js'), 'utf8'), context);
@@ -70,24 +72,81 @@ test('大渠道筛选只挂载窗口内的行，滚动、输入与键盘仍可�
   }
 });
 
-test('摘要行保留模型总数，分页遍历 2000 个模型不遗漏、不重复', () => {
-  const names = Array.from({ length: 2000 }, (_, i) => `model-${i}`);
+test('超长候选不逐条量宽，按视口限宽并可通过后缀精确筛选', () => {
+  const name = 'provider/' + 'long-'.repeat(50) + 'unique-suffix';
+  const { nodes, filters } = channelFilters(name);
+  const input = nodes.modelFilter;
+  const menu = nodes.modelFilterDropdown;
+  input.events.mousedown();
+  const width = parseFloat(menu.style.width);
+  assert.ok(width > 400 && width <= 1024);
+  menu.scrollLeft = 200;
+  input.value = 'UNIQUE-SUFFIX';
+  input.events.input();
+  assert.equal(menu.scrollLeft, 0);
+  assert.equal(menu.children.length, 1);
+  assert.equal(menu.children[0].children[0].title, name);
+  menu.children[0].events.click({ preventDefault() {}, stopPropagation() {} });
+  assert.equal(filters.model, name);
+  assert.equal(filters.modelExact, true);
+});
+
+test('摘要只挂载预览；弹层滚动覆盖全部模型，搜索含行内项及末项', t => {
+  const names = Array.from({ length: 5000 }, (_, i) => `model-${i}`);
+  names[0] = 'Model-1';
   const row = buildChannelModelListHtml(1, names.slice(0, 12), names.length);
-  assert.match(row, /data-model-count="2000"/);
+  assert.match(row, /data-model-count="5000"/);
   assert.equal(row.match(/class="ch-model-chip"/g).length, 12);
-  global.window = { t: key => key };
-  try {
-    const seen = [];
-    for (let page = 0; page < Math.ceil(names.length / 48); page++) {
-      const html = buildChannelModelPopoverHtml(names, page);
-      const chips = Array.from(html.matchAll(/data-model="([^"]+)"/g), m => m[1]);
-      assert.ok(chips.length <= 48);
-      seen.push(...chips);
-    }
-    assert.deepEqual(seen, names);
-  } finally {
-    delete global.window;
+  const copied = [];
+  const saved = global.window;
+  t.after(() => { global.window = saved; });
+  global.window = { t: key => key, copyToClipboard: async name => copied.push(name) };
+  const input = { value: '', focus() {}, addEventListener(type, handler) { this[type] = handler; } };
+  const count = {};
+  const list = { classList: { toggle() {} }, style: {} };
+  const results = {
+    style: { setProperty(key, value) { this[key] = value; } },
+    querySelector: () => list, addEventListener(type, handler) { this[type] = handler; }
+  };
+  const nodes = { input, '[role="status"]': count, '.ch-model-results': results };
+  mountChannelModelSearch({ querySelector: selector => nodes[selector] }, names);
+  const height = parseFloat(results.style['--model-row-height']);
+  const chips = () => Array.from(list.innerHTML.matchAll(/data-model="([^"]+)"/g), m => m[1]);
+  const seen = new Set();
+  for (let i = 0; i < names.length; i += 7) {
+    results.scrollTop = i * height;
+    results.scroll();
+    const visible = chips();
+    assert.ok(visible.length <= 40);
+    assert.equal(visible[i - parseFloat(list.style.paddingTop) / height], names[i]);
+    assert.equal(parseFloat(list.style.paddingTop) + visible.length * height + parseFloat(list.style.paddingBottom), names.length * height);
+    visible.forEach(name => seen.add(name));
   }
+  assert.deepEqual([...seen], names);
+  const search = value => {
+    input.value = value;
+    input.input();
+    assert.equal(results.scrollTop, 0);
+  };
+  const enter = { key: 'Enter', preventDefault() {} };
+  search('MODEL-4999');
+  assert.deepEqual(chips(), ['model-4999']);
+  assert.equal(count.textContent, '1 / 5000');
+  input.keydown(enter);
+  search('MODEL-1');
+  input.keydown(enter);
+  search('model-1');
+  assert.equal(chips()[0], 'model-1');
+  input.keydown({ ...enter, isComposing: true });
+  input.keydown(enter);
+  search('model-');
+  input.keydown(enter);
+  search('missing');
+  assert.equal(list.textContent, 'channels.noMatchingModels');
+  input.keydown(enter);
+  search('');
+  assert.equal(chips()[0], names[0]);
+  assert.deepEqual(copied, ['model-4999', 'model-1']);
 });
 
 test('完整请求名按列表快照复用，加载失败可重试', async () => {

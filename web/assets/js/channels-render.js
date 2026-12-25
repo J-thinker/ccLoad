@@ -50,20 +50,89 @@ function buildChannelModelListHtml(channelID, models, modelCount) {
 }
 
 /**
- * @brief 弹层一次只创建一页标签，页码按未显示的请求名计算。
- * @param names 行内未显示的请求名。
- * @param page 从零开始的页码。
- * @return 当前页的导航及标签 HTML。
+ * @brief 复用行内的转义和复制行为，生成当前可见的模型标签。
+ * @param names 当前窗口内的请求名。
+ * @return 标签 HTML。
  */
-function buildChannelModelPopoverHtml(names, page = 0) {
-  const size = 48;
-  const pages = Math.ceil(names.length / size);
-  const nav = pages > 1 ? `<div class="ch-model-pages">
-    <button type="button" class="btn btn-sm" data-page="${page - 1}" ${page === 0 ? 'disabled' : ''}>${window.t('common.prevPage')}</button>
-    <span>${page + 1} / ${pages}</span>
-    <button type="button" class="btn btn-sm" data-page="${page + 1}" ${page === pages - 1 ? 'disabled' : ''}>${window.t('common.nextPage')}</button>
-  </div>` : '';
-  return nav + names.slice(page * size, (page + 1) * size).map(buildChannelModelChipHtml).join('');
+function buildChannelModelPopoverHtml(names) {
+  return names.map(buildChannelModelChipHtml).join('');
+}
+
+/**
+ * @brief 在完整请求名中搜索，滚动时只替换带缓冲的等高窗口；少量命中恢复可折行标签。
+ * @param popover 已挂载的渠道模型弹层。
+ * @param names 当前渠道的全部去重请求名，含行内可见项。
+ */
+function mountChannelModelSearch(popover, names) {
+  const placeholder = escapeChannelRefreshText(window.t('channels.searchModelPlaceholder'));
+  popover.innerHTML = `<div class="ch-model-search">
+    <input type="search" class="form-input" placeholder="${placeholder}" aria-label="${placeholder}" autocomplete="off" spellcheck="false">
+    <span role="status"></span>
+  </div><div class="ch-model-results"><div class="ch-model-window"></div></div>`;
+  const input = popover.querySelector('input');
+  const count = popover.querySelector('[role="status"]');
+  const results = popover.querySelector('.ch-model-results');
+  const list = results.querySelector('.ch-model-window');
+  const rowHeight = 32;
+  const windowSize = 40;
+  results.style.setProperty('--model-row-height', `${rowHeight}px`);
+  let matches = names;
+  let copyTarget;
+  let start = -1;
+
+  /**
+   * @brief 以十行为步长更新窗口，上下留白保持滚动条对应完整结果集。
+   */
+  function renderWindow() {
+    const first = Math.floor(results.scrollTop / rowHeight);
+    const next = Math.max(0, Math.min(matches.length - windowSize, Math.floor(first / 10) * 10 - 10));
+    if (next === start) return;
+    start = next;
+    const end = Math.min(start + windowSize, matches.length);
+    list.style.paddingTop = `${start * rowHeight}px`;
+    list.style.paddingBottom = `${(matches.length - end) * rowHeight}px`;
+    if (matches.length) {
+      list.innerHTML = buildChannelModelPopoverHtml(matches.slice(start, end));
+    } else {
+      list.textContent = window.t('channels.noMatchingModels');
+    }
+  }
+
+  /**
+   * @brief 关键字变化时从头展示匹配项，精确命中优先，方便回车复制。
+   */
+  function search() {
+    const query = input.value.trim();
+    const keyword = query.toLowerCase();
+    matches = keyword ? names.filter(name => name.toLowerCase().includes(keyword)) : names;
+    copyTarget = matches.length === 1 ? matches[0] : undefined;
+    if (keyword && matches.length > 1) {
+      // 大小写不同的请求名可能同时存在，不在多个相似结果中猜测复制目标。
+      const exact = matches.indexOf(query);
+      if (exact >= 0) {
+        copyTarget = query;
+        if (exact > 0) {
+          matches.splice(exact, 1);
+          matches.unshift(query);
+        }
+      }
+    }
+    count.textContent = `${matches.length} / ${names.length}`;
+    list.classList.toggle('is-virtual', matches.length > windowSize);
+    results.scrollTop = results.scrollLeft = 0;
+    start = -1;
+    renderWindow();
+  }
+
+  results.addEventListener('scroll', renderWindow);
+  input.addEventListener('input', search);
+  input.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    if (copyTarget) copyChannelModelName(copyTarget);
+  });
+  search();
+  input.focus({ preventScroll: true });
 }
 
 // 先放出全部标签并按最宽的「+N」预留位置，再按顺序挑放得下的标签：放不下的跳过，后面更短的继续补位；
@@ -122,8 +191,12 @@ function observeChannelModelLists(root) {
   });
 }
 
-function copyChannelModelName(chip) {
-  const model = chip.dataset.model;
+/**
+ * @brief 复制原始请求名，标签点击和搜索回车共用反馈。
+ * @param model 未经 HTML 转义的完整模型名。
+ * @return 复制并反馈结果的 Promise；空名时不操作。
+ */
+function copyChannelModelName(model) {
   if (!model) return Promise.resolve();
   return window.copyToClipboard(model).then(() => {
     if (window.showSuccess) window.showSuccess(window.t('channels.modelCopied', { model }));
@@ -151,7 +224,6 @@ async function toggleChannelModelPopover(btn) {
   const channelID = Number(btn.dataset.channelId);
   const channel = channels.find(item => item.id === channelID);
   if (!channel) return;
-  const shown = new Set([...btn.parentElement.querySelectorAll('.ch-model-list > .ch-model-chip:not([hidden])')].map(chip => chip.dataset.model));
   const popover = document.createElement('div');
   popover.className = 'ch-model-popover';
   btn.after(popover);
@@ -169,15 +241,12 @@ async function toggleChannelModelPopover(btn) {
       return;
     }
   }
-  const hidden = names.filter(name => !shown.has(name));
-  popover.innerHTML = buildChannelModelPopoverHtml(hidden);
-  popover.addEventListener('click', event => {
-    const target = event.target.closest('button[data-page]');
-    if (!target) return;
-    event.stopPropagation();
-    popover.innerHTML = buildChannelModelPopoverHtml(hidden, Number(target.dataset.page));
-    popover.scrollTop = 0;
-  });
+  if (names.length > CHANNEL_INLINE_MODEL_LIMIT) {
+    mountChannelModelSearch(popover, names);
+  } else {
+    const shown = new Set([...btn.parentElement.querySelectorAll('.ch-model-list > .ch-model-chip:not([hidden])')].map(chip => chip.dataset.model));
+    popover.innerHTML = buildChannelModelPopoverHtml(names.filter(name => !shown.has(name)));
+  }
 }
 
 function escapeChannelRefreshText(value) {
@@ -2168,7 +2237,7 @@ function initChannelEventDelegation() {
 
     const modelChip = e.target.closest('.ch-model-chip');
     if (modelChip) {
-      copyChannelModelName(modelChip);
+      copyChannelModelName(modelChip.dataset.model);
       return;
     }
 
@@ -2400,6 +2469,7 @@ if (typeof module !== 'undefined' && module.exports) {
     isCredentialChannelAuthType,
     buildChannelModelListHtml,
     buildChannelModelPopoverHtml,
+    mountChannelModelSearch,
     copyChannelModelName,
     buildChannelMetricsHtml,
     buildChannelHealthHtml,

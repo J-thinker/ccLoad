@@ -3469,13 +3469,46 @@
       outline-offset: 2px;
     }
 
-    .ch-model-pages {
+    .ch-model-search {
       display: flex;
-      flex-basis: 100%;
       align-items: center;
-      justify-content: space-between;
       gap: 8px;
+      width: min(418px, calc(100vw - 70px));
+      white-space: nowrap;
       font-size: var(--text-sm);
+    }
+
+    .ch-model-search input {
+      min-width: 0;
+      font-size: var(--text-sm);
+    }
+
+    .ch-model-results {
+      flex-basis: 100%;
+      min-width: 0;
+      max-height: 208px;
+      overflow: auto;
+      overflow-anchor: none;
+      overscroll-behavior: contain;
+    }
+
+    .ch-model-window {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    /* 留白放在滚动容器内部，避免大列表的 padding 撑开弹层。 */
+    .ch-model-window.is-virtual {
+      display: block;
+    }
+
+    .ch-model-window.is-virtual .ch-model-chip {
+      display: block;
+      height: calc(var(--model-row-height) - 4px);
+      margin-bottom: 4px;
+      max-width: none;
+      white-space: nowrap;
     }
 
     .ch-model-popover {

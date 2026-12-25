@@ -1964,7 +1964,23 @@ window.WebAuth = window.WebAuth || {
     let options = null;
     let matches = [];
     let windowStart = -1;
-    const getOptions = () => virtualRows ? (options ??= readOptions()) : readOptions();
+    let estimatedWidth = 0;
+    if (virtualRows) dropdown.classList.add('filter-dropdown--virtual');
+
+    /**
+     * @brief 虚拟列表按选项快照估算一次宽度，避免逐行测量和滚动时跳宽。
+     * @return 当前候选全集，非虚拟菜单仍实时读取。
+     */
+    function getOptions() {
+      if (!virtualRows) return readOptions();
+      if (!options) {
+        options = readOptions();
+        const longest = options.reduce((max, item) => Math.max(max, String(item.label).length), 0);
+        // 按常见英文模型名估算字宽，加上内边距和滚动条；低估时仍可横向滚动。
+        estimatedWidth = longest * 8 + 48;
+      }
+      return options;
+    }
     let activeIndex = -1;
     let outsideHandler = null;
     let repositionHandler = null;
@@ -2147,7 +2163,7 @@ window.WebAuth = window.WebAuth || {
 
       if (!reuse) {
         matches = getDropdownItems();
-        if (virtualRows) dropdown.scrollTop = 0;
+        if (virtualRows) dropdown.scrollTop = dropdown.scrollLeft = 0;
       }
       const items = matches;
       const virtual = virtualRows && items.length > windowSize;
@@ -2256,8 +2272,7 @@ window.WebAuth = window.WebAuth || {
       const viewportWidth = window.innerWidth || 0;
       const availableWidth = Math.max(0, viewportWidth - margin * 2);
       const baseWidth = Math.min(Math.max(rect.width, dropdownMinWidth), availableWidth);
-      // 虚拟行宽度由调用方指定，不随滚动改变，也不逐项触发布局测量。
-      let contentWidth = baseWidth;
+      let contentWidth = Math.max(baseWidth, estimatedWidth);
       if (!virtualRows) {
         dropdown.style.width = `${Math.ceil(baseWidth)}px`;
         // 只按标题扩宽，说明文字仍可折行；计入图标、内边距和滚动条。
