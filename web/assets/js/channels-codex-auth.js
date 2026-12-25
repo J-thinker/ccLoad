@@ -69,8 +69,8 @@ const OAUTH_PASTE_EXAMPLES = Object.freeze({
   'codex-mobile': `rt_${'1'.repeat(96)}`,
   personalAccessToken: `at-${'0'.repeat(64)}`,
   anthropic: `sk-ant-ort01-${'0'.repeat(86)}`,
-  'anthropic-cookie': `sessionKey=sk-ant-sid01-${'0'.repeat(128)}`,
-  'anthropic-setup-cookie': `sessionKey=sk-ant-sid01-${'1'.repeat(128)}`,
+  'anthropic-cookie': `sk-ant-sid01-${'0'.repeat(128)}`,
+  'anthropic-setup-cookie': `sk-ant-sid01-${'1'.repeat(128)}`,
   'anthropic-setup': `sk-ant-oat01-${'0'.repeat(86)}`,
   antigravity: `1//${'0'.repeat(100)}`,
   refresh_token: '0'.repeat(128),
@@ -2209,8 +2209,10 @@ function splitCredentialObjects(text) {
  */
 function oauthLineCredential(token, mode) {
   if (mode === 'anthropic-cookie' || mode === 'anthropic-setup-cookie') {
-    if (!/^(?:[^\s;={}\[\]"]+|(?:Cookie:\s*)?(?:[^;]+;\s*)*sessionKey=[^;\s]+(?:;.*)?)$/i.test(token)) return null;
-    return { type: 'anthropic', session_key: token, setup_token: mode === 'anthropic-setup-cookie' };
+    const sessionKey = /^[^\s;={}\[\]"]+$/.test(token) ? token
+      : token.replace(/^Cookie:\s*/i, '').match(/(?:^|;\s*)sessionKey=([^;\s]+)\s*(?:;|$)/)?.[1];
+    if (!sessionKey) return null;
+    return { type: 'anthropic', session_key: sessionKey, setup_token: mode === 'anthropic-setup-cookie' };
   }
   if (/\s|^[{["]/.test(token)) return null;
   if (mode === 'personalAccessToken') {

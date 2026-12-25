@@ -1928,8 +1928,8 @@ test('OAuth login switches inline hints and examples with the selected credentia
     ['codex', 'codex', /^rt_0{96}$/, 'oauth.rtDescription'],
     ['codex', 'codex-mobile', /^rt_1{96}$/, 'codex.mobileRTDescription'],
     ['codex', 'json', /"refresh_token": "rt_0{96}"/, 'codex.authJSONDescription'],
-    ['anthropic', 'anthropic-cookie', /^sessionKey=sk-ant-sid01-[01]{128}$/, 'anthropic.cookieDescription'],
-    ['anthropic', 'anthropic-setup-cookie', /^sessionKey=sk-ant-sid01-[01]{128}$/, 'anthropic.cookieDescription'],
+    ['anthropic', 'anthropic-cookie', /^sk-ant-sid01-[01]{128}$/, 'anthropic.cookieDescription'],
+    ['anthropic', 'anthropic-setup-cookie', /^sk-ant-sid01-[01]{128}$/, 'anthropic.cookieDescription'],
     ['anthropic', 'anthropic-setup', /^sk-ant-oat01-0{86}$/, 'anthropic.setupDescription'],
     ['anthropic', 'anthropic', /^sk-ant-ort01-0{86}$/, 'oauth.rtDescription'],
     ['anthropic', 'anthropic-json', /"refreshToken": "sk-ant-ort01-0{86}"/, 'anthropic.jsonDescription'],
@@ -4076,6 +4076,19 @@ function mockLoginBatch() {
   return items;
 }
 
+test('Claude Cookie batches accept bare SIDs and extract only sessionKey from legacy input', async t => {
+  const { elements, input, select, submit } = setupOAuthPasteDialog(t);
+  const items = mockLoginBatch();
+  select(elements.oauthProviderSelect, 'anthropic');
+  for (const mode of ['anthropic-cookie', 'anthropic-setup-cookie']) {
+    select(elements.anthropicOAuthMethod, mode);
+    const ids = ['a', 'b', 'c', 'd'].map(c => `sk-ant-sid01-${c.repeat(128)}`);
+    input.value = `${ids[0]}\r\n${ids[1]}\n sessionKey=${ids[2]}\nCookie: a=b; sessionKey=${ids[3]}; extra=c`;
+    await submit();
+    assert.deepEqual(items, ids.map(session_key => ({ type: 'anthropic', session_key, setup_token: mode === 'anthropic-setup-cookie' })));
+  }
+});
+
 test('OAuth paste isolates invalid lines, arrays and pretty objects without resending rejected secrets', async t => {
   const { elements, input, select, submit } = setupOAuthPasteDialog(t);
   const items = mockLoginBatch();
@@ -4083,7 +4096,7 @@ test('OAuth paste isolates invalid lines, arrays and pretty objects without rese
     ['codex', 'personalAccessToken', 'at-secret', 'bad-secret', { type: 'codex', auth_mode: 'personalAccessToken', access_token: 'at-secret' }],
     ['codex', 'json', '{"tokens":{"refresh_token":"secret"}}', 'bad-secret', { tokens: { refresh_token: 'secret' } }],
     ['anthropic', 'anthropic', 'secret', 'wrong secret', { type: 'anthropic', refresh_token: 'secret' }],
-    ['anthropic', 'anthropic-cookie', 'Cookie: other=a; sessionKey=secret', 'other=secret', { type: 'anthropic', session_key: 'Cookie: other=a; sessionKey=secret', setup_token: false }],
+    ['anthropic', 'anthropic-cookie', 'Cookie: other=a; sessionKey=secret', 'other=secret', { type: 'anthropic', session_key: 'secret', setup_token: false }],
     ['anthropic', 'anthropic-setup-cookie', 'secret', 'other=secret', { type: 'anthropic', session_key: 'secret', setup_token: true }],
     ['anthropic', 'anthropic-setup', 'sk-ant-oat01-secret', 'bad-secret', { type: 'anthropic', access_token: 'sk-ant-oat01-secret', setup_token: true }],
     ['anthropic', 'anthropic-json', '{\n "claudeAiOauth": {"refreshToken":"secret,}{"}\n}', '"bad-secret"', { claudeAiOauth: { refreshToken: 'secret,}{' } }]
