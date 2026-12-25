@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const { buildChannelModelListHtml, mountChannelModelSearch } = require('./channels-render.js');
+const { buildChannelModelListHtml, mountChannelModelPopover } = require('./channels-render.js');
 
 /**
  * @brief 在独立页面上下文运行真实 combobox 和筛选绑定，记录实际挂载的候选行。
@@ -123,71 +123,52 @@ test('折行时按实际行顶定位，跨过窗口后才按单行留白计算',
   }
 });
 
-test('摘要只挂载预览；弹层滚动覆盖全部模型，搜索含行内项及末项', t => {
+test('短列表弹层直接展示行内放不下的标签，保留原始顺序', t => {
+  const saved = global.window;
+  t.after(() => { global.window = saved; });
+  global.window = { innerWidth: 1024 };
+  const popover = { style: {}, getBoundingClientRect: () => ({ right: 800 }) };
+  const names = Array.from({ length: 15 }, (_, i) => `model-${i}`);
+  mountChannelModelPopover(popover, names, new Set([names[0], names[2]]));
+  assert.doesNotMatch(popover.innerHTML, /<input|role="status"|ch-model-window/);
+  assert.deepEqual(Array.from(popover.innerHTML.matchAll(/data-model="([^"]+)"/g), m => m[1]), [names[1], ...names.slice(3)]);
+});
+
+test('摘要只挂载预览；弹层虚拟滚动覆盖全部未展示模型', t => {
   const names = Array.from({ length: 5000 }, (_, i) => `model-${i}`);
-  names[0] = 'Model-1';
   const row = buildChannelModelListHtml(1, names.slice(0, 12), names.length);
   assert.match(row, /data-model-count="5000"/);
   assert.equal(row.match(/class="ch-model-chip"/g).length, 12);
-  const copied = [];
   const saved = global.window;
   t.after(() => { global.window = saved; });
-  global.window = { virtualRowAnchor: channelFilters().virtualRowAnchor, innerWidth: 1024, t: key => key, copyToClipboard: async name => copied.push(name) };
-  const input = { value: '', focus() {}, addEventListener(type, handler) { this[type] = handler; } };
-  const count = {};
+  global.window = { virtualRowAnchor: channelFilters().virtualRowAnchor, innerWidth: 1024 };
   const list = {
-    classList: { toggle() {} }, style: {},
+    style: { setProperty(key, value) { this[key] = value; } },
     get children() {
       return Array.from({ length: 40 }, (_, i) => ({ offsetTop: parseFloat(this.style.paddingTop) + i * 32, offsetHeight: 28 }));
     }
   };
-  const results = {
-    style: { setProperty(key, value) { this[key] = value; } },
-    querySelector: () => list, addEventListener(type, handler) { this[type] = handler; }
-  };
-  const nodes = { input, '[role="status"]': count, '.ch-model-results': results };
   const popover = {
-    querySelector: selector => nodes[selector], style: {}, getBoundingClientRect: () => ({ right: 1100 })
+    firstElementChild: list, style: {}, getBoundingClientRect: () => ({ right: 1100 }),
+    addEventListener(type, handler) { this[type] = handler; }
   };
-  mountChannelModelSearch(popover, names);
+  const hidden = names.slice(3);
+  mountChannelModelPopover(popover, names, new Set(names.slice(0, 3)));
+  assert.doesNotMatch(popover.innerHTML, /<input|role="status"/);
   assert.equal(popover.style.left, '-100px');
-  const height = parseFloat(results.style['--model-row-height']);
+  const height = parseFloat(list.style['--model-row-height']);
   const chips = () => Array.from(list.innerHTML.matchAll(/data-model="([^"]+)"/g), m => m[1]);
   const seen = new Set();
-  for (let i = 0; i < names.length; i += 7) {
-    results.scrollTop = i * height;
-    results.scroll();
+  for (let i = 0; i < hidden.length; i += 7) {
+    popover.scrollTop = i * height;
+    popover.scroll();
     const visible = chips();
     assert.ok(visible.length <= 40);
-    assert.equal(visible[i - parseFloat(list.style.paddingTop) / height], names[i]);
-    assert.equal(parseFloat(list.style.paddingTop) + visible.length * height + parseFloat(list.style.paddingBottom), names.length * height);
+    assert.equal(visible[i - parseFloat(list.style.paddingTop) / height], hidden[i]);
+    assert.equal(parseFloat(list.style.paddingTop) + visible.length * height + parseFloat(list.style.paddingBottom), hidden.length * height);
     visible.forEach(name => seen.add(name));
   }
-  assert.deepEqual([...seen], names);
-  const search = value => {
-    input.value = value;
-    input.input();
-    assert.equal(results.scrollTop, 0);
-  };
-  const enter = { key: 'Enter', preventDefault() {} };
-  search('MODEL-4999');
-  assert.deepEqual(chips(), ['model-4999']);
-  assert.equal(count.textContent, '1 / 5000');
-  input.keydown(enter);
-  search('MODEL-1');
-  input.keydown(enter);
-  search('model-1');
-  assert.equal(chips()[0], 'model-1');
-  input.keydown({ ...enter, isComposing: true });
-  input.keydown(enter);
-  search('model-');
-  input.keydown(enter);
-  search('missing');
-  assert.equal(list.textContent, 'channels.noMatchingModels');
-  input.keydown(enter);
-  search('');
-  assert.equal(chips()[0], names[0]);
-  assert.deepEqual(copied, ['model-4999', 'model-1']);
+  assert.deepEqual([...seen], hidden);
 });
 
 test('完整请求名按列表快照复用，加载失败可重试', async () => {

@@ -3469,42 +3469,14 @@
       outline-offset: 2px;
     }
 
-    .ch-model-search {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      width: min(418px, calc(100vw - 70px));
-      white-space: nowrap;
-      font-size: var(--text-sm);
-    }
-
-    .ch-model-search input {
-      min-width: 0;
-      font-size: var(--text-sm);
-    }
-
-    .ch-model-results {
-      position: relative;
-      flex-basis: 100%;
-      min-width: 0;
-      max-height: 208px;
-      overflow: auto;
-      overflow-anchor: none;
-      overscroll-behavior: contain;
-    }
-
+    /* 以窗口为行高定位基准，避免弹层内边距参与滚动锚点计算。 */
     .ch-model-window {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
+      position: relative;
+      min-width: 0;
+      overflow-anchor: none;
     }
 
-    /* 留白放在滚动容器内部，避免大列表的 padding 撑开弹层。 */
-    .ch-model-window.is-virtual {
-      display: block;
-    }
-
-    .ch-model-window.is-virtual .ch-model-chip {
+    .ch-model-window .ch-model-chip {
       display: block;
       min-height: calc(var(--model-row-height) - 4px);
       margin-bottom: 4px;
@@ -3521,7 +3493,7 @@
       gap: 6px;
       box-sizing: border-box;
       width: max-content;
-      max-width: calc(100vw - 48px);
+      max-width: min(440px, calc(100vw - 48px));
       max-height: 280px;
       overflow-y: auto;
       padding: 10px;

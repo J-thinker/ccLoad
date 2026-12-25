@@ -69,87 +69,46 @@ function positionChannelModelPopover(popover) {
 }
 
 /**
- * @brief 在完整请求名中搜索，滚动时只替换带缓冲的可变行高窗口；少量命中恢复可折行标签。
+ * @brief 只展示行内放不下的模型；短列表直接折行，长列表按实际行高滚动渲染。
  * @param popover 已挂载的渠道模型弹层。
- * @param names 当前渠道的全部去重请求名，含行内可见项。
+ * @param names 当前渠道的全部去重请求名。
+ * @param shown 行内可见的请求名集合。
  */
-function mountChannelModelSearch(popover, names) {
-  const placeholder = escapeChannelRefreshText(window.t('channels.searchModelPlaceholder'));
-  popover.innerHTML = `<div class="ch-model-search">
-    <input type="search" class="form-input" placeholder="${placeholder}" aria-label="${placeholder}" autocomplete="off" spellcheck="false">
-    <span role="status"></span>
-  </div><div class="ch-model-results"><div class="ch-model-window"></div></div>`;
-  const input = popover.querySelector('input');
-  const count = popover.querySelector('[role="status"]');
-  const results = popover.querySelector('.ch-model-results');
-  const list = results.querySelector('.ch-model-window');
-  const rowHeight = 32;
+function mountChannelModelPopover(popover, names, shown) {
+  const hidden = names.filter(name => !shown.has(name));
   const windowSize = 40;
-  results.style.setProperty('--model-row-height', `${rowHeight}px`);
-  let matches = names;
-  let copyTarget;
+  if (hidden.length <= windowSize) {
+    popover.innerHTML = buildChannelModelPopoverHtml(hidden);
+    positionChannelModelPopover(popover);
+    return;
+  }
+
+  const rowHeight = 32;
+  popover.innerHTML = '<div class="ch-model-window"></div>';
+  const list = popover.firstElementChild;
+  list.style.setProperty('--model-row-height', `${rowHeight}px`);
   let start = -1;
 
   /**
-   * @brief 以十行为步长更新窗口，上下留白保持滚动条对应完整结果集。
+   * @brief 以十行为步长更新窗口，上下留白保持滚动条对应完整列表。
    */
   function renderWindow() {
-    if (start === 0 && matches.length <= windowSize) return;
-    const atEnd = start >= 0 && results.scrollTop + results.clientHeight >= results.scrollHeight - 1;
+    const atEnd = start >= 0 && popover.scrollTop + popover.clientHeight >= popover.scrollHeight - 1;
     const { first, inset } = start < 0 ? { first: 0, inset: 0 } :
-      window.virtualRowAnchor(list.children, start, results.scrollTop, rowHeight);
-    const next = Math.max(0, Math.min(matches.length - windowSize, Math.floor(first / 10) * 10 - 10));
+      window.virtualRowAnchor(list.children, start, popover.scrollTop, rowHeight);
+    const next = Math.max(0, Math.min(hidden.length - windowSize, Math.floor(first / 10) * 10 - 10));
     if (next === start) return;
     start = next;
-    const end = Math.min(start + windowSize, matches.length);
+    const end = start + windowSize;
     list.style.paddingTop = `${start * rowHeight}px`;
-    list.style.paddingBottom = `${(matches.length - end) * rowHeight}px`;
-    if (matches.length) {
-      list.innerHTML = buildChannelModelPopoverHtml(matches.slice(start, end));
-    } else {
-      list.textContent = window.t('channels.noMatchingModels');
-    }
+    list.style.paddingBottom = `${(hidden.length - end) * rowHeight}px`;
+    list.innerHTML = buildChannelModelPopoverHtml(hidden.slice(start, end));
     positionChannelModelPopover(popover);
-    if (matches.length > windowSize) {
-      results.scrollTop = atEnd ? results.scrollHeight : list.children[Math.min(first, matches.length - 1) - start].offsetTop + inset;
-    }
+    popover.scrollTop = atEnd ? popover.scrollHeight : list.children[Math.min(first, hidden.length - 1) - start].offsetTop + inset;
   }
 
-  /**
-   * @brief 关键字变化时从头展示匹配项，精确命中优先，方便回车复制。
-   */
-  function search() {
-    const query = input.value.trim();
-    const keyword = query.toLowerCase();
-    matches = keyword ? names.filter(name => name.toLowerCase().includes(keyword)) : names;
-    copyTarget = matches.length === 1 ? matches[0] : undefined;
-    if (keyword && matches.length > 1) {
-      // 大小写不同的请求名可能同时存在，不在多个相似结果中猜测复制目标。
-      const exact = matches.indexOf(query);
-      if (exact >= 0) {
-        copyTarget = query;
-        if (exact > 0) {
-          matches.splice(exact, 1);
-          matches.unshift(query);
-        }
-      }
-    }
-    count.textContent = `${matches.length} / ${names.length}`;
-    list.classList.toggle('is-virtual', matches.length > windowSize);
-    results.scrollTop = results.scrollLeft = 0;
-    start = -1;
-    renderWindow();
-  }
-
-  results.addEventListener('scroll', renderWindow);
-  input.addEventListener('input', search);
-  input.addEventListener('keydown', event => {
-    if (event.key !== 'Enter' || event.isComposing) return;
-    event.preventDefault();
-    if (copyTarget) copyChannelModelName(copyTarget);
-  });
-  search();
-  input.focus({ preventScroll: true });
+  popover.addEventListener('scroll', renderWindow);
+  renderWindow();
 }
 
 // 先放出全部标签并按最宽的「+N」预留位置，再按顺序挑放得下的标签：放不下的跳过，后面更短的继续补位；
@@ -209,7 +168,7 @@ function observeChannelModelLists(root) {
 }
 
 /**
- * @brief 复制原始请求名，标签点击和搜索回车共用反馈。
+ * @brief 点击模型标签时复制原始请求名并提示结果。
  * @param model 未经 HTML 转义的完整模型名。
  * @return 复制并反馈结果的 Promise；空名时不操作。
  */
@@ -258,13 +217,8 @@ async function toggleChannelModelPopover(btn) {
       return;
     }
   }
-  if (names.length > CHANNEL_INLINE_MODEL_LIMIT) {
-    mountChannelModelSearch(popover, names);
-  } else {
-    const shown = new Set([...btn.parentElement.querySelectorAll('.ch-model-list > .ch-model-chip:not([hidden])')].map(chip => chip.dataset.model));
-    popover.innerHTML = buildChannelModelPopoverHtml(names.filter(name => !shown.has(name)));
-    positionChannelModelPopover(popover);
-  }
+  const shown = new Set([...btn.parentElement.querySelectorAll('.ch-model-list > .ch-model-chip:not([hidden])')].map(chip => chip.dataset.model));
+  mountChannelModelPopover(popover, names, shown);
 }
 
 function escapeChannelRefreshText(value) {
@@ -2487,7 +2441,7 @@ if (typeof module !== 'undefined' && module.exports) {
     isCredentialChannelAuthType,
     buildChannelModelListHtml,
     buildChannelModelPopoverHtml,
-    mountChannelModelSearch,
+    mountChannelModelPopover,
     copyChannelModelName,
     buildChannelMetricsHtml,
     buildChannelHealthHtml,
