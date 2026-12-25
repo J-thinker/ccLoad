@@ -1927,7 +1927,7 @@ test('OAuth login switches inline hints and examples with the selected credentia
     ['codex', 'personalAccessToken', /^at-0{64}$/, 'codex.personalAccessTokenDescription'],
     ['codex', 'codex', /^rt_0{96}$/, 'oauth.rtDescription'],
     ['codex', 'codex-mobile', /^rt_1{96}$/, 'codex.mobileRTDescription'],
-    ['codex', 'json', /"\*refresh_token": "rt_0{96}"/, 'codex.authJSONDescription'],
+    ['codex', 'json', /"\*access_token": "eyJ/, 'codex.authJSONDescription'],
     ['anthropic', 'anthropic-cookie', /^sk-ant-sid01-[01]{128}$/, 'anthropic.cookieDescription'],
     ['anthropic', 'anthropic-setup-cookie', /^sk-ant-sid01-[01]{128}$/, 'anthropic.cookieDescription'],
     ['anthropic', 'anthropic-setup', /^sk-ant-oat01-0{86}$/, 'anthropic.setupDescription'],
@@ -2223,7 +2223,7 @@ test('OAuth credential dialog submits files and pasted JSON through the same imp
       provider.value = name;
       provider.listeners.change();
       const required = {
-        codex: ['tokens', 'refresh_token'], anthropic: ['claudeAiOauth', 'refreshToken'],
+        codex: ['tokens', 'access_token'], anthropic: ['claudeAiOauth', 'refreshToken'],
         accio: ['type', 'region', 'access_token'], qoder: ['type', 'region', 'pat'], codebuddy: ['auth', 'accessToken'],
         antigravity: ['type', 'refresh_token'], xai: ['type', 'access_token', 'refresh_token', 'expired'],
         vertex: ['type', 'project_id', 'private_key', 'client_email']
@@ -2248,6 +2248,8 @@ test('OAuth credential dialog submits files and pasted JSON through the same imp
     assert.equal(uploads[0][0].name, 'one.json');
 
     input.files = [];
+    const jwt = JSON.parse(text.placeholder)['*tokens']['*access_token'];
+    const wrapped = JSON.stringify({ tokens: { access_token: jwt } });
     const single = JSON.stringify({ type: 'codex', access_token: 'a"}{b' });
     const bundle = JSON.stringify({
       type: 'sub2api-data', version: 1,
@@ -2257,6 +2259,7 @@ test('OAuth credential dialog submits files and pasted JSON through the same imp
     }, null, 2);
     for (const [value, expected] of [
       [single, [single]], [bundle, [bundle]],
+      [`${jwt}\n${jwt}`, [wrapped, wrapped]], [JSON.stringify([jwt, jwt]), [wrapped, wrapped]],
       [`${single}\n${bundle}`, [single, bundle]], [`[${single},${single}]`, [single, single]]
     ]) {
       text.value = value;
@@ -4082,6 +4085,18 @@ function mockLoginBatch() {
   };
   return items;
 }
+
+test('Codex JSON paste batches bare JWTs, auth.json and flat access tokens without a refresh token', async t => {
+  const { elements, input, select, submit } = setupOAuthPasteDialog(t);
+  const items = mockLoginBatch();
+  select(elements.codexOAuthMethod, 'json');
+  const jwt = JSON.parse(input.placeholder)['*tokens']['*access_token'];
+  const native = { tokens: { access_token: jwt } };
+  const flat = { access_token: jwt };
+  input.value = [jwt, JSON.stringify(native), 'invalid', JSON.stringify(flat), jwt].join('\n');
+  await submit();
+  assert.deepEqual(items, [native, native, {}, flat, native]);
+});
 
 test('Claude Cookie batches accept bare SIDs and extract only sessionKey from legacy input', async t => {
   const { elements, input, select, submit } = setupOAuthPasteDialog(t);

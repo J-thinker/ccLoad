@@ -159,8 +159,8 @@ function oauthJSONExample(provider, region) {
       universe_domain: 'googleapis.com' });
     default: return format({ auth_mode: 'chatgpt', OPENAI_API_KEY: null, '*tokens': {
       id_token: oauthExampleJWT({ email: '000000@invalid.invalid' }),
-      access_token: oauthExampleJWT({ 'https://api.openai.com/auth': { chatgpt_account_id: accountID } }),
-      '*refresh_token': OAUTH_PASTE_EXAMPLES.codex, account_id: accountID
+      '*access_token': oauthExampleJWT({ exp: 1893456000, email: '000000@invalid.invalid', 'https://api.openai.com/auth': { chatgpt_account_id: accountID } }),
+      refresh_token: OAUTH_PASTE_EXAMPLES.codex, account_id: accountID
     }, last_refresh: '2025-01-01T00:00:00Z' });
   }
 }
@@ -433,7 +433,7 @@ function applyChannelAuthEditorMode(
   credentialView = 'decoded'
 ) {
   const codexOAuth = authType === 'codex_oauth';
-  const codexPersonalAccessToken = codexOAuth && credential?.auth_mode === 'personalAccessToken';
+  const codexStaticToken = codexOAuth && (credential?.auth_mode === 'personalAccessToken' || (credential?.access_token && !credential.refresh_token));
   const xaiOAuth = authType === 'xai_oauth';
   const anthropicOAuth = authType === 'anthropic_oauth';
   const zaiOAuth = authType === 'zai_oauth';
@@ -502,7 +502,7 @@ function applyChannelAuthEditorMode(
   if (credentialViewSwitch) credentialViewSwitch.hidden = !codexOAuth;
   if (credentialRefreshButton) {
     credentialRefreshButton.hidden = !oauthCredentialRefreshTarget(authType) || Boolean(
-      codexPersonalAccessToken || (anthropicOAuth && credential?.setup_token) || (authType === 'qoder_oauth' && !credential?.refresh_token && !credential?.pat) || (['codebuddy_oauth', 'accio_oauth'].includes(authType) && !credential?.refresh_token) || (zaiOAuth && !String(credential?.access_token || '').trim())
+      codexStaticToken || (anthropicOAuth && credential?.setup_token) || (authType === 'qoder_oauth' && !credential?.refresh_token && !credential?.pat) || (['codebuddy_oauth', 'accio_oauth'].includes(authType) && !credential?.refresh_token) || (zaiOAuth && !String(credential?.access_token || '').trim())
     );
   }
   currentOAuthCredentialAuthType = authType;
@@ -2237,6 +2237,7 @@ function oauthLineCredential(token, mode) {
 function pastedOAuthCredentialFiles(text, mode, login) {
   if (!text.trim()) return [];
   const json = mode === 'json' || mode === 'anthropic-json';
+  const codexJSON = mode === 'json' && (login || ['auto', 'codex'].includes(document.getElementById('oauthImportProviderSelect')?.value || 'auto'));
   const parts = json ? splitCredentialObjects(text.trim()) : text.split(/\r?\n/);
   const files = [];
   const proxy = login && pasteUsesLoginProxy(mode) ? oauthProxyURLValue() : '';
@@ -2245,11 +2246,14 @@ function pastedOAuthCredentialFiles(text, mode, login) {
     const value = part.trim();
     if (!json && !value) continue;
     let raw;
-    if (json) {
+    const jwt = codexJSON && value.match(/^("?)([\w-]+\.[\w-]+\.[\w-]+)\1$/);
+    if (jwt) {
+      raw = JSON.stringify({ tokens: { access_token: jwt[2] } });
+    } else if (json) {
       try {
         const obj = JSON.parse(value);
         if (obj && typeof obj === 'object' && !Array.isArray(obj) &&
-          (!login || (mode === 'json' ? obj.tokens && typeof obj.tokens === 'object' && !Array.isArray(obj.tokens)
+          (!login || (mode === 'json' ? (obj.tokens && typeof obj.tokens === 'object' && !Array.isArray(obj.tokens)) || obj.access_token || obj.accessToken
             : obj.claudeAiOauth || obj.credentials || obj.credential || obj.tokens || obj.refresh_token || obj.refreshToken || obj.access_token || obj.type === 'sub2api-data'))) raw = value;
       } catch { /* 已分隔的非法对象仅影响本项。 */ }
     } else {

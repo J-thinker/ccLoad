@@ -15,40 +15,57 @@ import (
  * @brief 仅在导入边界展开原生 auth.json；缺少可用 AT 或到期时间时留给现有刷新流程补齐。
  * @param raw 单份凭据原文
  * @return 待补全的 OAuth 凭据或已校验的旧格式凭据，失败为 nil
- * @return 原生文件缺少 RT 或旧格式校验失败时返回错误
+ * @return 无 RT 且 JWT 或有效期不可用，或旧格式校验失败时返回错误
  */
 func parseImportedCodexCredential(raw []byte) (*codexauth.Credential, error) {
 	var root map[string]any
 	if decodeOAuthAggregateJSON(raw, &root) != nil {
 		return nil, errors.New("invalid Codex credential JSON")
 	}
-	if _, nested := root["tokens"]; !nested && !isRefreshTokenImport(root, codexauth.ChannelType) {
-		return codexauth.ParseCredential(raw)
-	}
 	tokens := sub2APIObjectAt(root, "tokens")
 	fields := []map[string]any{tokens, root}
+	at := firstSub2APIMapString(fields, "access_token", "accessToken")
+	rt := firstSub2APIMapString(fields, "refresh_token", "refreshToken")
+	// 原生 auth.json 和顶层 JWT 共用字段映射；PAT 和可续期的 ccLoad 凭据保留原有校验。
+	flatJWT := at != "" && rt == "" && (root["type"] == nil || root["type"] == codexauth.ChannelType) &&
+		(root["auth_mode"] == nil || root["auth_mode"] == "chatgpt" || root["auth_mode"] == "")
+	if tokens == nil && !flatJWT && !isRefreshTokenImport(root, codexauth.ChannelType) {
+		return codexauth.ParseCredential(raw)
+	}
 	c := &codexauth.Credential{Type: codexauth.ChannelType,
 		ClientID:     firstSub2APIMapString(fields, "client_id", "clientId"),
-		AccessToken:  firstSub2APIMapString(fields, "access_token", "accessToken"),
-		RefreshToken: firstSub2APIMapString(fields, "refresh_token", "refreshToken"),
+		AccessToken:  at,
+		RefreshToken: rt,
 		IDToken:      firstSub2APIMapString(fields, "id_token", "idToken"),
 		AccountID:    firstSub2APIMapString(fields, "account_id", "accountId"),
 		Email:        firstSub2APIMapString(fields, "email"),
-	}
-	if c.RefreshToken == "" {
-		return nil, errors.New("codex auth.json is missing refresh_token; export a renewable credential")
 	}
 	claims := parseSub2APIJWTPayload(c.AccessToken)
 	idClaims := parseSub2APIJWTPayload(c.IDToken)
 	if c.Email == "" {
 		c.Email = firstSub2APIMapString([]map[string]any{idClaims, sub2APIObjectAt(claims, "https://api.openai.com/profile"), claims}, "email")
 	}
-	if c.AccountID == "" {
-		c.AccountID = firstSub2APIMapString([]map[string]any{sub2APIObjectAt(claims, "https://api.openai.com/auth"), sub2APIObjectAt(idClaims, "https://api.openai.com/auth")}, "chatgpt_account_id")
+	accessAuth := sub2APIObjectAt(claims, "https://api.openai.com/auth")
+	idAuth := sub2APIObjectAt(idClaims, "https://api.openai.com/auth")
+	if rt == "" {
+		identity := []map[string]any{tokens, root, idAuth, accessAuth}
+		if c.AccountID == "" {
+			c.AccountID = firstSub2APIMapString(identity, "chatgpt_account_id", "chatgptAccountId")
+		}
+		c.PlanType = firstSub2APIMapString(identity, "plan_type", "planType", "chatgpt_plan_type")
+		c.ChatGPTUserID = firstSub2APIMapString(identity, "chatgpt_user_id", "user_id")
+		if c.ChatGPTUserID == "" {
+			c.ChatGPTUserID = firstSub2APIMapString([]map[string]any{idClaims, claims}, "sub")
+		}
+	} else if c.AccountID == "" {
+		c.AccountID = firstSub2APIMapString([]map[string]any{accessAuth, idAuth}, "chatgpt_account_id")
 	}
 	expiry, has, err := sub2APIFirstTimestamp(root, []string{"tokens", "expires_at"}, []string{"tokens", "expiresAt"}, []string{"tokens", "expired"}, []string{"expires_at"}, []string{"expiresAt"}, []string{"expired"})
 	if jwtExpiry, ok := sub2APIJWTExpiry(claims); ok && (!has || err != nil || jwtExpiry.Before(expiry)) {
 		expiry, has, err = jwtExpiry, true, nil
+	}
+	if rt == "" && (claims == nil || !has || err != nil) {
+		return nil, errors.New("Codex without refresh_token requires a JWT and expiry")
 	}
 	if c.AccessToken == "" || !has || err != nil {
 		return c, nil

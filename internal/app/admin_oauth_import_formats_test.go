@@ -1,10 +1,12 @@
 package app
 
 import (
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"ccLoad/internal/antigravityauth"
 	"ccLoad/internal/codexauth"
@@ -27,8 +29,81 @@ func TestNativeCodexImport(t *testing.T) {
 	if err != nil || c.Expired != "" {
 		t.Fatal("unknown expiry", err)
 	}
+	jwt := codexTestIDToken(t, "explicit@example.org", "explicit")
+	c, err = parseImportedCodexCredential(fmt.Appendf(nil, `{"tokens":{"access_token":%q,"expires_at":1893456000}}`, jwt))
+	if err != nil || c.Expired != "2030-01-01T00:00:00Z" || c.RefreshToken != "" {
+		t.Fatal("JWT missing exp should use explicit expiry", err)
+	}
 	if _, err = parseImportedCodexCredential([]byte(`{"tokens":{"access_token":"at-pat"}}`)); err == nil || !strings.Contains(err.Error(), "refresh_token") {
 		t.Fatal(err)
+	}
+}
+
+/**
+ * @brief 批量导入只有 JWT 的原生和扁平凭据；临近过期仍可用，到期或被拒后不兑换空 grant。
+ * @param t 测试上下文
+ */
+func TestCodexJWTOnlyImport(t *testing.T) {
+	store := newCodexAuthTestStore(t)
+	expiry := time.Now().UTC().Truncate(time.Second).Add(3 * time.Minute)
+	jwt := func(account string, exp time.Time) string {
+		payload := fmt.Appendf(nil, `{"email":"%s@example.org","exp":%d,"https://api.openai.com/auth":{"chatgpt_account_id":%q,"chatgpt_user_id":"user","chatgpt_plan_type":"plus"}}`, account, exp.Unix(), account)
+		return "x." + base64.RawURLEncoding.EncodeToString(payload) + ".y"
+	}
+	client := &http.Client{Transport: oauthUsageRoundTripper(func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodGet {
+			t.Error("unexpected token exchange")
+		}
+		if r.Header.Get("Authorization") == "Bearer "+jwt("rejected", expiry) {
+			return jsonResponseStatus(r, http.StatusUnauthorized, `{}`)
+		}
+		return jsonResponse(r, `{}`)
+	})}
+	server := newTestServer(&Server{store: store, client: client})
+	batch := &oauthCredentialImportBatch{Provider: "auto", NextPriorityByProvider: map[string]int{}}
+	for i, raw := range []string{
+		fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q}}`, jwt("one", expiry)),
+		fmt.Sprintf(`{"access_token":%q}`, jwt("two", expiry)),
+		fmt.Sprintf(`{"access_token":%q}`, jwt("two", expiry)),
+		fmt.Sprintf(`{"tokens":{"access_token":%q}}`, jwt("one", expiry)+"2"),
+		fmt.Sprintf(`{"tokens":{"access_token":%q}}`, jwt("one", expiry)),
+		fmt.Sprintf(`{"tokens":{"access_token":%q}}`, jwt("old", expiry.Add(-time.Hour))),
+		fmt.Sprintf(`{"tokens":{"access_token":%q}}`, codexTestIDToken(t, "unknown@example.org", "unknown")),
+		fmt.Sprintf(`{"tokens":{"access_token":%q}}`, jwt("rejected", expiry)),
+	} {
+		name := fmt.Sprintf("jwt-%d.json", i)
+		batch.Files = append(batch.Files, newOAuthCredentialImportFile(name, name, []byte(raw)))
+	}
+	summary, ok := server.runOAuthCredentialImport(t.Context(), batch, nil)
+	if !ok || summary.Created != 3 || summary.Failed != 3 || summary.Skipped != 2 {
+		t.Fatalf("unexpected JWT import: %+v", summary)
+	}
+	configs, err := store.ListConfigs(t.Context())
+	if err != nil || len(configs) != 3 {
+		t.Fatal(len(configs), err)
+	}
+	manager := newCodexCredentialManager(codexauth.NewService(client), store, nil, nil)
+	for _, cfg := range configs {
+		manager.now = func() time.Time { return expiry.Add(-time.Second) }
+		c, err := manager.credential(t.Context(), cfg, false)
+		if err != nil || c.RefreshToken != "" || c.IsPersonalAccessToken() || c.Expired != expiry.Format(time.RFC3339) ||
+			c.Email != c.AccountID+"@example.org" || c.ChatGPTUserID != "user" || c.PlanType != "plus" || !strings.HasPrefix(c.AccessToken, jwt(c.AccountID, expiry)) {
+			t.Fatal("JWT metadata or access token not preserved", err)
+		}
+		if _, err := manager.credentialAfterUnauthorized(t.Context(), cfg, c.AccessToken); !oauthRefreshTokenRejected(err) {
+			t.Fatal("rejected JWT was not terminal", err)
+		}
+		manager.now = func() time.Time { return expiry }
+		got, err := manager.credential(t.Context(), cfg, false)
+		if got != nil || !oauthRefreshTokenRejected(err) {
+			t.Fatal("expired JWT was not terminal", err)
+		}
+		if _, disabled := server.applyTerminalOAuthRejection(t.Context(), cfg, "Codex", err); !disabled {
+			t.Fatal("expired JWT channel was not disabled")
+		}
+		if required, err := manager.requiresReauthorization(t.Context(), cfg); err != nil || !required {
+			t.Fatal("expired JWT should require reauthorization", err)
+		}
 	}
 }
 

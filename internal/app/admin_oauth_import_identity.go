@@ -113,8 +113,10 @@ func duplicateRefreshImports(configs []*model.Config, batch *oauthCredentialImpo
 			continue
 		}
 		provider, _ := fields["type"].(string)
-		if fields["tokens"] != nil && (batch.Provider == "auto" || batch.Provider == "codex") {
+		if batch.Provider == "codex" || batch.Provider == "auto" && fields["tokens"] != nil {
 			provider = "codex"
+		} else if batch.Provider == "auto" && provider == "" && (fields["access_token"] != nil || fields["accessToken"] != nil) {
+			provider, _ = detectOAuthCredentialProvider(file.Raw)
 		}
 		if provider == "claude" || batch.Provider == "anthropic" && (provider == "" || provider == "oauth") {
 			provider = "anthropic"
@@ -132,8 +134,8 @@ func duplicateRefreshImports(configs []*model.Config, batch *oauthCredentialImpo
 				continue
 			}
 			key, reason = grantKey(provider, "cookie", cookie), "duplicate Claude session"
-		case fields["setup_token"] == true || fields["auth_mode"] == codexauth.AuthModePersonalAccessToken:
-			at := sub2APIFirstString(fields, []string{"access_token"})
+		case fields["setup_token"] == true || fields["auth_mode"] == codexauth.AuthModePersonalAccessToken || provider == "codex" && rt == "":
+			at := firstSub2APIMapString(objects, "access_token", "accessToken")
 			if at == "" {
 				continue
 			}

@@ -203,6 +203,15 @@ func detectOAuthCredentialProvider(raw []byte) (string, error) {
 		}
 	}
 	codexFields := hasAnyJSONField(fields, "account_id", "plan_type", "tokens")
+	if !codexFields {
+		for _, key := range []string{"access_token", "accessToken"} {
+			var token string
+			if value, ok := fields[key]; ok && json.Unmarshal(value, &token) == nil && token != "" {
+				codexFields = sub2APIObjectAt(parseSub2APIJWTPayload(token), "https://api.openai.com/auth") != nil
+				break
+			}
+		}
+	}
 	antigravityFields := hasAnyJSONField(fields, "project_id", "timestamp")
 	xaiFields := hasStrongXAIImportMarker(fields)
 	anthropicFields := hasStrongAnthropicImportMarker(fields)
@@ -626,7 +635,7 @@ func (s *Server) prepareOAuthCredentialImportFile(
 			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
 			return prepared
 		}
-		if !credential.IsPersonalAccessToken() && existingIDs.resolve(credential, &prepared.Result) == "" {
+		if credential.RefreshToken != "" && existingIDs.resolve(credential, &prepared.Result) == "" {
 			return prepared
 		}
 		service := s.codexService
@@ -846,9 +855,14 @@ func (s *Server) commitPreparedOAuthCredentialImport(
 			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
 			return prepared.Result
 		}
-		prepared.ChannelName = committedIDs.resolve(credential, &prepared.Result)
-		if prepared.ChannelName == "" {
-			return prepared.Result
+		if credential.RefreshToken == "" && !credential.IsPersonalAccessToken() {
+			// sub2api 的纯 AT 只按令牌查重；同一工作区的不同 JWT 允许独立导入。
+			prepared.ChannelName = uniqueImportChannelName(committedNames, prepared.ChannelName)
+		} else {
+			prepared.ChannelName = committedIDs.resolve(credential, &prepared.Result)
+			if prepared.ChannelName == "" {
+				return prepared.Result
+			}
 		}
 		prepared.Config.Name = prepared.ChannelName
 	}
@@ -1070,10 +1084,18 @@ func completeImportedCodexCredential(
 	needsRefresh := credential.AccessToken == "" || credential.Expired == ""
 	if !needsRefresh {
 		var err error
-		needsRefresh, err = credential.NeedsRefresh(time.Now(), codexCredentialExpirySkew)
+		now := time.Now()
+		if credential.RefreshToken == "" {
+			// sub2api@7c874ac：仅导入时允许 120 秒时钟偏差，实际使用不延长有效期。
+			now = now.Add(-2 * time.Minute)
+		}
+		needsRefresh, err = credential.NeedsRefresh(now, codexCredentialExpirySkew)
 		if err != nil {
 			return nil, err
 		}
+	}
+	if credential.RefreshToken == "" && needsRefresh {
+		return nil, errors.New("Codex access token expired; authorize again")
 	}
 	if !needsRefresh {
 		accepted, probeErr := probeCodexAccessToken(ctx, service.Client, credential)
@@ -1082,6 +1104,9 @@ func completeImportedCodexCredential(
 		}
 		if accepted {
 			return credential, nil
+		}
+		if credential.RefreshToken == "" {
+			return nil, fmt.Errorf("%w: Codex access token rejected", errOAuthCredentialUnusable)
 		}
 	}
 
@@ -1154,12 +1179,22 @@ func isTransientOAuthUsageError(err error) bool {
  * @return 未占用时原样返回 base，否则追加 " (n)" 后缀（n 从 2 起）
  */
 func uniqueChannelName(configs []*model.Config, base string) string {
-	used := make(map[string]struct{}, len(configs))
+	used := make(map[string]string, len(configs))
 	for _, cfg := range configs {
 		if cfg != nil {
-			used[strings.ToLower(strings.TrimSpace(cfg.Name))] = struct{}{}
+			used[normalizeOAuthCredentialChannelName(cfg.Name)] = cfg.Name
 		}
 	}
+	return uniqueImportChannelName(used, base)
+}
+
+/**
+ * @brief 复用导入任务的名称索引处理重名，不另行读取渠道列表。
+ * @param used 已规范化的名称索引
+ * @param base 期望名称
+ * @return 原名或带序号的未占用名称
+ */
+func uniqueImportChannelName(used map[string]string, base string) string {
 	if _, ok := used[strings.ToLower(base)]; !ok {
 		return base
 	}

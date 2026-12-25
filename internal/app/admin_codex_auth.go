@@ -1072,6 +1072,10 @@ func (s *Server) HandleRefreshCodexCredential(c *gin.Context) {
 		return
 	}
 
+	if storedCredential.RefreshToken == "" {
+		RespondErrorMsg(c, http.StatusConflict, "Codex access token has no refresh_token; reauthorize")
+		return
+	}
 	credential, err := s.codexCredentials.credential(c.Request.Context(), cfg, true)
 	if err != nil {
 		RespondError(c, http.StatusBadGateway, err)

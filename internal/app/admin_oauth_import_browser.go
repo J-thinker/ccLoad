@@ -174,7 +174,7 @@ func oauthLoginFailure(reason string) string {
 	case errGeminiProject.Error(), "invalid OAuth callback", "invalid, expired or already used OAuth state", "authorization code exchange failed", "invalid login proxy",
 		"invalid Claude sessionKey", "no Claude organization available", "invalid Claude authorization callback", "anthropic setup-token expired; authorize again",
 		"could not refresh Anthropic credentials; check the grant or authorize again", "could not validate the Anthropic token or load models", "invalid Anthropic credential or token expiry",
-		"codex auth.json is missing refresh_token; export a renewable credential", "Codex refresh or access token validation failed", "antigravity refresh failed":
+		"Codex without refresh_token requires a JWT and expiry", "Codex access token expired; authorize again", "Codex refresh or access token validation failed", "antigravity refresh failed":
 		return reason
 	default:
 		return "credential import failed; check the format and authorization"

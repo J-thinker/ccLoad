@@ -954,7 +954,7 @@ func oauthRefreshTokenRejected(err error) bool {
 	if errors.Is(err, codebuddyauth.ErrCannotRefresh) {
 		return true
 	}
-	if errors.Is(err, codexauth.ErrPersonalAccessTokenCannotRefresh) {
+	if errors.Is(err, codexauth.ErrPersonalAccessTokenCannotRefresh) || errors.Is(err, codexauth.ErrAccessTokenCannotRefresh) {
 		return true
 	}
 	var endpointFailure oauthTokenEndpointFailure

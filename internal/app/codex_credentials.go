@@ -192,6 +192,12 @@ func (m *codexCredentialManager) credentialForRejectedAccessToken(
 	if err != nil {
 		return nil, err
 	}
+	if credential.RefreshToken == "" {
+		if forceRefresh || needsRefresh {
+			return nil, newCodexCredentialRefreshError(cfg, codexauth.ErrAccessTokenCannotRefresh)
+		}
+		return cloneCodexCredential(credential), nil
+	}
 	if !forceRefresh && (!needsRefresh || m.earlyRefreshBackingOff(cfg.ID, credential)) {
 		return cloneCodexCredential(credential), nil
 	}
@@ -404,6 +410,9 @@ func (m *codexCredentialManager) requiresReauthorization(ctx context.Context, cf
 	}
 	if credential.IsPersonalAccessToken() {
 		return false, nil
+	}
+	if credential.RefreshToken == "" {
+		return credential.NeedsRefresh(m.now(), 0)
 	}
 	if m.rejectedRefreshError(cfg.ID, credential) != nil {
 		return true, nil

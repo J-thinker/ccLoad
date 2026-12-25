@@ -20,6 +20,11 @@ const (
 	maxCredentialSize           = 1 << 20
 )
 
+/**
+ * @brief 无刷新授权的 Codex 访问令牌已到期或被上游拒绝，需重新授权。
+ */
+var ErrAccessTokenCannotRefresh = errors.New("codex access token expired or rejected; reauthorize")
+
 // ErrPersonalAccessTokenCannotRefresh marks a rejected static PAT as terminal.
 var ErrPersonalAccessTokenCannotRefresh = errors.New("codex personal access token cannot be refreshed")
 
@@ -98,7 +103,10 @@ func ParseCredential(raw []byte) (*Credential, error) {
 	return &credential, nil
 }
 
-// Normalize validates and canonicalizes a credential in place.
+/**
+ * @brief 原地规范化凭据；无 RT 的 OAuth 凭据必须是可解析且有明确到期时间的 JWT。
+ * @return 类型、令牌、有效期或附加元数据无效时返回错误。
+ */
 func (c *Credential) Normalize() error {
 	c.ClientID = strings.TrimSpace(c.ClientID)
 	c.IDToken = strings.TrimSpace(c.IDToken)
@@ -162,7 +170,9 @@ func (c *Credential) Normalize() error {
 		return nil
 	}
 	if c.RefreshToken == "" {
-		return errors.New("codex credential is missing refresh_token")
+		if _, err := parseIDToken(c.AccessToken); err != nil {
+			return errors.New("codex credential without refresh_token requires an access token JWT")
+		}
 	}
 	if _, err := c.Expiry(); err != nil {
 		return err
@@ -374,7 +384,13 @@ func (c *Credential) SubscriptionActiveUntil() (time.Time, bool) {
 	return until.UTC(), true
 }
 
-// NeedsRefresh reports whether the access token is inside the refresh window.
+/**
+ * @brief 判断令牌是否进入刷新窗口；无 RT 的 JWT 仅在实际过期时失效。
+ * @param now 判断时刻
+ * @param lead 可续期凭据的提前刷新量
+ * @return 需要续期或已过期时返回 true，静态 PAT 始终返回 false
+ * @return OAuth 凭据有效期缺失或格式错误时返回错误
+ */
 func (c *Credential) NeedsRefresh(now time.Time, lead time.Duration) (bool, error) {
 	if c.IsPersonalAccessToken() {
 		return false, nil
@@ -382,6 +398,9 @@ func (c *Credential) NeedsRefresh(now time.Time, lead time.Duration) (bool, erro
 	expiresAt, err := c.Expiry()
 	if err != nil {
 		return false, err
+	}
+	if c.RefreshToken == "" {
+		lead = 0
 	}
 	return !expiresAt.After(now.Add(lead)), nil
 }
