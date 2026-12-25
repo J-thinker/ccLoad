@@ -17,6 +17,8 @@ const {
   setVisibleKeyModelScopeChecked,
   updateKeyModelScopeSelectionCount,
   canFetchInlineKeyRate,
+  getVisibleKeyIndices,
+  buildCooldownHtml,
   toggleKeyDisabled
 } = require('./channels-keys.js');
 const { applyURLStats, normalizeInlineURLConfigs } = require('./channels-urls.js');
@@ -246,6 +248,32 @@ test('single and batch model deletion use the same Key scope reconciliation', ()
       priority: 0, weight: 0, cost_multiplier: 1
     }]);
     assert.deepEqual([...global.selectedModelIndices], []);
+  } finally {
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(global, name, descriptor);
+      else delete global[name];
+    }
+  }
+});
+
+test('自动禁用筛选和徽章只标记凭据三振，不包含手动停用', () => {
+  const globals = {
+    window: { t: key => key },
+    currentKeyStatusFilter: 'auto_disabled',
+    currentChannelKeyCooldowns: [
+      { key_index: 0, disabled: true },
+      { key_index: 1, disabled: true, auto_disabled: true }
+    ],
+    inlineKeyTableData: [{ api_key: 'manual' }, { api_key: 'auto' }]
+  };
+  const previous = new Map(Object.keys(globals).map(name => [name, Object.getOwnPropertyDescriptor(global, name)]));
+  try {
+    Object.assign(global, globals);
+    assert.deepEqual(getVisibleKeyIndices(), [1]);
+    assert.match(buildCooldownHtml(1), /channels\.autoDisabled/);
+    assert.match(buildCooldownHtml(0), /channels\.statusDisabled/);
+    global.currentKeyStatusFilter = 'disabled';
+    assert.deepEqual(getVisibleKeyIndices(), [0, 1]);
   } finally {
     for (const [name, descriptor] of previous) {
       if (descriptor) Object.defineProperty(global, name, descriptor);

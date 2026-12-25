@@ -141,6 +141,10 @@ func (s *Server) persistChannelCooldown(ctx context.Context, cfg *model.Config, 
 
 	if action == cooldown.ActionRetryKey || action == cooldown.ActionRetryModel || action == cooldown.ActionRetryChannel {
 		s.invalidateChannelRelatedCache(cfg.ID)
+		if in.KeyIndex != cooldown.NoKeyIndex && (in.StatusCode == 401 || in.StatusCode == 402) {
+			// 第三振会改变渠道有效 Key 数及自动权重。
+			s.InvalidateChannelListCache()
+		}
 	}
 
 	return action

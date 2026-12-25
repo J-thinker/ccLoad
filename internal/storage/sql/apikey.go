@@ -21,7 +21,7 @@ import (
  */
 const apiKeysByChannelQuery = `
 		SELECT id, channel_id, key_index, api_key, key_strategy,
-		       note, allowed_models, COALESCE(detected_models, ''), model_scope_empty, model_scope_auto, cooldown_until, cooldown_duration_ms, forbidden_strikes, disabled, cost_multiplier, priority, weight, created_at, updated_at
+		       note, allowed_models, COALESCE(detected_models, ''), model_scope_empty, model_scope_auto, cooldown_until, cooldown_duration_ms, forbidden_strikes, credential_strikes, disabled, cost_multiplier, priority, weight, created_at, updated_at
 		FROM api_keys
 		WHERE channel_id = ?
 		ORDER BY key_index ASC
@@ -65,6 +65,7 @@ func scanAPIKeys(rows *sql.Rows) ([]*model.APIKey, error) {
 			&key.CooldownUntil,
 			&key.CooldownDurationMs,
 			&key.ForbiddenStrikes,
+			&key.CredentialStrikes,
 			&disabled,
 			&key.CostMultiplier,
 			&key.Priority,
@@ -85,6 +86,7 @@ func scanAPIKeys(rows *sql.Rows) ([]*model.APIKey, error) {
 		key.CreatedAt = model.JSONTime{Time: unixToTime(createdAt)}
 		key.UpdatedAt = model.JSONTime{Time: unixToTime(updatedAt)}
 		key.Disabled = disabled != 0
+		key.AutoDisabled = key.Disabled && key.CredentialStrikes == 3
 		key.ModelScopeEmpty = modelScopeEmpty != 0
 		key.ModelScopeAuto = modelScopeAuto != 0
 		keys = append(keys, key)
@@ -104,7 +106,7 @@ func scanAPIKeys(rows *sql.Rows) ([]*model.APIKey, error) {
 func (s *SQLStore) GetAPIKey(ctx context.Context, channelID int64, keyIndex int) (*model.APIKey, error) {
 	query := `
 		SELECT id, channel_id, key_index, api_key, key_strategy,
-		       note, allowed_models, COALESCE(detected_models, ''), model_scope_empty, model_scope_auto, cooldown_until, cooldown_duration_ms, forbidden_strikes, disabled, cost_multiplier, priority, weight, created_at, updated_at
+		       note, allowed_models, COALESCE(detected_models, ''), model_scope_empty, model_scope_auto, cooldown_until, cooldown_duration_ms, forbidden_strikes, credential_strikes, disabled, cost_multiplier, priority, weight, created_at, updated_at
 		FROM api_keys
 		WHERE channel_id = ? AND key_index = ?
 	`
@@ -129,6 +131,7 @@ func (s *SQLStore) GetAPIKey(ctx context.Context, channelID int64, keyIndex int)
 		&key.CooldownUntil,
 		&key.CooldownDurationMs,
 		&key.ForbiddenStrikes,
+		&key.CredentialStrikes,
 		&disabled,
 		&key.CostMultiplier,
 		&key.Priority,
@@ -152,6 +155,7 @@ func (s *SQLStore) GetAPIKey(ctx context.Context, channelID int64, keyIndex int)
 	key.CreatedAt = model.JSONTime{Time: unixToTime(createdAt)}
 	key.UpdatedAt = model.JSONTime{Time: unixToTime(updatedAt)}
 	key.Disabled = disabled != 0
+	key.AutoDisabled = key.Disabled && key.CredentialStrikes == 3
 	key.ModelScopeEmpty = modelScopeEmpty != 0
 	key.ModelScopeAuto = modelScopeAuto != 0
 
@@ -194,14 +198,14 @@ func (s *SQLStore) createAPIKeysBatchTx(ctx context.Context, tx *sql.Tx, keys []
 		// 构建 VALUES 部分
 		var sb strings.Builder
 		sb.WriteString(`INSERT INTO api_keys (channel_id, key_index, api_key, note, allowed_models, detected_models, model_scope_empty, model_scope_auto, key_strategy,
-		                      cooldown_until, cooldown_duration_ms, forbidden_strikes, disabled, cost_multiplier, priority, weight, created_at, updated_at) VALUES `)
+		                      cooldown_until, cooldown_duration_ms, forbidden_strikes, credential_strikes, disabled, cost_multiplier, priority, weight, created_at, updated_at) VALUES `)
 
-		args := make([]any, 0, len(batch)*18)
+		args := make([]any, 0, len(batch)*19)
 		for j, key := range batch {
 			if j > 0 {
 				sb.WriteString(",")
 			}
-			sb.WriteString("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+			sb.WriteString("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
 
 			strategy := key.KeyStrategy
 			if strategy == "" {
@@ -216,7 +220,7 @@ func (s *SQLStore) createAPIKeysBatchTx(ctx context.Context, tx *sql.Tx, keys []
 				return fmt.Errorf("api key index %d detected models: %w", key.KeyIndex, err)
 			}
 			args = append(args, key.ChannelID, key.KeyIndex, key.APIKey, key.Note, allowedModelsJSON, detectedModelsJSON, key.ModelScopeEmpty, key.ModelScopeAuto, strategy,
-				key.CooldownUntil, key.CooldownDurationMs, key.ForbiddenStrikes, key.Disabled, normalizeCostMultiplier(key.CostMultiplier), key.Priority, key.Weight, nowUnix, nowUnix)
+				key.CooldownUntil, key.CooldownDurationMs, key.ForbiddenStrikes, key.CredentialStrikes, key.Disabled, normalizeCostMultiplier(key.CostMultiplier), key.Priority, key.Weight, nowUnix, nowUnix)
 		}
 
 		if _, err := s.execTx(ctx, tx, sb.String(), args...); err != nil {
@@ -248,7 +252,7 @@ func (s *SQLStore) UpdateAPIKeyModelScopes(
 func (s *SQLStore) updateAPIKeyModelScopesTx(ctx context.Context, tx *sql.Tx, channelID int64, scopesByIndex map[int]model.APIKeyModelScope) error {
 	stmt, err := s.prepareTx(ctx, tx, `
 		UPDATE api_keys
-		SET allowed_models = ?, detected_models = ?, model_scope_empty = ?, model_scope_auto = ?, disabled = ?, updated_at = ?
+		SET allowed_models = ?, detected_models = ?, model_scope_empty = ?, model_scope_auto = ?, disabled = CASE WHEN credential_strikes = 3 THEN 1 ELSE ? END, updated_at = ?
 		WHERE channel_id = ? AND key_index = ?
 	`)
 	if err != nil {
@@ -505,8 +509,8 @@ func (s *SQLStore) ImportChannelBatch(ctx context.Context, channels []*model.Cha
 		// 预编译API Key插入语句
 		keyStmt, err := s.prepareTx(ctx, tx, `
 			INSERT INTO api_keys (channel_id, key_index, api_key, note, allowed_models, detected_models, model_scope_empty, model_scope_auto, key_strategy,
-				                      cooldown_until, cooldown_duration_ms, forbidden_strikes, disabled, cost_multiplier, priority, weight, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				                      cooldown_until, cooldown_duration_ms, forbidden_strikes, credential_strikes, disabled, cost_multiplier, priority, weight, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`)
 		if err != nil {
 			return fmt.Errorf("prepare api key statement: %w", err)
@@ -648,7 +652,7 @@ func (s *SQLStore) ImportChannelBatch(ctx context.Context, channels []*model.Cha
 				}
 				_, err = keyStmt.ExecContext(ctx,
 					channelID, key.KeyIndex, key.APIKey, key.Note, allowedModelsJSON, detectedModelsJSON, key.ModelScopeEmpty, key.ModelScopeAuto, key.KeyStrategy,
-					key.CooldownUntil, key.CooldownDurationMs, key.ForbiddenStrikes, key.Disabled, normalizeCostMultiplier(key.CostMultiplier), key.Priority, key.Weight, nowUnix, nowUnix)
+					key.CooldownUntil, key.CooldownDurationMs, key.ForbiddenStrikes, key.CredentialStrikes, key.Disabled, normalizeCostMultiplier(key.CostMultiplier), key.Priority, key.Weight, nowUnix, nowUnix)
 				if err != nil {
 					return fmt.Errorf("insert api key %d for channel %d: %w", key.KeyIndex, channelID, err)
 				}
@@ -690,7 +694,7 @@ func (s *SQLStore) ImportChannelBatch(ctx context.Context, channels []*model.Cha
 func (s *SQLStore) GetAllAPIKeys(ctx context.Context) (map[int64][]*model.APIKey, error) {
 	query := `
 		SELECT id, channel_id, key_index, api_key, key_strategy,
-		       note, allowed_models, COALESCE(detected_models, ''), model_scope_empty, model_scope_auto, cooldown_until, cooldown_duration_ms, forbidden_strikes, disabled, cost_multiplier, priority, weight, created_at, updated_at
+		       note, allowed_models, COALESCE(detected_models, ''), model_scope_empty, model_scope_auto, cooldown_until, cooldown_duration_ms, forbidden_strikes, credential_strikes, disabled, cost_multiplier, priority, weight, created_at, updated_at
 		FROM api_keys
 		ORDER BY channel_id ASC, key_index ASC
 	`
@@ -721,6 +725,7 @@ func (s *SQLStore) GetAllAPIKeys(ctx context.Context) (map[int64][]*model.APIKey
 			&key.CooldownUntil,
 			&key.CooldownDurationMs,
 			&key.ForbiddenStrikes,
+			&key.CredentialStrikes,
 			&disabled,
 			&key.CostMultiplier,
 			&key.Priority,
@@ -741,6 +746,7 @@ func (s *SQLStore) GetAllAPIKeys(ctx context.Context) (map[int64][]*model.APIKey
 		key.CreatedAt = model.JSONTime{Time: unixToTime(createdAt)}
 		key.UpdatedAt = model.JSONTime{Time: unixToTime(updatedAt)}
 		key.Disabled = disabled != 0
+		key.AutoDisabled = key.Disabled && key.CredentialStrikes == 3
 		key.ModelScopeEmpty = modelScopeEmpty != 0
 		key.ModelScopeAuto = modelScopeAuto != 0
 
@@ -776,20 +782,72 @@ func unmarshalAPIKeyDetectedModels(raw string, key *model.APIKey) error {
 	return nil
 }
 
-// SetAPIKeyDisabled 设置指定 API Key 的禁用状态
+/**
+ * @brief 仅恢复当前仍由凭据三振禁用且模型范围非空的 Key，绝不覆盖手动停用。
+ * @param ctx 存储上下文
+ * @param channelID 目标渠道 ID
+ * @return 渠道不可编辑或写入失败时返回错误
+ */
+func (s *SQLStore) RestoreAutoDisabledKeys(ctx context.Context, channelID int64) error {
+	return s.enableAPIKeys(ctx, channelID, nil)
+}
+
+/**
+ * @brief 人工启停接管禁用原因；重新启用时一并清除旧冷却和三振历史。
+ * @param ctx 存储上下文
+ * @param channelID 目标渠道 ID
+ * @param keyIndex 渠道内 Key 索引
+ * @param disabled 是否手动禁用
+ * @return 渠道不可编辑或写入失败时返回错误
+ */
 func (s *SQLStore) SetAPIKeyDisabled(ctx context.Context, channelID int64, keyIndex int, disabled bool) error {
+	if !disabled {
+		return s.enableAPIKeys(ctx, channelID, &keyIndex)
+	}
 	if err := s.ensureAPIKeyChannelMutable(ctx, channelID); err != nil {
 		return err
 	}
-	updatedAtUnix := timeToUnix(time.Now())
-	_, err := s.ExecContext(ctx, `
-		UPDATE api_keys SET disabled = ?, updated_at = ?
-		WHERE channel_id = ? AND key_index = ?
-	`, disabled, updatedAtUnix, channelID, keyIndex)
+	_, err := s.ExecContext(ctx, `UPDATE api_keys
+        SET disabled = 1, model_scope_empty = 0, credential_strikes = 0, updated_at = ?
+        WHERE channel_id = ? AND key_index = ?`, timeToUnix(time.Now()), channelID, keyIndex)
 	if err != nil {
 		return fmt.Errorf("set api key disabled: %w", err)
 	}
 	return nil
+}
+
+/**
+ * @brief 手动恢复并撤销由全部启用 Key 冷却而提升的同截止时间渠道冷却。
+ * @param ctx 存储上下文
+ * @param channelID 可编辑的渠道 ID
+ * @param keyIndex 指定单把；nil 时只批量恢复三振禁用且模型范围非空的 Key
+ * @return 渠道不可编辑或事务失败时返回错误
+ * @note 不清除其它渠道或模型故障；批量条件在写入时检查，不信任前端快照。
+ */
+func (s *SQLStore) enableAPIKeys(ctx context.Context, channelID int64, keyIndex *int) error {
+	if err := s.ensureAPIKeyChannelMutable(ctx, channelID); err != nil {
+		return err
+	}
+	filter := "channel_id = ? AND disabled = 1 AND credential_strikes = 3 AND model_scope_empty = 0"
+	args := []any{channelID}
+	if keyIndex != nil {
+		filter = "channel_id = ? AND key_index = ?"
+		args = append(args, *keyIndex)
+	}
+	now := timeToUnix(time.Now())
+	return s.WithTransaction(ctx, func(tx *sql.Tx) error {
+		// 只有最早恢复的启用 Key 与渠道截止时间一致，才是全 Key 耗尽的联动冷却。
+		if _, err := s.execTx(ctx, tx, `UPDATE channels SET cooldown_until = 0, cooldown_duration_ms = 0, updated_at = ?
+            WHERE id = ? AND cooldown_until > ? AND cooldown_until = (
+                SELECT MIN(cooldown_until) FROM api_keys WHERE channel_id = ? AND disabled = 0
+            ) AND EXISTS (SELECT 1 FROM api_keys WHERE `+filter+`)`, append([]any{now, channelID, now, channelID}, args...)...); err != nil {
+			return err
+		}
+		_, err := s.execTx(ctx, tx, `UPDATE api_keys SET disabled = 0, model_scope_empty = 0,
+            credential_strikes = 0, forbidden_strikes = 0, cooldown_until = 0, cooldown_duration_ms = 0, updated_at = ?
+            WHERE `+filter, append([]any{now}, args...)...)
+		return err
+	})
 }
 
 func (s *SQLStore) ensureAPIKeyChannelMutable(ctx context.Context, channelID int64) error {

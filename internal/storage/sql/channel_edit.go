@@ -118,7 +118,7 @@ func channelEditVersion(cfg *model.Config, keys []*model.APIKey) (string, error)
 	editKeys := make([]model.APIKey, 0, len(keys))
 	for _, key := range keys {
 		entry := *key
-		entry.ID, entry.ChannelID, entry.Disabled = 0, 0, false
+		entry.ID, entry.ChannelID, entry.Disabled, entry.AutoDisabled = 0, 0, false, false
 		entry.CooldownUntil, entry.CooldownDurationMs = 0, 0
 		entry.CreatedAt, entry.UpdatedAt = model.JSONTime{}, model.JSONTime{}
 		editKeys = append(editKeys, entry)
@@ -225,7 +225,7 @@ func (s *SQLStore) updateChannelEditKeysTx(ctx context.Context, tx *sql.Tx, curr
 		}
 		disabled := old.Disabled
 		if !sameScope {
-			disabled = (old.Disabled && !old.ModelScopeEmpty) || key.ModelScopeEmpty
+			disabled = (old.Disabled && !old.ModelScopeEmpty) || old.AutoDisabled || key.ModelScopeEmpty
 		}
 		if _, err := s.execTx(ctx, tx, `
 			UPDATE api_keys SET key_strategy = ?, note = ?, priority = ?, weight = ?, cost_multiplier = ?,
@@ -240,23 +240,29 @@ func (s *SQLStore) updateChannelEditKeysTx(ctx context.Context, tx *sql.Tx, curr
 }
 
 /**
- * @brief 保留替换操作中同值 Key 的手动禁用状态，重复值按出现次序对应。
+ * @brief 保留替换操作中同值 Key 的禁用、三振及冷却状态，重复值按出现次序对应。
  * @param current 事务中锁定的现有 Key。
  * @param edited 编辑器提交的替换 Key。
  * @return 带当前禁用状态的替换行，不修改调用方数据。
  */
 func channelEditReplacementKeys(current, edited []*model.APIKey) []*model.APIKey {
-	disabledByValue := make(map[string][]bool, len(current))
+	byValue := make(map[string][]*model.APIKey, len(current))
 	for _, key := range current {
-		disabledByValue[key.APIKey] = append(disabledByValue[key.APIKey], key.Disabled && !key.ModelScopeEmpty)
+		byValue[key.APIKey] = append(byValue[key.APIKey], key)
 	}
 	replacement := make([]*model.APIKey, 0, len(edited))
 	for _, key := range edited {
 		entry := *key
-		entry.Disabled = entry.ModelScopeEmpty
-		if states := disabledByValue[key.APIKey]; len(states) > 0 {
-			entry.Disabled = entry.Disabled || states[0]
-			disabledByValue[key.APIKey] = states[1:]
+		entry.Disabled, entry.AutoDisabled = entry.ModelScopeEmpty, false
+		entry.CredentialStrikes, entry.ForbiddenStrikes = 0, 0
+		entry.CooldownUntil, entry.CooldownDurationMs = 0, 0
+		if states := byValue[key.APIKey]; len(states) > 0 {
+			old := states[0]
+			entry.Disabled = entry.Disabled || (old.Disabled && !old.ModelScopeEmpty) || old.AutoDisabled
+			entry.AutoDisabled = old.AutoDisabled
+			entry.CredentialStrikes, entry.ForbiddenStrikes = old.CredentialStrikes, old.ForbiddenStrikes
+			entry.CooldownUntil, entry.CooldownDurationMs = old.CooldownUntil, old.CooldownDurationMs
+			byValue[key.APIKey] = states[1:]
 		}
 		replacement = append(replacement, &entry)
 	}

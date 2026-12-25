@@ -168,6 +168,13 @@ type Store interface {
 	CreateAPIKeysBatch(ctx context.Context, keys []*model.APIKey) error
 	UpdateAPIKeyModelScopes(ctx context.Context, channelID int64, scopesByIndex map[int]model.APIKeyModelScope) error
 	SetAPIKeyDisabled(ctx context.Context, channelID int64, keyIndex int, disabled bool) error
+	/**
+	 * @brief 仅恢复当前仍由凭据三振禁用且模型范围非空的 Key，绝不覆盖手动停用。
+	 * @param ctx 存储上下文
+	 * @param channelID 目标渠道 ID
+	 * @return 渠道不可编辑或写入失败时返回错误
+	 */
+	RestoreAutoDisabledKeys(ctx context.Context, channelID int64) error
 	DeleteAPIKey(ctx context.Context, channelID int64, keyIndex int) error
 	CompactKeyIndices(ctx context.Context, channelID int64, removedIndex int) error
 	DeleteAllAPIKeys(ctx context.Context, channelID int64) error

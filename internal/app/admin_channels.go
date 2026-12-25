@@ -558,7 +558,7 @@ func (ectx *channelEnrichmentContext) enrichChannel(cfg *model.Config, metadata 
 	keyCooldowns := make([]KeyCooldownInfo, 0, len(apiKeys))
 	channelKeyCooldowns := ectx.keyCooldownsMap[cfg.ID]
 	for _, apiKey := range apiKeys {
-		keyInfo := KeyCooldownInfo{KeyIndex: apiKey.KeyIndex}
+		keyInfo := KeyCooldownInfo{KeyIndex: apiKey.KeyIndex, Disabled: apiKey.Disabled, AutoDisabled: apiKey.AutoDisabled}
 		if until, cooled := channelKeyCooldowns[apiKey.KeyIndex]; cooled && until.After(ectx.now) {
 			u := until
 			keyInfo.CooldownUntil = &u
@@ -1295,6 +1295,33 @@ func (s *Server) HandleAPIKeyEnable(c *gin.Context) {
 	s.handleAPIKeyToggle(c, false)
 }
 
+/**
+ * @brief 在数据库按当前状态批量恢复，避免列表过期导致误启用。
+ * @param c 管理请求，路径参数 id 指定渠道
+ */
+func (s *Server) HandleRestoreAutoDisabledKeys(c *gin.Context) {
+	id, err := ParseInt64Param(c, "id")
+	if err != nil {
+		RespondErrorMsg(c, http.StatusBadRequest, "invalid channel id")
+		return
+	}
+	if !s.requireMutableAPIKeys(c, id) {
+		return
+	}
+	if err := s.store.RestoreAutoDisabledKeys(c.Request.Context(), id); err != nil {
+		RespondErrorMsg(c, http.StatusInternalServerError, "restore auto-disabled keys failed")
+		return
+	}
+	s.invalidateChannelRelatedCache(id)
+	s.InvalidateChannelListCache()
+	RespondJSON(c, http.StatusOK, gin.H{"ok": true})
+}
+
+/**
+ * @brief 按索引手动启停单把 Key，并使选路缓存失效。
+ * @param c 管理请求
+ * @param disable 是否停用
+ */
 func (s *Server) handleAPIKeyToggle(c *gin.Context, disable bool) {
 	id, err := ParseInt64Param(c, "id")
 	if err != nil {
@@ -1318,45 +1345,13 @@ func (s *Server) handleAPIKeyToggle(c *gin.Context, disable bool) {
 		return
 	}
 
-	key, err := s.store.GetAPIKey(c.Request.Context(), id, keyIndex)
+	_, err = s.store.GetAPIKey(c.Request.Context(), id, keyIndex)
 	if err != nil {
 		RespondErrorMsg(c, http.StatusNotFound, "api key not found")
 		return
 	}
 
-	ctx := c.Request.Context()
-	if key.ModelScopeEmpty && disable {
-		// Once an operator explicitly disables an automatically emptied key,
-		// the disabled state is manual. Clear the automatic marker so model
-		// discovery will not treat this key as a usable fallback later.
-		scope := model.APIKeyModelScope{
-			AllowedModels:   append([]string(nil), key.AllowedModels...),
-			DetectedModels:  append([]string(nil), key.DetectedModels...),
-			ModelScopeAuto:  key.ModelScopeAuto,
-			ModelScopeEmpty: false,
-			Disabled:        true,
-		}
-		if err := s.store.UpdateAPIKeyModelScopes(ctx, id, map[int]model.APIKeyModelScope{keyIndex: scope}); err != nil {
-			RespondErrorMsg(c, http.StatusInternalServerError, "persist key model scope state failed")
-			return
-		}
-	} else if !disable && key.ModelScopeEmpty {
-		// An empty model scope is an automatic safety disable caused by a
-		// channel model-list change. An explicit enable clears that automatic
-		// marker atomically with the disabled flag. Keep any persisted allowlist
-		// if one exists (the normal empty-scope state has none).
-		scope := model.APIKeyModelScope{
-			AllowedModels:   append([]string(nil), key.AllowedModels...),
-			DetectedModels:  append([]string(nil), key.DetectedModels...),
-			ModelScopeAuto:  key.ModelScopeAuto,
-			ModelScopeEmpty: false,
-			Disabled:        false,
-		}
-		if err := s.store.UpdateAPIKeyModelScopes(ctx, id, map[int]model.APIKeyModelScope{keyIndex: scope}); err != nil {
-			RespondErrorMsg(c, http.StatusInternalServerError, "persist key model scope state failed")
-			return
-		}
-	} else if err := s.store.SetAPIKeyDisabled(ctx, id, keyIndex, disable); err != nil {
+	if err := s.store.SetAPIKeyDisabled(c.Request.Context(), id, keyIndex, disable); err != nil {
 		RespondErrorMsg(c, http.StatusInternalServerError, "persist key disabled state failed")
 		return
 	}

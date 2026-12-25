@@ -725,6 +725,9 @@ test('健康度列：最近请求成功显示时间、失败显示错误、499 �
   global.formatMetricNumber = value => String(value || 0);
   try {
     assert.equal(buildChannelHealthHtml({ id: 9 }, { success: 0, error: 0 }), '');
+    const disabled = { disabled: true, auto_disabled: true };
+    assert.match(buildChannelHealthHtml({ key_cooldowns: [disabled] }, null), /channels\.allKeysDisabled/);
+    assert.doesNotMatch(buildChannelHealthHtml({ key_cooldowns: [disabled, {}] }, null), /channels\.allKeysDisabled/);
 
     const stats = { success: 9, error: 1, avgDurationSeconds: 2, totalInputTokens: 10, totalOutputTokens: 5 };
     const lastRequest = status => buildChannelHealthHtml({ id: 9 }, { ...stats, lastRequestAt: Date.now() - 120000, lastRequestStatus: status, lastRequestMessage: '<boom>' });

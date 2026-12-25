@@ -59,6 +59,7 @@ func TestChannelAndKeyCooldown(t *testing.T) {
 			}
 
 			now := time.Now().Truncate(time.Second)
+			firstDeadline := now.Add(6 * time.Hour)
 			for i, want := range tc.durations {
 				channelDuration, err := store.BumpChannelCooldown(ctx, channelID, now, tc.status)
 				if err != nil {
@@ -70,7 +71,7 @@ func TestChannelAndKeyCooldown(t *testing.T) {
 				}
 				keyWant := want
 				if tc.status == 401 {
-					keyWant = 24 * time.Hour
+					keyWant = firstDeadline.Sub(now) // 同一冷却窗口不加振也不续期
 				}
 				if channelDuration != want || keyDuration != keyWant {
 					t.Fatalf("第%d次冷却时长，渠道=%v，Key=%v，期望=%v", i+1, channelDuration, keyDuration, want)
@@ -259,9 +260,13 @@ func TestConcurrentKeyCooldownUpdates(t *testing.T) {
 			continue
 		}
 
+		key, err := store.GetAPIKey(ctx, created.ID, keyIndex)
+		if err != nil || key.CredentialStrikes != 1 || key.Disabled {
+			t.Fatalf("duplicate strike: key=%+v err=%v", key, err)
+		}
 		duration := time.Until(until)
-		minDuration := 24*time.Hour - 2*time.Second
-		maxDuration := 24*time.Hour + time.Second
+		minDuration := 6*time.Hour - 2*time.Second
+		maxDuration := 6*time.Hour + time.Second
 
 		if duration < minDuration || duration > maxDuration {
 			t.Errorf("Key %d 并发场景冷却时间异常: %v (期望范围: %v - %v)",

@@ -876,9 +876,12 @@ func (s *Server) detectedChannelModelScope(cfg *model.Config, fetched []model.Mo
 	return matched, actualModels
 }
 
-// availableModelFetchAPIKeys 选出单结果模型探测（逐个尝试、首个成功即返回）的候选 Key。
-// 手动禁用的 Key 始终排除；作用域被裁剪空而自动禁用的 Key（model_scope_empty=true）
-// 凭据仍有效，降级作为后备。正常可用 Key 优先，全部冷却时只取最早恢复的一个。
+/**
+ * @brief 单结果模型探测排除手动和三振禁用，仅因模型范围为空的凭据仍可作后备。
+ * @param keys 渠道凭据
+ * @param now 判断冷却的时刻
+ * @return 可用优先的候选；全部冷却时只取最早恢复的一把
+ */
 func availableModelFetchAPIKeys(keys []*model.APIKey, now time.Time) []*model.APIKey {
 	available := make([]*model.APIKey, 0, len(keys))
 	scopeEmpty := make([]*model.APIKey, 0, len(keys))
@@ -888,7 +891,7 @@ func availableModelFetchAPIKeys(keys []*model.APIKey, now time.Time) []*model.AP
 			continue
 		}
 		if key.Disabled {
-			if !key.ModelScopeEmpty || key.IsCoolingDown(now) {
+			if key.AutoDisabled || !key.ModelScopeEmpty || key.IsCoolingDown(now) {
 				continue
 			}
 			scopeEmpty = append(scopeEmpty, key)
@@ -913,15 +916,17 @@ func availableModelFetchAPIKeys(keys []*model.APIKey, now time.Time) []*model.AP
 	return scopeEmpty
 }
 
-// modelScopeProbeAPIKeys 选出逐 Key 模型探测的 Key。探测结果会写回每个 Key 的作用域，
-// 覆盖刷新还以结果并集删除渠道模型，所以除手动禁用外的 Key 都必须参与：冷却只影响路由，
-// 跳过冷却 Key 会让它的作用域停留在旧值，且只有它能提供的模型被删掉。
-// 可路由的 Key 先探测，批量刷新的共享超时不会先耗在冷却或作用域为空的 Key 上。
+/**
+ * @brief 按 Key 探测时排除手动和三振禁用。冷却只影响路由，漏探可能导致覆盖刷新误删模型。
+ * @param keys 渠道凭据
+ * @param now 判断冷却的时刻
+ * @return 可路由的 Key 优先，冷却和空范围凭据后置，避免耗尽共享超时
+ */
 func modelScopeProbeAPIKeys(keys []*model.APIKey, now time.Time) []*model.APIKey {
 	ready := make([]*model.APIKey, 0, len(keys))
 	deferred := make([]*model.APIKey, 0, len(keys))
 	for _, key := range keys {
-		if key == nil || strings.TrimSpace(key.APIKey) == "" || (key.Disabled && !key.ModelScopeEmpty) {
+		if key == nil || strings.TrimSpace(key.APIKey) == "" || key.AutoDisabled || (key.Disabled && !key.ModelScopeEmpty) {
 			continue
 		}
 		if key.Disabled || key.IsCoolingDown(now) {

@@ -1904,7 +1904,11 @@ function buildChannelCooldownStatusHtml(channel) {
     statuses.push(`<div class="ch-runtime-status ch-runtime-status--channel"><span>${label}</span><span class="ch-runtime-status__clock">${COOLDOWN_CLOCK_ICON}</span><span>${timeText}</span></div>`);
   }
 
-  const coolingKeys = (Array.isArray(channel.key_cooldowns) ? channel.key_cooldowns : [])
+  const keys = Array.isArray(channel.key_cooldowns) ? channel.key_cooldowns : [];
+  if (keys.length && keys.every(key => key?.disabled)) {
+    statuses.push(`<div class="ch-runtime-status ch-runtime-status--channel">${escapeChannelRefreshText(window.t('channels.allKeysDisabled'))}</div>`);
+  }
+  const coolingKeys = keys
     .map(key => Number(key?.cooldown_remaining_ms || 0))
     .filter(remainingMS => remainingMS > 0);
   if (coolingKeys.length > 0) {

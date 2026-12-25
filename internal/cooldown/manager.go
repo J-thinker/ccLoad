@@ -648,7 +648,10 @@ func (m *Manager) handleKeyFallback(ctx context.Context, in ErrorInput, decision
 
 func (m *Manager) promoteExhaustedResources(ctx context.Context, in ErrorInput) bool {
 	now := time.Now()
-	keyUntil, allKeysCooled := m.allEnabledKeysCooldownUntil(ctx, in.ChannelID, now)
+	keyUntil, allKeysCooled, allDisabled := m.allEnabledKeysCooldownUntil(ctx, in.ChannelID, now)
+	if allDisabled {
+		return true
+	} // 没有可恢复时间，直接切渠道，不制造会到期的渠道冷却。
 	modelUntil, allModelsCooled := m.allConfiguredModelsCooldownUntil(ctx, in, now)
 	if !allKeysCooled && !allModelsCooled {
 		return false
@@ -676,11 +679,20 @@ func (m *Manager) promoteExhaustedResources(ctx context.Context, in ErrorInput) 
 	return true
 }
 
-func (m *Manager) allEnabledKeysCooldownUntil(ctx context.Context, channelID int64, now time.Time) (time.Time, bool) {
+/**
+ * @brief 区分所有 Key 已禁用和所有启用 Key 暂时冷却。
+ * @param ctx 查询上下文
+ * @param channelID 渠道 ID
+ * @param now 判断冷却的时刻
+ * @return 最早恢复时间，无冷却时为零
+ * @return 是否所有启用 Key 都在冷却
+ * @return 是否有 Key 且全部禁用，查询失败时为 false
+ */
+func (m *Manager) allEnabledKeysCooldownUntil(ctx context.Context, channelID int64, now time.Time) (time.Time, bool, bool) {
 	keys, err := m.store.GetAPIKeys(ctx, channelID)
 	if err != nil {
 		log.Printf("[WARN] 查询 Key 冷却状态失败 (channel=%d): %v", channelID, err)
-		return time.Time{}, false
+		return time.Time{}, false, false
 	}
 
 	var earliest time.Time
@@ -692,13 +704,13 @@ func (m *Manager) allEnabledKeysCooldownUntil(ctx context.Context, channelID int
 		enabledCount++
 		until := time.Unix(key.CooldownUntil, 0)
 		if !until.After(now) {
-			return time.Time{}, false
+			return time.Time{}, false, false
 		}
 		if earliest.IsZero() || until.Before(earliest) {
 			earliest = until
 		}
 	}
-	return earliest, enabledCount > 0 && !earliest.IsZero()
+	return earliest, enabledCount > 0 && !earliest.IsZero(), len(keys) > 0 && enabledCount == 0
 }
 
 func (m *Manager) allConfiguredModelsCooldownUntil(ctx context.Context, in ErrorInput, now time.Time) (time.Time, bool) {

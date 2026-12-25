@@ -10,6 +10,7 @@ import (
 
 	"ccLoad/internal/model"
 	"ccLoad/internal/storage"
+	sqlstore "ccLoad/internal/storage/sql"
 )
 
 func TestCooldown_ChannelCooldown(t *testing.T) {
@@ -586,7 +587,7 @@ func TestKeyCredentialCooldownRecovery(t *testing.T) {
 		strikes int
 	}{
 		{403, 5 * time.Minute, 1}, {403, 30 * time.Minute, 2}, {403, 24 * time.Hour, 3}, {403, 24 * time.Hour, 3},
-		{200, 0, 0}, {403, 5 * time.Minute, 1}, {401, 24 * time.Hour, 1}, {402, 24 * time.Hour, 1},
+		{200, 0, 0}, {403, 5 * time.Minute, 1}, {401, 6 * time.Hour, 1}, {402, 24 * time.Hour, 1},
 	} {
 		if tc.code == 200 {
 			if _, err := store.ResetKeyCooldown(ctx, id, 0); err != nil {
@@ -603,5 +604,97 @@ func TestKeyCredentialCooldownRecovery(t *testing.T) {
 			t.Fatalf("%d: unexpected strikes=%d deadline=%d", tc.code, key.ForbiddenStrikes, key.CooldownUntil)
 		}
 		now = now.Add(tc.want + time.Second)
+	}
+}
+
+/**
+ * @brief 重开文件库验证交替拒绝累计、成功清零、终态与编辑按凭据值迁移。
+ * @param t 测试上下文
+ */
+func TestCredentialStrikesPersistAcrossReopen(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "strikes.db")
+	store, err := storage.CreateSQLiteStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if store != nil {
+			_ = store.Close()
+		}
+	}()
+	id := createTestChannel(t, ctx, store, "persist")
+	createTestAPIKey(t, ctx, store, id, 0)
+	now := time.Now().Truncate(time.Second)
+	for i, code := range []int{401, 402, 401} {
+		until := []time.Duration{6 * time.Hour, 24 * time.Hour, 0}[i]
+		if got, err := store.BumpKeyCooldown(ctx, id, 0, now, code); err != nil || got != until {
+			t.Fatalf("strike %d: got %s err=%v", i+1, got, err)
+		}
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+		store, err = storage.CreateSQLiteStore(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, err := store.GetAPIKey(ctx, id, 0)
+		if err != nil || key.CredentialStrikes != i+1 || key.AutoDisabled != (i == 2) || key.Disabled != key.AutoDisabled {
+			t.Fatalf("reopen: key=%+v err=%v", key, err)
+		}
+		now = now.Add(until + time.Second)
+	}
+	if err := store.ResetAllCooldowns(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	cfg, keys, version, err := store.GetChannelEditSnapshot(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := []*model.APIKey{{ChannelID: id, KeyIndex: 0, APIKey: "new"}, {ChannelID: id, KeyIndex: 1, APIKey: keys[0].APIKey}}
+	if _, err := store.UpdateChannelIfEditVersion(ctx, id, cfg, next, true, version, nil); err != nil {
+		t.Fatal(err)
+	}
+	keys, err = store.GetAPIKeys(ctx, id)
+	if err != nil || len(keys) != 2 || keys[0].Disabled || keys[0].CredentialStrikes != 0 || !keys[1].AutoDisabled || keys[1].CooldownUntil != 0 {
+		t.Fatalf("replacement: keys=%+v err=%v", keys, err)
+	}
+}
+
+/**
+ * @brief 模拟无凭据计数列的旧库，升级不从旧 24 小时冷却或 403 计数推断 401/402 振次。
+ * @param t 测试上下文
+ */
+func TestCredentialStrikesUpgrade(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	store, err := storage.CreateSQLiteStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := createTestChannel(t, ctx, store, "legacy")
+	createTestAPIKey(t, ctx, store, id, 0)
+	db := store.(*sqlstore.SQLStore)
+	until := time.Now().Truncate(time.Second).Add(24 * time.Hour)
+	if _, err := db.ExecContext(ctx, `UPDATE api_keys SET cooldown_until=?, cooldown_duration_ms=86400000, forbidden_strikes=3`, until.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `ALTER TABLE api_keys DROP COLUMN credential_strikes`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = storage.CreateSQLiteStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	key, err := store.GetAPIKey(ctx, id, 0)
+	if err != nil || key.CredentialStrikes != 0 || key.ForbiddenStrikes != 3 || key.Disabled || key.CooldownUntil != until.Unix() {
+		t.Fatalf("legacy key=%+v err=%v", key, err)
+	}
+	if got, err := store.BumpKeyCooldown(ctx, id, 0, until, 402); err != nil || got != 6*time.Hour {
+		t.Fatalf("first strike=%s err=%v", got, err)
 	}
 }

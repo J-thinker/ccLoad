@@ -436,6 +436,7 @@ function initChannelEditorActions() {
         'add-inline-key': () => invokeChannelEditorAction('addInlineKey'),
         'open-key-import-modal': () => invokeChannelEditorAction('openKeyImportModal'),
         'open-key-export-modal': () => invokeChannelEditorAction('openKeyExportModal'),
+        'restore-auto-keys': () => invokeChannelEditorAction('restoreAutoDisabledKeys'),
         'open-key-sort-modal': () => invokeChannelEditorAction('openKeySortModal'),
         'close-key-sort-modal': () => invokeChannelEditorAction('closeKeySortModal'),
         'confirm-key-sort': () => invokeChannelEditorAction('confirmKeySort'),
@@ -764,7 +765,8 @@ async function editChannel(id, { copy = false } = {}) {
     return {
       key_index: Number.isInteger(apiKey.key_index) ? apiKey.key_index : index,
       cooldown_remaining_ms: remainingMs,
-      disabled: Boolean(apiKey.disabled)
+      disabled: Boolean(apiKey.disabled),
+      auto_disabled: Boolean(apiKey.auto_disabled)
     };
   });
 

@@ -26767,7 +26767,7 @@ func TestProxy_LateRateLimitDoesNotRestoreClearedCooldown(t *testing.T) {
 }
 
 /**
- * @brief 真实选路、转发和日志刷新下，尾部可用 Key 不应被前面 300 把欠费 Key 拖低排序。
+ * @brief 通过三轮真实转发和日志刷新验证 300 把欠费 Key 永久摘除，尾部好 Key 不受降权。
  * @param t 测试上下文
  */
 func TestProxy_HealthScoreLargeKeyPool(t *testing.T) {
@@ -26808,30 +26808,142 @@ func TestProxy_HealthScoreLargeKeyPool(t *testing.T) {
 		t.Fatal("health scoring or default key budget not active")
 	}
 	start := time.Now()
-	for round := 1; round <= 29; round++ {
-		resp := doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{"model": "gpt-test", "messages": []map[string]string{{"role": "user", "content": "hi"}}}, nil)
-		if resp.Code != 200 || bad.Load() != min(300, int64(round*11)) || backup.Load() != min(27, int64(round)) || good.Load() != max(0, int64(round-27)) {
-			t.Fatalf("round=%d status=%d bad=%d backup=%d good=%d body=%s", round, resp.Code, bad.Load(), backup.Load(), good.Load(), resp.Body.String())
-		}
-		// 等待异步日志落库再刷新，不能只验证请求期间的旧健康快照。
-		deadline := time.Now().Add(3 * time.Second)
-		for {
-			_, total, err := env.store.ListLogsRangeWithCount(t.Context(), start.Add(-time.Minute), time.Now(), 1, 0, &model.LogFilter{LogSource: model.LogSourceProxy})
-			if err != nil {
+	for wave := range int64(3) {
+		if wave > 0 {
+			// 只推进冷却截止时间，保留真实代理写入的三振和禁用状态。
+			if _, err := env.store.(*sqlstore.SQLStore).ExecContext(t.Context(), `UPDATE api_keys SET cooldown_until = 1 WHERE channel_id = 1 AND cooldown_until > 0`); err != nil {
 				t.Fatal(err)
 			}
-			if int64(total) == bad.Load()+int64(round) {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("round=%d logs=%d", round, total)
-			}
-			time.Sleep(10 * time.Millisecond)
+			env.server.invalidateChannelRelatedCache(1)
 		}
-		h.update()
-		if stats := h.GetHealthStats(1); stats.SampleCount != good.Load() || stats.SuccessRate != 1 {
-			t.Fatalf("round=%d health=%+v", round, stats)
+		rounds := 29
+		if wave == 2 {
+			rounds += 20
+		} // 终态后额外请求，不得再试坏 Key。
+		for round := 1; round <= rounds; round++ {
+			resp := doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{"model": "gpt-test", "messages": []map[string]string{{"role": "user", "content": "hi"}}}, nil)
+			if resp.Code != 200 || bad.Load() != 300*wave+min(300, int64(round*11)) || backup.Load() != 27*wave+min(27, int64(round)) || good.Load() != 2*wave+max(0, int64(round-27)) {
+				t.Fatalf("round=%d status=%d bad=%d backup=%d good=%d body=%s", round, resp.Code, bad.Load(), backup.Load(), good.Load(), resp.Body.String())
+			}
+			// 等待异步日志落库再刷新，不能只验证请求期间的旧健康快照。
+			deadline := time.Now().Add(3 * time.Second)
+			for {
+				_, total, err := env.store.ListLogsRangeWithCount(t.Context(), start.Add(-time.Minute), time.Now(), 1, 0, &model.LogFilter{LogSource: model.LogSourceProxy})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if int64(total) == bad.Load()+29*wave+int64(round) {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("round=%d logs=%d", round, total)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			h.update()
+			if stats := h.GetHealthStats(1); stats.SampleCount != good.Load() || stats.SuccessRate != 1 {
+				t.Fatalf("round=%d health=%+v", round, stats)
+			}
+		}
+		pool, err := env.store.GetAPIKeys(t.Context(), 1)
+		if err != nil || len(pool) != 301 {
+			t.Fatalf("pool size=%d err=%v", len(pool), err)
+		}
+		for _, key := range pool[:300] {
+			if key.CredentialStrikes != int(wave+1) || key.AutoDisabled != (wave == 2) || key.Disabled != key.AutoDisabled || key.CooldownDurationMs != []int64{(6 * time.Hour).Milliseconds(), (24 * time.Hour).Milliseconds(), 0}[wave] {
+				t.Fatalf("wave %d: %+v", wave, key)
+			}
 		}
 	}
+	if good.Load() != 26 {
+		t.Fatalf("good hits=%d", good.Load())
+	}
 	t.Logf("300 channels: bad=%d backup=%d good=%d health=%+v elapsed=%s", bad.Load(), backup.Load(), good.Load(), h.GetHealthStats(1), time.Since(start))
+}
+
+/**
+ * @brief 通过真实代理和管理处理器验证全禁用跳过、人工恢复、成功清零和手动停用保护。
+ * @param t 测试上下文
+ */
+func TestProxy_CredentialStrikeRecovery(t *testing.T) {
+	var hits atomic.Int64
+	var paid atomic.Bool
+	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		hits.Add(1)
+		if !paid.Load() {
+			w.WriteHeader(http.StatusPaymentRequired)
+			_, _ = io.WriteString(w, `{"error":{"message":"insufficient balance"}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"id":"ok","choices":[{"message":{"role":"assistant","content":"ok"}}]}`)
+	}))
+	env := setupProxyTestEnvWithSettings(t, []testChannel{{name: "only", models: "gpt-test", apiKey: "first"}}, map[int]string{0: upstream.URL}, map[string]string{"cooldown_fallback_enabled": "false"})
+	ctx := t.Context()
+	if err := env.store.CreateAPIKeysBatch(ctx, []*model.APIKey{{ChannelID: 1, KeyIndex: 1, APIKey: "second"}, {ChannelID: 1, KeyIndex: 2, APIKey: "third"}}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		for _, age := range []time.Duration{32 * time.Hour, 25 * time.Hour} {
+			if _, err := env.store.BumpKeyCooldown(ctx, 1, i, time.Now().Add(-age), 402); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	request := func() int {
+		return doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{"model": "gpt-test", "messages": []map[string]string{{"role": "user", "content": "hi"}}}, nil).Code
+	}
+	admin := func(handler gin.HandlerFunc, index int) {
+		t.Helper()
+		c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/channels/1", map[string]int{"key_index": index}))
+		c.Params = gin.Params{{Key: "id", Value: "1"}}
+		handler(c)
+		if w.Code != 200 {
+			t.Fatalf("admin: %d %s", w.Code, w.Body.String())
+		}
+	}
+	check := func(index, strikes int, disabled bool) {
+		t.Helper()
+		k, err := env.store.GetAPIKey(ctx, 1, index)
+		if err != nil || k.CredentialStrikes != strikes || k.Disabled != disabled || k.AutoDisabled != (strikes == 3) || (strikes == 1 && k.CooldownDurationMs != (6*time.Hour).Milliseconds()) {
+			t.Fatalf("key=%+v err=%v", k, err)
+		}
+	}
+	if request() == 200 || hits.Load() != 3 || request() == 200 || hits.Load() != 3 {
+		t.Fatalf("all disabled hits=%d", hits.Load())
+	}
+	for i := range 3 {
+		check(i, 3, true)
+	}
+	admin(env.server.HandleAPIKeyEnable, 0)
+	check(0, 0, false)
+	if request() == 200 || hits.Load() != 4 {
+		t.Fatalf("single restore hits=%d", hits.Load())
+	}
+	check(0, 1, false)
+	admin(env.server.HandleAPIKeyDisable, 2)
+	admin(env.server.HandleRestoreAutoDisabledKeys, 0)
+	check(0, 1, false)
+	check(1, 0, false)
+	check(2, 0, true)
+	if request() == 200 || hits.Load() != 5 {
+		t.Fatalf("batch restore hits=%d", hits.Load())
+	}
+	check(1, 1, false)
+	paid.Store(true)
+	// 推进到恢复窗口，成功必须让下一次 402 从第一振开始。
+	if _, err := env.store.(*sqlstore.SQLStore).ExecContext(ctx, `UPDATE api_keys SET cooldown_until=1 WHERE channel_id=1 AND key_index=1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.ResetChannelCooldown(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	env.server.invalidateChannelRelatedCache(1)
+	if request() != 200 {
+		t.Fatal("paid key unavailable")
+	}
+	check(1, 0, false)
+	paid.Store(false)
+	request()
+	check(1, 1, false)
 }

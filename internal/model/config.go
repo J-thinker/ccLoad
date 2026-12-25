@@ -1156,7 +1156,9 @@ type APIKey struct {
 	// Key级冷却（从key_cooldowns表迁移）
 	CooldownUntil      int64 `json:"cooldown_until"`
 	CooldownDurationMs int64 `json:"cooldown_duration_ms"`
-	ForbiddenStrikes   int   `json:"-"` ///< 上次成功以来的 403 次数，最多三次。
+	CredentialStrikes  int   `json:"-"`                       ///< 401/402 共用；3 为自动禁用终态，只有人工恢复可清除。
+	AutoDisabled       bool  `json:"auto_disabled,omitempty"` ///< 由禁用状态与凭据三振派生，区别于手动停用。
+	ForbiddenStrikes   int   `json:"-"`                       ///< 上次成功以来的 403 次数，最多三次。
 
 	CreatedAt JSONTime `json:"created_at"`
 	UpdatedAt JSONTime `json:"updated_at"`

@@ -173,7 +173,7 @@ func (s *SQLStore) ResetAllCooldowns(ctx context.Context, channelID int64) error
 
 		if _, err := s.execTx(ctx, tx, `
 			UPDATE api_keys
-			SET forbidden_strikes = 0, cooldown_until = 0, cooldown_duration_ms = 0, updated_at = ?
+			SET credential_strikes = CASE WHEN credential_strikes = 3 THEN 3 ELSE 0 END, forbidden_strikes = 0, cooldown_until = 0, cooldown_duration_ms = 0, updated_at = ?
 			WHERE channel_id = ? AND (cooldown_until > 0 OR cooldown_duration_ms > 0)
 		`, now, channelID); err != nil {
 			return fmt.Errorf("reset key cooldowns: %w", err)
@@ -559,13 +559,13 @@ func (s *SQLStore) GetAllKeyCooldowns(ctx context.Context) (map[int64]map[int]ti
 }
 
 /**
- * @brief 原子更新独立 Key 的冷却；403 计数只随成功或手动恢复清零。
+ * @brief 原子更新独立 Key 的冷却；401/402 在独立冷却窗口累计三振，终态不随冷却清理回池。
  * @param ctx 存储上下文
  * @param configID 渠道 ID
  * @param keyIndex 渠道内 Key 索引
  * @param now 本次失败时间
  * @param statusCode 失败状态码
- * @return 本次冷却时长，写入失败时不可用
+ * @return 本次冷却时长，已禁用或第三振返回零，写入失败时不可用
  * @return Key 不存在或事务失败时返回错误
  */
 func (s *SQLStore) BumpKeyCooldown(ctx context.Context, configID int64, keyIndex int, now time.Time, statusCode int) (time.Duration, error) {
@@ -583,12 +583,12 @@ func (s *SQLStore) BumpKeyCooldown(ctx context.Context, configID int64, keyIndex
 	err := s.WithTransaction(ctx, func(tx *sql.Tx) error {
 		// 1. 读取当前冷却状态。MySQL 必须显式 FOR UPDATE 锁行，否则两个事务可读到同一旧值。
 		var cooldownUntil, cooldownDurationMs int64
-		var strikes int
+		var strikes, credentialStrikes, disabled int
 		err := s.queryRowTx(ctx, tx, `
-			SELECT cooldown_until, cooldown_duration_ms, forbidden_strikes
+			SELECT cooldown_until, cooldown_duration_ms, forbidden_strikes, credential_strikes, disabled
 			FROM api_keys
 			WHERE channel_id = ? AND key_index = ?
-		`+s.cooldownSelectLockClause(), configID, keyIndex).Scan(&cooldownUntil, &cooldownDurationMs, &strikes)
+		`+s.cooldownSelectLockClause(), configID, keyIndex).Scan(&cooldownUntil, &cooldownDurationMs, &strikes, &credentialStrikes, &disabled)
 
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -597,11 +597,27 @@ func (s *SQLStore) BumpKeyCooldown(ctx context.Context, configID int64, keyIndex
 			return fmt.Errorf("query key cooldown: %w", err)
 		}
 
+		if disabled != 0 {
+			return nil
+		}
+
 		// 2. 凭据拒绝与普通退避分开计数，限流不累计三振。
 		until := unixToTime(cooldownUntil)
 		switch statusCode {
 		case 401, 402:
-			nextDuration = 24 * time.Hour
+			// 并发在途失败和全冷却兜底不能消耗下一次探测机会，也不能续期。
+			if until.After(now) {
+				nextDuration = until.Sub(now)
+				return nil
+			}
+			credentialStrikes++
+			if credentialStrikes >= 3 {
+				_, err = s.execTx(ctx, tx, `UPDATE api_keys SET disabled = 1, credential_strikes = 3,
+                    cooldown_until = 0, cooldown_duration_ms = 0, updated_at = ?
+                    WHERE channel_id = ? AND key_index = ?`, timeToUnix(now), configID, keyIndex)
+				return err
+			}
+			nextDuration = [...]time.Duration{6 * time.Hour, 24 * time.Hour}[credentialStrikes-1]
 		case 403:
 			steps := [...]time.Duration{5 * time.Minute, 30 * time.Minute, 24 * time.Hour}
 			strikes = min(strikes+1, len(steps))
@@ -616,9 +632,9 @@ func (s *SQLStore) BumpKeyCooldown(ctx context.Context, configID int64, keyIndex
 		// 3. 更新 api_keys 表(事务内)
 		_, err = s.execTx(ctx, tx, `
 			UPDATE api_keys
-			SET forbidden_strikes = ?, cooldown_until = ?, cooldown_duration_ms = ?, updated_at = ?
+			SET forbidden_strikes = ?, credential_strikes = ?, cooldown_until = ?, cooldown_duration_ms = ?, updated_at = ?
 			WHERE channel_id = ? AND key_index = ?
-		`, strikes, timeToUnix(newUntil), int64(nextDuration/time.Millisecond), timeToUnix(now), configID, keyIndex)
+		`, strikes, credentialStrikes, timeToUnix(newUntil), int64(nextDuration/time.Millisecond), timeToUnix(now), configID, keyIndex)
 
 		if err != nil {
 			return fmt.Errorf("update key cooldown: %w", err)
@@ -646,7 +662,7 @@ func (s *SQLStore) SetKeyCooldown(ctx context.Context, configID int64, keyIndex 
 	_, err := s.ExecContext(ctx, `
 		UPDATE api_keys
 		SET cooldown_until = ?, cooldown_duration_ms = ?, updated_at = ?
-		WHERE channel_id = ? AND key_index = ? AND cooldown_until < ?
+		WHERE channel_id = ? AND key_index = ? AND disabled = 0 AND cooldown_until < ?
 	`, deadline, durationMs, timeToUnix(now), configID, keyIndex, deadline)
 
 	return err
@@ -663,8 +679,8 @@ func (s *SQLStore) SetKeyCooldown(ctx context.Context, configID int64, keyIndex 
 func (s *SQLStore) ResetKeyCooldown(ctx context.Context, channelID int64, keyIndex int) (bool, error) {
 	result, err := s.ExecContext(ctx, `
 		UPDATE api_keys
-		SET forbidden_strikes = 0, cooldown_until = 0, cooldown_duration_ms = 0, updated_at = ?
-		WHERE channel_id = ? AND key_index = ? AND cooldown_until > 0
+		SET credential_strikes = CASE WHEN credential_strikes = 3 THEN 3 ELSE 0 END, forbidden_strikes = 0, cooldown_until = 0, cooldown_duration_ms = 0, updated_at = ?
+		WHERE channel_id = ? AND key_index = ? AND (cooldown_until > 0 OR credential_strikes IN (1, 2) OR forbidden_strikes > 0)
 	`, timeToUnix(time.Now()), channelID, keyIndex)
 	if err != nil {
 		return false, err
@@ -677,7 +693,7 @@ func (s *SQLStore) ResetKeyCooldown(ctx context.Context, channelID int64, keyInd
 func (s *SQLStore) ClearAllKeyCooldowns(ctx context.Context, configID int64) error {
 	_, err := s.ExecContext(ctx, `
 		UPDATE api_keys
-		SET forbidden_strikes = 0, cooldown_until = 0, cooldown_duration_ms = 0, updated_at = ?
+		SET credential_strikes = CASE WHEN credential_strikes = 3 THEN 3 ELSE 0 END, forbidden_strikes = 0, cooldown_until = 0, cooldown_duration_ms = 0, updated_at = ?
 		WHERE channel_id = ?
 	`, timeToUnix(time.Now()), configID)
 

@@ -758,6 +758,8 @@ func isValidCustomRulePath(p string) bool {
 
 // KeyCooldownInfo Key级别冷却信息
 type KeyCooldownInfo struct {
+	Disabled            bool       `json:"disabled,omitempty"`      ///< 已停用，不参与冷却兜底。
+	AutoDisabled        bool       `json:"auto_disabled,omitempty"` ///< 401/402 三振禁用。
 	KeyIndex            int        `json:"key_index"`
 	CooldownUntil       *time.Time `json:"cooldown_until,omitempty"`
 	CooldownRemainingMS int64      `json:"cooldown_remaining_ms,omitempty"`

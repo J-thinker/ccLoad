@@ -157,7 +157,7 @@ function selectModelFetchKeyEntries(rows, states, allowCooldownFallback = true, 
     if (!apiKey) continue;
     // 手动禁用的 Key 不参与探测；作用域被裁剪空而自动禁用的 Key 凭据仍有效，
     // 仅当调用方显式允许（allowScopeEmpty）时降级参与只读模型探测。
-    if (state?.disabled && (!allowScopeEmpty || !scopeAutoDisabled)) continue;
+    if (state?.auto_disabled || (state?.disabled && (!allowScopeEmpty || !scopeAutoDisabled))) continue;
     if (cooldownRemaining > 0) {
       if (!scopeAutoDisabled && allowCooldownFallback &&
           (!fallback || cooldownRemaining < fallback.cooldownRemaining)) {
@@ -199,6 +199,11 @@ function syncInlineKeyControls() {
   const hiddenInput = document.getElementById('channelApiKey');
   if (hiddenInput) {
     hiddenInput.value = validRows.map(row => row.api_key).join(',');
+  }
+  const restore = document.getElementById('restoreAutoKeysBtn');
+  if (restore) {
+    restore.classList.toggle('hidden', currentKeyStatusFilter !== 'auto_disabled' || !editingChannelId ||
+      isChannelKeyEditorReadOnly() || !currentChannelKeyCooldowns.some(key => key.auto_disabled));
   }
   const sortButton = document.getElementById('sortKeysBtn');
   if (sortButton) sortButton.disabled = isChannelKeyEditorReadOnly() || validRows.length < 2;
@@ -711,7 +716,7 @@ function buildCooldownHtml(index) {
     // 与 URL 表的禁用徽章保持一致：橙色圆点 + 文字
     return '<span class="inline-url-status-badge inline-url-status-badge--disabled">'
       + '<span class="inline-url-status-dot inline-url-status-dot--disabled"></span>'
-      + `${window.t('channels.statusDisabled')}</span>`;
+      + `${window.t(keyCooldown.auto_disabled ? 'channels.autoDisabled' : 'channels.statusDisabled')}</span>`;
   }
   if (keyCooldown && keyCooldown.cooldown_remaining_ms > 0) {
     const cooldownText = typeof formatCooldownRecoveryTime === 'function'
@@ -1146,7 +1151,7 @@ function renderInlineKeyTable() {
   if (visibleIndices.length === 0) {
     let filterMessage;
     if (currentKeyStatusFilter === 'normal') filterMessage = window.t('channels.noNormalKeys');
-    else if (currentKeyStatusFilter === 'disabled') filterMessage = window.t('channels.noDisabledKeys');
+    else if (currentKeyStatusFilter === 'disabled' || currentKeyStatusFilter === 'auto_disabled') filterMessage = window.t('channels.noDisabledKeys');
     else filterMessage = window.t('channels.noCooldownKeys');
     const emptyRow = TemplateEngine.render('tpl-key-empty', { message: filterMessage });
     if (emptyRow) tbody.appendChild(emptyRow);
@@ -1325,16 +1330,19 @@ async function refreshKeyCooldownStatus() {
       const cooldownUntilMs = Number.isFinite(cooldownUntilSeconds) ? cooldownUntilSeconds * 1000 : 0;
       const remainingMs = Math.max(0, cooldownUntilMs - now);
       const disabled = apiKey && typeof apiKey === 'object' ? Boolean(apiKey.disabled) : false;
-      metaByKey.set(key, { remainingMs, disabled });
+      // 同值 Key 按出现顺序匹配，避免把另一行的手动停用误标为自动禁用。
+      if (!metaByKey.has(key)) metaByKey.set(key, []);
+      metaByKey.get(key).push({ remainingMs, disabled, auto_disabled: Boolean(apiKey.auto_disabled) });
     });
 
     currentChannelKeyCooldowns = getInlineKeyRows().map((row, index) => {
       const key = row.api_key;
-      const meta = metaByKey.get(key);
+      const meta = metaByKey.get(key)?.shift();
       return {
         key_index: index,
         cooldown_remaining_ms: meta ? meta.remainingMs : 0,
-        disabled: meta ? meta.disabled : false
+        disabled: meta ? meta.disabled : false,
+        auto_disabled: Boolean(meta?.auto_disabled)
       };
     });
 
@@ -1524,6 +1532,7 @@ function getVisibleKeyIndices() {
       if (currentKeyStatusFilter === 'cooldown' && isCoolingDown) {
         return index;
       }
+      if (currentKeyStatusFilter === 'auto_disabled' && keyCooldown?.auto_disabled) return index;
       if (currentKeyStatusFilter === 'disabled' && isDisabled) {
         return index;
       }
@@ -1698,6 +1707,27 @@ function downloadExportKeys() {
   closeKeyExportModal();
 }
 
+/**
+ * @brief 批量启用由 401/402 三振禁用的 Key，具体范围由服务端在写入时确认。
+ * @note 仅在自动禁用筛选下可操作，写入后重载状态。
+ */
+async function restoreAutoDisabledKeys() {
+  const id = editingChannelId;
+  if (!id || isChannelKeyEditorReadOnly() || currentKeyStatusFilter !== 'auto_disabled') return;
+  if (channelFormDirty) {
+    window.showNotification(window.t('channels.saveBeforeToggleKeyDisabled'), 'error');
+    return;
+  }
+  if (!await window.showConfirm({ message: window.t('channels.restoreAutoConfirm') })) return;
+  try {
+    await fetchDataWithAuth(`/admin/channels/${id}/keys-restore-auto`, { method: 'POST' });
+    if (editingChannelId === id) await refreshKeyCooldownStatus();
+    window.showNotification(window.t('common.enabled'), 'success');
+  } catch (e) {
+    window.showNotification(window.t('common.operationFailed') + ': ' + e.message, 'error');
+  }
+}
+
 async function toggleKeyDisabled(index) {
   if (isChannelKeyEditorReadOnly()) return;
   if (!editingChannelId) return;
@@ -1752,6 +1782,8 @@ if (typeof module !== 'undefined' && module.exports) {
     setVisibleKeyModelScopeChecked,
     updateKeyModelScopeSelectionCount,
     canFetchInlineKeyRate,
+    getVisibleKeyIndices,
+    buildCooldownHtml,
     toggleKeyDisabled
   };
 }
