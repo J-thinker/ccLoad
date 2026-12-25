@@ -568,6 +568,45 @@ func TestCooldown_BumpKeyCooldown_NotFound(t *testing.T) {
 }
 
 /**
+ * @brief 同一 Key 的三个并发 403 只触发首振，冷却中的迟到失败不续期。
+ * @param t 测试上下文
+ */
+func TestConcurrentForbiddenStrikes(t *testing.T) {
+	store, err := storage.CreateSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	ctx := t.Context()
+	id := createTestChannel(t, ctx, store, "concurrent-forbidden")
+	createTestAPIKey(t, ctx, store, id, 0)
+	now := time.Now().Truncate(time.Second)
+	const first = 5 * time.Minute
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 3 {
+		wg.Go(func() {
+			<-start
+			if got, err := store.BumpKeyCooldown(ctx, id, 0, now, 403); err != nil || got != first {
+				t.Errorf("concurrent 403: duration=%s err=%v", got, err)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	if got, err := store.BumpKeyCooldown(ctx, id, 0, now.Add(time.Minute), 403); err != nil || got != first-time.Minute {
+		t.Fatalf("late 403: remaining=%s err=%v", got, err)
+	}
+	key, err := store.GetAPIKey(ctx, id, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key.ForbiddenStrikes != 1 || key.Disabled || key.CooldownDurationMs != first.Milliseconds() || key.CooldownUntil != now.Add(first).Unix() {
+		t.Fatalf("unexpected cooldown: strikes=%d disabled=%v duration_ms=%d deadline=%d", key.ForbiddenStrikes, key.Disabled, key.CooldownDurationMs, key.CooldownUntil)
+	}
+}
+
+/**
  * @brief 按到期后重试验证 403 三振、恢复清零和独立凭证的长冷却。
  * @param t 测试上下文
  */

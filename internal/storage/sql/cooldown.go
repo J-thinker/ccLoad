@@ -559,13 +559,13 @@ func (s *SQLStore) GetAllKeyCooldowns(ctx context.Context) (map[int64]map[int]ti
 }
 
 /**
- * @brief 原子更新独立 Key 的冷却；401/402 在独立冷却窗口累计三振，终态不随冷却清理回池。
+ * @brief 原子更新独立 Key 的冷却；401/402 与 403 分别计振，冷却中不加振、不续期。
  * @param ctx 存储上下文
  * @param configID 渠道 ID
  * @param keyIndex 渠道内 Key 索引
  * @param now 本次失败时间
  * @param statusCode 失败状态码
- * @return 本次冷却时长，已禁用或第三振返回零，写入失败时不可用
+ * @return 本次冷却时长，已禁用或 401/402 第三振返回零，写入失败时不可用
  * @return Key 不存在或事务失败时返回错误
  */
 func (s *SQLStore) BumpKeyCooldown(ctx context.Context, configID int64, keyIndex int, now time.Time, statusCode int) (time.Duration, error) {
@@ -603,13 +603,13 @@ func (s *SQLStore) BumpKeyCooldown(ctx context.Context, configID int64, keyIndex
 
 		// 2. 凭据拒绝与普通退避分开计数，限流不累计三振。
 		until := unixToTime(cooldownUntil)
+		// 并发在途失败和全冷却兜底不能消耗下一次探测机会，也不能续期。
+		if until.After(now) && (statusCode == 401 || statusCode == 402 || statusCode == 403) {
+			nextDuration = until.Sub(now)
+			return nil
+		}
 		switch statusCode {
 		case 401, 402:
-			// 并发在途失败和全冷却兜底不能消耗下一次探测机会，也不能续期。
-			if until.After(now) {
-				nextDuration = until.Sub(now)
-				return nil
-			}
 			credentialStrikes++
 			if credentialStrikes >= 3 {
 				_, err = s.execTx(ctx, tx, `UPDATE api_keys SET disabled = 1, credential_strikes = 3,
