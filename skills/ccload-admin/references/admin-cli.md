@@ -1,0 +1,95 @@
+# ccLoad Admin CLI
+
+## 环境和轮换
+
+在 `skills/ccload-admin` 下运行。Node.js 22+，不需要 npm install。基址是站点根地址，不带 `/admin`，远程使用 HTTPS。示例使用 Bash，密钥从终端隐藏输入或由密钥管理器注入：
+
+```bash
+export CCLOAD_BASE_URL='http://127.0.0.1:8080'
+read -rs -p 'Admin API Key: ' CCLOAD_ADMIN_API_KEY; echo
+export CCLOAD_ADMIN_API_KEY
+node scripts/ccload-admin.js --help
+node scripts/ccload-admin.js channels list --limit 1
+```
+
+管理员网页登录 → 设置 → 功能模块 → **Admin API Key**。首次点「生成」，已有密钥点「轮换」，立即复制并更新调用端环境；旧值立即失效，不需要重启。明文关闭后无法找回，遗失需轮换。「吊销」后所有使用该 Key 的调用失效。确认新环境 `channels list` 成功，旧环境返回 401。
+
+CLI 只发 `X-Admin-API-Key`，不跟随重定向。`GET /admin/api-key`（状态）、`POST`（生成或替换）、`DELETE`（吊销）仅接受管理员 Web 会话。此密钥不是 `CCLOAD_PASS`，也不是代理 API Token。
+
+## 质量巡检
+
+```bash
+node scripts/ccload-admin.js groups list
+node scripts/ccload-admin.js channels list --search east --group-id 3 --model gpt-4o --limit 100 --offset 0
+node scripts/ccload-admin.js channels list --status cooldown --auth-type api_key
+node scripts/ccload-admin.js channels health --range last_24h --group-id 3
+node scripts/ccload-admin.js channels health --range last_1h --model gpt-4o
+node scripts/ccload-admin.js channels stats --channel-id 12 --range today
+node scripts/ccload-admin.js channels errors --channel-id 12 --range last_6h --limit 200 --offset 0
+node scripts/ccload-admin.js channels errors --status-code 429
+node scripts/ccload-admin.js channels expiry --group-id 3
+node scripts/ccload-admin.js channels usage 18
+node scripts/ccload-admin.js channels test 12 --model gpt-4o --protocol openai --key-index 0
+```
+
+- `list` 默认全部；`--status enabled|disabled|cooldown`。指定分页时每页最多 1000，`total` 是过滤后总数；模型名最多预览 12 个，可用 `--model` 精确筛选。`key_issues` 仅列出冷却或停用的 Key 索引。
+- `health` 合并渠道状态和代理统计，按 `window_success_rate`（窗口内总成功数 / 总请求数，0–1）升序；无流量为 `null`。`success_rate` 和 `effective_priority` 来自服务端健康度模式，可能缺省，和指定窗口不是同一口径。
+- `stats` 只统计代理流量，按渠道、模型列出成功/失败、时延、Token、费用和 RPM。`errors` 在一页日志中筛出非 2xx（包括状态 0），含手动测试、定时检测等来源；默认扫描 200 条，按 `scanned` 递增 `--offset` 直到覆盖 `total_logs`，不要将空页当作无错误。已知状态码可用 `--status-code` 在服务端过滤。
+- `--range` 默认 `last_24h`，也支持 `last_1h`、`last_6h`、`today`、`yesterday`、`this_week`、`last_week`、`this_month`、`last_month`。
+- `expiry` 分开显示 OAuth 访问令牌和 Codex 订阅的到期时间及过期判断，`null` 表示未知或不适用。结合 `codex_requires_reauthorization` 判断是否需要重新授权。`usage` 主动刷新单个 OAuth 渠道的上游额度。
+- `test` 默认 `openai`；按入口选 `anthropic`、`codex`、`gemini`，决策渠道传 `system_one`。`--key-index` 从 0 开始，省略由后端选 Key。测试失败即使 HTTP 200 也非零退出。
+
+## 维护
+
+```bash
+node scripts/ccload-admin.js channels disable --ids 12,15
+node scripts/ccload-admin.js channels enable --ids 12
+node scripts/ccload-admin.js channels priority --ids 12,15 --value 80
+node scripts/ccload-admin.js channels move --ids 12,15 --group-id 3
+node scripts/ccload-admin.js channels move --ids 15 --group-id 0
+node scripts/ccload-admin.js channels clear-cooldowns --ids 12,15
+node scripts/ccload-admin.js channels restore-keys --ids 12
+```
+
+`--ids` 支持单个或逗号分隔的正整数；优先级数值越大越优先，负数写作 `--value=-10`。分组 0 表示移出分组。启用也会清冷却。`clear-cooldowns` 清渠道、Key、模型和 URL 的冷却；`restore-keys` 逐渠道恢复因错误自动停用的 Key，不恢复手动停用的 Key，不删除日志。检查 `updated`、`unchanged`、`not_found`，分组和优先级只返回计数，务必回读。
+
+## 添加、导入与导出
+
+将示例凭据替换为自己的值，使用权限受限的本地文件。`create` 接受 `POST /admin/channels` 的单个 JSON 对象，例如 `channel.json`：
+
+```json
+{
+  "name": "east-01",
+  "auth_type": "api_key",
+  "urls": [{"url": "https://api.openai.com", "protocols": ["openai"]}],
+  "api_keys": [{"api_key": "sk-example-a"}, {"api_key": "sk-example-b"}],
+  "models": [{"model": "gpt-4o"}, {"model": "gpt-4o-mini"}],
+  "priority": 80,
+  "enabled": false
+}
+```
+
+```bash
+node scripts/ccload-admin.js channels create --file channel.json
+node scripts/ccload-admin.js channels import-keys --file keys.txt --prefix east --url https://api.openai.com --models gpt-4o,gpt-4o-mini
+node scripts/ccload-admin.js channels import-csv --file channels.csv
+node scripts/ccload-admin.js channels import-oauth --provider codex --file a.json --file b.json
+node scripts/ccload-admin.js channels export --ids 12,15 --file backup.csv
+```
+
+- `keys.txt` 每行一个裸 Key，无表头。复用网页粘贴导入，每行创建一个渠道 `east-1`、`east-2`，不覆盖同名渠道或重复 URL + Key。要把多个 Key 放入**同一渠道**，用上述 `create`。
+- `import-csv` 走完整 CSV 导入，**可更新同名渠道**，不是只追加。优先使用本服务导出的模板。最小示例（`urls` 是 CSV 转义后的 JSON 数组）：
+
+```csv
+name,api_key,urls,models,group_name
+OpenAI-01,sk-example-a,"[{""url"":""https://api.openai.com""}]","gpt-4o,gpt-4o-mini",OpenAI
+```
+
+- `import-oauth` 将多个文件一次上传到现有 OAuth 导入任务，按游标轮询到结束。省略 `--provider` 自动识别。使用原始凭据文件，例如 Codex `auth.json` 的结构如下（示意值无法通过上游验证）：
+
+```json
+{"auth_mode":"chatgpt","tokens":{"access_token":"ACCESS_TOKEN","refresh_token":"REFRESH_TOKEN","id_token":"ID_TOKEN","account_id":"ACCOUNT_ID","expires_at":1893456000000}}
+```
+
+- `export` 省略 `--ids` 导出全部；含上游凭据，使用新文件名（独占创建，Unix 权限 0600），不输出 CSV 正文。
+- 标准输出为 JSON；API/参数错误到标准错误。混合结果非零退出时仍读取 JSON：Key/CSV 看 `rows[].line/status/error`，OAuth 看 `results[].file_name/channel_name/status/error`。任务 `succeeded` 只表示执行完毕。核对已保存项，修正失败记录后再单独重试。

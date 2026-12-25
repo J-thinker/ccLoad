@@ -1,0 +1,363 @@
+#!/usr/bin/env node
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { parseArgs } = require('node:util');
+const { setTimeout: sleep } = require('node:timers/promises');
+
+/**
+ * @brief 每个命令只接受列出的选项，防止拼错筛选条件后误操作。
+ */
+const commands = {
+  'channels list': { optional: ['search', 'status', 'group-id', 'auth-type', 'model', 'limit', 'offset'] },
+  'channels health': { optional: ['range', 'group-id', 'model'] },
+  'channels expiry': { optional: ['group-id'] },
+  'channels stats': { optional: ['channel-id', 'range', 'model'] },
+  'channels errors': { optional: ['channel-id', 'range', 'model', 'status-code', 'limit', 'offset'] },
+  'channels usage': { id: true },
+  'channels test': { id: true, required: ['model'], optional: ['protocol', 'key-index'] },
+  'channels enable': { required: ['ids'] },
+  'channels disable': { required: ['ids'] },
+  'channels priority': { required: ['ids', 'value'] },
+  'channels clear-cooldowns': { required: ['ids'] },
+  'channels restore-keys': { required: ['ids'] },
+  'channels move': { required: ['ids', 'group-id'] },
+  'channels create': { required: ['file'] },
+  'channels import-keys': { required: ['file', 'prefix', 'url', 'models'] },
+  'channels import-csv': { required: ['file'] },
+  'channels import-oauth': { required: ['file'], optional: ['provider'], multiFile: true },
+  'channels export': { required: ['file'], optional: ['ids'] },
+  'groups list': {}
+};
+
+/**
+ * @brief 命令帮助与参数校验共享定义。
+ * @param cmd 资源与操作名
+ * @return 用法摘要
+ */
+function usage(cmd) {
+  const { id, required = [], optional = [], multiFile } = commands[cmd];
+  return [cmd, ...(id ? ['ID'] : []), ...required.map(k => `--${k} VALUE`),
+    ...(multiFile ? ['[--file VALUE ...]'] : []), ...optional.map(k => `[--${k} VALUE]`)].join(' ');
+}
+
+/**
+ * @brief 拒绝空值、小数和超出 JS 精度的目标编号。
+ * @param raw 命令行文本
+ * @param min 允许的下界
+ * @return 安全整数
+ */
+function integer(raw, min = 0) {
+  const n = Number(raw);
+  if (!/^-?\d+$/.test(raw) || !Number.isSafeInteger(n) || n < min) throw Error(`Expected integer >= ${min}: ${raw}`);
+  return n;
+}
+
+/**
+ * @brief 只向配置的站点发送密钥；保留导入失败响应中的逐行结果。
+ * @param route 固定 API 路径（可含查询串）
+ * @param body 可选 JSON 或上传表单
+ * @return ccLoad 响应信封或 CSV 字节
+ */
+async function request(route, body) {
+  const { CCLOAD_BASE_URL: base, CCLOAD_ADMIN_API_KEY: key } = process.env;
+  if (!base || !key) throw Error('Set CCLOAD_BASE_URL and CCLOAD_ADMIN_API_KEY');
+  if (/[^!-~]/.test(key)) throw Error('Invalid CCLOAD_ADMIN_API_KEY');
+  const url = new URL(base);
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw Error('Invalid CCLOAD_BASE_URL');
+  const headers = { 'X-Admin-API-Key': key };
+  if (body && !(body instanceof FormData)) {
+    headers['Content-Type'] = 'application/json';
+    body = JSON.stringify(body);
+  }
+  const res = await fetch(base.replace(/\/+$/, '') + route, {
+    method: body ? 'POST' : 'GET', headers, body, redirect: 'error', signal: AbortSignal.timeout(180000)
+  });
+  if (res.ok && route.startsWith('/admin/channels/export') && res.headers.get('content-type')?.startsWith('text/csv')) {
+    return Buffer.from(await res.arrayBuffer());
+  }
+  const result = await res.json().catch(() => null);
+  if (!res.ok || result?.success !== true) {
+    if (route.startsWith('/admin/channels/import') && result?.data?.rows) return result;
+    throw Error(`HTTP ${res.status}: ${result?.error || 'unexpected response'}`);
+  }
+  return result;
+}
+
+/**
+ * @brief 保留允许展示的字段，避免输出上游请求、凭据和响应头。
+ * @param row API 记录
+ * @param fields 空格分隔的字段名
+ * @return 精简记录
+ */
+function pick(row, fields) {
+  return Object.fromEntries(fields.split(' ').map(k => [k, row[k]]));
+}
+
+/**
+ * @brief 按渠道汇总请求数而非平均模型成功率；无流量不判定失败。
+ * @param channels 渠道状态快照
+ * @param stats 渠道和模型维度的统计
+ * @return 按成功率升序排列的巡检结果
+ */
+function health(channels, stats) {
+  const totals = new Map();
+  for (const row of stats) {
+    const sum = totals.get(row.channel_id) || { success: 0, total: 0 };
+    sum.success += row.success;
+    sum.total += row.total;
+    totals.set(row.channel_id, sum);
+  }
+  return channels.map(c => {
+    const { success, total } = totals.get(c.id) || { success: 0, total: 0 };
+    return { ...c, success, total, window_success_rate: total ? success / total : null };
+  }).sort((a, b) => (a.window_success_rate ?? 2) - (b.window_success_rate ?? 2));
+}
+
+/**
+ * @brief 使用网页的单 Key 粘贴格式；保留空行位置使错误行号对应原文件。
+ * @param opts Key 文件和共享配置
+ * @return 上传用 CSV
+ */
+function keyCSV(opts) {
+  const quote = value => `"${value.replaceAll('"', '""')}"`;
+  const urls = JSON.stringify([{ url: opts.url }]);
+  const lines = fs.readFileSync(opts.file, 'utf8').split(/\r?\n/);
+  if (!lines.some(s => s.trim())) throw Error('Empty keys file');
+  return ['name,api_key,urls,models', ...lines.map((line, i) => line.trim() &&
+    [`${opts.prefix}-${i + 1}`, line.trim(), urls, opts.models].map(quote).join(','))].join('\n');
+}
+
+/**
+ * @brief 展开粘贴模式原因码，事务回滚时保留批次根因与每行原始错误。
+ * @param opts 导入参数
+ * @param keys 是否使用单 Key 模式
+ * @return 逐行导入结果
+ */
+async function importCSV(opts, keys) {
+  const form = new FormData();
+  form.append('file', new Blob([keys ? keyCSV(opts) : fs.readFileSync(opts.file)]), 'channels.csv');
+  const { data, error } = await request('/admin/channels/import' + (keys ? '?paste=keys' : ''), form);
+  const reasons = {
+    duplicateName: '渠道名称已存在', duplicateKey: '相同 URL 和 Key 已存在', requiresKey: '需要 API Key',
+    singleKey: '每行只能有一个不含空白的 Key 和一个 URL', notCommitted: `批次未提交：${error}`
+  };
+  for (const row of data.rows || []) {
+    if (!row.error && row.reason) row.error = reasons[row.reason] || row.reason;
+    if (row.status === 'empty') row.error = '空记录，未导入';
+    if (row.error || row.status === 'failed') process.exitCode = 1;
+  }
+  if (error || !data.rows?.length) {
+    process.exitCode = 1;
+    data.error = error || 'No data rows';
+  }
+  return data;
+}
+
+/**
+ * @brief 复用 OAuth 后台任务；按游标收集结果，不重复上传或重试写操作。
+ * @param opts 多个凭据文件及提供商
+ * @return 任务终态和每个账号的独立错误
+ */
+async function importOAuth(opts) {
+  const form = new FormData();
+  for (const file of opts.file) form.append('files', new Blob([fs.readFileSync(file)]), path.basename(file));
+  if (opts.provider) form.append('provider', opts.provider);
+  const route = '/admin/oauth/credentials/import/jobs';
+  const { data: job } = await request(route, form);
+  const results = [];
+  let after = 0;
+  for (;;) {
+    const { data } = await request(`${route}/${encodeURIComponent(job.job_id)}?after=${after}`).catch(err => {
+      throw Error(`Job ${job.job_id}: ${err.message}`);
+    });
+    results.push(...(data.results || []));
+    if (data.status !== 'running') {
+      for (const row of results) {
+        if (row.status === 'skipped' && !row.error && row.channel_name) row.error = `账号或渠道已存在：${row.channel_name}`;
+      }
+      if (data.failed || data.skipped || data.status !== 'succeeded') process.exitCode = 1;
+      return { ...data, results };
+    }
+    after = data.next;
+    await sleep(1000);
+  }
+}
+
+/**
+ * @brief 聚合渠道列表或输出到期状态，避免逐渠道查询。
+ * @param action list、health 或 expiry
+ * @param query 已校验的渠道筛选条件
+ * @param range 代理统计窗口
+ * @return 当前页摘要、到期列表或窗口健康报告
+ */
+async function channelReport(action, query, range) {
+  query.set('models', 'preview');
+  const { data, count } = await request(`/admin/channels?${query}`);
+  const expiryFields = 'oauth_expires_at codex_subscription_active_until codex_requires_reauthorization';
+  if (action === 'expiry') {
+    const now = Date.now();
+    const expired = date => {
+      const timestamp = Date.parse(date);
+      return Number.isFinite(timestamp) ? timestamp <= now : null;
+    };
+    return data.map(c => ({
+      ...pick(c, `id name auth_type ${expiryFields}`),
+      token_expired: expired(c.oauth_expires_at),
+      subscription_expired: expired(c.codex_subscription_active_until)
+    }));
+  }
+  const fields = 'id name group_id group_name auth_type enabled priority effective_priority success_rate ' +
+    `cooldown_until key_count model_cooldowns reachability ${expiryFields}`;
+  const rows = data.map(c => {
+    const row = pick(c, fields);
+    row.key_issues = c.key_cooldowns?.filter(k => k.disabled || k.auto_disabled || k.cooldown_until);
+    if (action === 'list') {
+      row.models = c.model_preview || c.models?.map(m => m.model);
+      row.model_count = c.model_count ?? row.models?.length;
+    }
+    return row;
+  });
+  if (action === 'list') return { total: count || rows.length, channels: rows };
+  const filters = new URLSearchParams({ range });
+  if (query.has('model')) filters.set('model', query.get('model'));
+  const { data: stats } = await request(`/dashboard/stats?${filters}`);
+  return { range, channels: health(rows, stats.stats || []) };
+}
+
+/**
+ * @brief 复用批量更新接口，不读取或回写完整渠道凭据。
+ * @param action 批量操作
+ * @param ids 去重后的渠道编号
+ * @param opts 操作参数
+ * @return 后端实际处理计数
+ */
+async function batchUpdate(action, ids, opts) {
+  let endpoint;
+  let body = { channel_ids: ids };
+  switch (action) {
+    case 'enable':
+    case 'disable':
+      endpoint = 'enabled';
+      body.enabled = action === 'enable';
+      break;
+    case 'priority': {
+      endpoint = 'priority';
+      const priority = integer(opts.value, -99999);
+      body = { updates: ids.map(id => ({ id, priority })) };
+      break;
+    }
+    case 'move':
+      endpoint = 'group';
+      body.group_id = integer(opts['group-id']);
+      break;
+    case 'clear-cooldowns':
+      endpoint = action;
+      break;
+    default: throw Error('Unknown batch action');
+  }
+  const { data } = await request(`/admin/channels/batch-${endpoint}`, body);
+  if (data.not_found_count) process.exitCode = 1;
+  return data;
+}
+
+/**
+ * @brief 校验每个命令的选项、目标范围和必填参数后再请求服务。
+ * @return 可序列化的命令结果；帮助模式不返回结果
+ */
+async function main() {
+  const [resource, action, ...args] = process.argv.slice(2);
+  const cmd = `${resource} ${action}`;
+  if (!resource || process.argv.slice(2).includes('--help')) {
+    console.log('Usage: node scripts/ccload-admin.js <command>\n' + Object.keys(commands).map(usage).join('\n'));
+    return;
+  }
+  if (!Object.hasOwn(commands, cmd)) throw Error('Unknown command; see --help');
+  const { required = [], optional = [], id: needsID, multiFile } = commands[cmd];
+  const options = {};
+  for (const name of [...required, ...optional]) {
+    options[name] = { type: 'string', multiple: !!multiFile && name === 'file' };
+  }
+  const { values: o, positionals } = parseArgs({ args, options, allowPositionals: true });
+  for (const name of required) {
+    if (!o[name]?.length) throw Error(`Missing --${name}`);
+  }
+  if (positionals.length !== (needsID ? 1 : 0)) throw Error(`Usage: ${usage(cmd)}`);
+  const id = positionals.length ? integer(positionals[0], 1) : undefined;
+  const ids = o.ids !== undefined ? [...new Set(o.ids.split(',').map(v => integer(v, 1)))] : undefined;
+  const query = new URLSearchParams();
+  for (const name of ['group-id', 'channel-id', 'limit', 'offset', 'status-code']) {
+    if (o[name] !== undefined) query.set(name.replace('-', '_'), integer(o[name], ['group-id', 'offset'].includes(name) ? 0 : 1));
+  }
+  for (const name of ['model', 'search', 'auth-type', 'status']) {
+    if (o[name]) query.set(name.replace('-', '_'), o[name]);
+  }
+  if (o.status && !['enabled', 'disabled', 'cooldown'].includes(o.status)) throw Error('Invalid --status');
+  const range = o.range ?? 'last_24h';
+  if (!['today', 'yesterday', 'last_1h', 'last_6h', 'last_24h', 'this_week', 'last_week', 'this_month', 'last_month'].includes(range)) throw Error('Invalid --range');
+  const channels = '/admin/channels';
+  switch (cmd) {
+    case 'groups list': return (await request('/admin/channel-groups')).data;
+    case 'channels list':
+    case 'channels expiry':
+    case 'channels health': return channelReport(action, query, range);
+    case 'channels stats':
+      query.set('range', range);
+      return (await request(`/dashboard/stats?${query}`)).data;
+    case 'channels errors': {
+      query.set('range', range);
+      query.set('log_source', 'all');
+      const { data, count } = await request(`/dashboard/logs?${query}`);
+      const errors = (data || []).filter(r => r.status_code < 200 || r.status_code >= 300);
+      return { total_logs: count, scanned: data?.length || 0, errors: errors.map(r => pick(r, 'id time channel_id channel_name log_source model status_code message')) };
+    }
+    case 'channels usage': return (await request(`${channels}/${id}/oauth-usage`, {})).data;
+    case 'channels test': {
+      const body = { model: o.model, client_protocol: o.protocol === 'system_one' ? undefined : o.protocol || 'openai', content: 'Reply OK', max_tokens: 32 };
+      if (o['key-index'] !== undefined) body.key_index = integer(o['key-index']);
+      const { data } = await request(`${channels}/${id}/test`, body);
+      if (!data.success) process.exitCode = 1;
+      return pick(data, 'success status_code actual_model client_protocol upstream_protocol duration_ms tested_key_index cost_usd cooldown_action error message');
+    }
+    case 'channels create': {
+      let body;
+      try { body = JSON.parse(fs.readFileSync(o.file, 'utf8')); } catch (err) {
+        if (err instanceof SyntaxError) throw Error('Invalid channel JSON');
+        throw err;
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) throw Error('Expected one channel object');
+      return pick((await request(channels, body)).data, 'id name enabled priority group_id');
+    }
+    case 'channels import-keys': return importCSV(o, true);
+    case 'channels import-csv': return importCSV(o, false);
+    case 'channels import-oauth': return importOAuth(o);
+    case 'channels export': {
+      const csv = await request(`${channels}/export${ids ? `?ids=${ids.join(',')}` : ''}`);
+      if (!Buffer.isBuffer(csv)) throw Error('Expected CSV');
+      fs.writeFileSync(o.file, csv, { mode: 0o600, flag: 'wx' });
+      return { file: o.file, bytes: csv.length };
+    }
+    case 'channels restore-keys': {
+      const results = [];
+      for (const channel_id of ids) {
+        try {
+          await request(`${channels}/${channel_id}/keys-restore-auto`, {});
+          results.push({ channel_id, ok: true });
+        } catch (err) {
+          process.exitCode = 1;
+          results.push({ channel_id, error: err.message });
+        }
+      }
+      return results;
+    }
+    default: return batchUpdate(action, ids, o);
+  }
+}
+
+main().then(result => {
+  if (result !== undefined) console.log(JSON.stringify(result, null, 2));
+}).catch(err => {
+  console.error([err.message, err.cause?.message].filter(Boolean).join(': '));
+  process.exitCode = 1;
+});
