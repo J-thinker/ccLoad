@@ -38,6 +38,7 @@ function channelFilters(longName) {
   const ids = ['modelFilter', 'modelFilterDropdown', 'searchInput', 'searchInputDropdown', 'statusFilter'];
   const nodes = Object.fromEntries(ids.map(id => [id, element(id)]));
   const context = vm.createContext({
+    ResizeObserver: class { observe() {} disconnect() {} },
     CustomEvent: class {}, window: { dispatchEvent() {}, location: { pathname: '/' }, innerWidth: 1024, addEventListener() {}, removeEventListener() {},
       matchMedia: () => ({ matches: false, addEventListener() {} }), t: key => key },
     document: { createRange: () => ({
@@ -54,7 +55,7 @@ function channelFilters(longName) {
   context.createSearchableCombobox = context.window.createSearchableCombobox;
   vm.runInContext(fs.readFileSync(require.resolve('./channels-filters.js'), 'utf8'), context);
   context.setupFilterListeners();
-  return { nodes, filters: context.filters, virtualRowAnchor: context.window.virtualRowAnchor };
+  return { nodes, filters: context.filters, renderModelRows: context.window.renderModelRows, virtualRowAnchor: context.window.virtualRowAnchor };
 }
 
 test('大渠道筛选只挂载窗口内的行，滚动、输入与键盘仍可选到末项', () => {
@@ -190,5 +191,41 @@ test('完整请求名按列表快照复用，加载失败可重试', async () =>
     assert.equal(requests, 3);
   } finally {
     delete global.fetchDataWithAuth;
+  }
+});
+
+test('模型配置和令牌候选复用窗口内的行，跳到尾部后仍按完整结果编号', () => {
+  const { renderModelRows } = channelFilters();
+  for (const count of [2400, 27624]) {
+    const children = [];
+    const list = {
+      tagName: count === 2400 ? 'TBODY' : 'DIV',
+      replaceChildren(...nodes) { children.splice(0, children.length, ...nodes); },
+      insertBefore(node, next) { children.splice(children.indexOf(next), 0, node); },
+      getBoundingClientRect() { return { top: 300 - viewport.scrollTop }; }
+    };
+    const viewport = Object.assign(list.tagName === 'TBODY' ? {} : list, {
+      scrollTop: 0, clientHeight: 360,
+      getBoundingClientRect: () => ({ top: 0 }),
+      addEventListener(type, listener) { this[type] = listener; },
+      removeEventListener(type) { delete this[type]; }
+    });
+    const dispose = renderModelRows(viewport, list, count, index => ({
+      index, contains: () => false,
+      remove() { children.splice(children.indexOf(this), 1); }
+    }));
+    assert.equal(children.length, 42);
+    const retained = children[31];
+    viewport.scrollTop = 36 * 30;
+    viewport.scroll();
+    assert.ok(children.includes(retained));
+    viewport.scrollTop = count * 36 - 360;
+    viewport.scroll();
+    assert.deepEqual(children.slice(1, -1).map(row => row.index), Array.from({ length: 40 }, (_, i) => count - 40 + i));
+    viewport.scrollTop = 0;
+    viewport.scroll();
+    assert.equal(children[1].index, 0);
+    dispose();
+    assert.equal(viewport.scroll, undefined);
   }
 });

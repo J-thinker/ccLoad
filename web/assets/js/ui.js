@@ -1861,6 +1861,106 @@ window.WebAuth = window.WebAuth || {
   window.createAutoRefresh = createAutoRefresh;
 })();
 
+/**
+ * @brief 在原滚动容器内按窗口挂载模型行，保留重叠行的焦点和未提交输入。
+ * @param viewport 抽屉主滚动区或列表自身。
+ * @param list 表体或复选框列表。
+ * @param count 完整筛选结果数。
+ * @param createRow 按结果位置生成一行。
+ * @return 重置结果前用于解绑滚动和尺寸监听的函数；短列表无需解绑。
+ */
+window.renderModelRows = function (viewport, list, count, createRow) {
+  const buffer = 10;
+  const minRows = 40;
+  const rows = new Map();
+  /**
+   * @brief 表体用空行占位，列表用普通块占位，不参与键盘导航。
+   * @return 屏外行的占位元素。
+   */
+  function spacer() {
+    const node = document.createElement(list.tagName === 'TBODY' ? 'tr' : 'div');
+    node.setAttribute('aria-hidden', 'true');
+    return node;
+  }
+  if (count <= minRows) {
+    list.replaceChildren();
+    for (let i = 0; i < count; i++) list.append(createRow(i));
+    return null;
+  }
+
+  const before = spacer();
+  const after = spacer();
+  let height = 36;
+  let disposed = false;
+
+  /**
+   * @brief 仅替换离开窗口的行；移除正在编辑的行前先触发原有 change 提交。
+   * @param start 窗口起点。
+   * @param end 窗口终点（不含）。
+   */
+  function mount(start, end) {
+    for (const [i, row] of rows) {
+      if (i >= start && i < end) continue;
+      if (row.contains(document.activeElement)) {
+        document.activeElement.blur();
+        if (disposed) return; // change 可能已重排整张表
+      }
+      row.remove();
+      rows.delete(i);
+    }
+    let next = after;
+    for (let i = end - 1; i >= start; i--) {
+      if (!rows.has(i)) {
+        const row = createRow(i);
+        list.insertBefore(row, next);
+        rows.set(i, row);
+      }
+      next = rows.get(i);
+    }
+    before.style.height = `${start * height}px`;
+    after.style.height = `${(count - end) * height}px`;
+  }
+
+  /**
+   * @brief 抽屉按表体相对视口的偏移定位，令牌列表按自身滚动位置定位。
+   */
+  function refresh() {
+    if (disposed || !viewport.clientHeight) return;
+    const top = viewport === list ? viewport.scrollTop : viewport.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    const size = Math.max(minRows, Math.ceil(viewport.clientHeight / height) + 2 * buffer);
+    const start = Math.max(0, Math.min(count - size, Math.floor(top / height) - buffer));
+    mount(start, Math.min(start + size, count));
+  }
+
+  /**
+   * @brief 打开和改变尺寸时测量实际行距，滚动时不因个别折行重算整表高度。
+   */
+  function resize() {
+    if (disposed || !viewport.clientHeight) return;
+    const first = before.nextElementSibling;
+    const pitch = first.nextElementSibling.getBoundingClientRect().top - first.getBoundingClientRect().top;
+    if (pitch > 0) height = pitch;
+    refresh();
+  }
+
+  // 重绘深处的配置行前保留原行距，避免移动卡片按桌面行高占位时滚动位置被截断。
+  const restore = viewport !== list && viewport.scrollTop && list.children.length > 2;
+  if (restore) {
+    height = list.children[2].getBoundingClientRect().top - list.children[1].getBoundingClientRect().top || height;
+  }
+  list.replaceChildren(before, after);
+  mount(0, minRows);
+  if (restore) refresh();
+  viewport.addEventListener('scroll', refresh, { passive: true });
+  const observer = new ResizeObserver(resize);
+  observer.observe(viewport);
+  return () => {
+    disposed = true;
+    observer.disconnect();
+    viewport.removeEventListener('scroll', refresh);
+  };
+};
+
 // ============================================================
 // 通用可搜索下拉选择框组件 (SearchableCombobox)
 // ============================================================

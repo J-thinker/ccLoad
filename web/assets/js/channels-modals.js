@@ -817,11 +817,11 @@ async function editChannel(id, { copy = false } = {}) {
     (channel.model_cooldowns || []).map(cooldown => [cooldown.model, cooldown])
   );
   const configuredModels = channel.models || [];
+  const targets = modelCooldowns.size ? indexEditorModelTargets(configuredModels) : null;
   redirectTableData = configuredModels.map(m => {
     const modelName = m.model || '';
     const redirectModel = m.redirect_model || '';
-    const actualModel = resolveEditorActualModel(configuredModels, m);
-    const cooldown = modelCooldowns.get(actualModel);
+    const cooldown = targets && modelCooldowns.get(resolveEditorActualModel(configuredModels, m, targets));
     return {
       model: modelName,
       redirect_model: redirectModel,
@@ -836,7 +836,6 @@ async function editChannel(id, { copy = false } = {}) {
   const modelFilterInput = document.getElementById('modelFilterInput');
   if (modelFilterInput) modelFilterInput.value = '';
   renderRedirectTable();
-  syncScheduledCheckModelState();
 
   invokeChannelEditorAction('resetCustomRulesState', channel.custom_request_rules || null);
   invokeChannelEditorAction('resetCooldownDetectionState', channel.cooldown_detection_rules || null);
@@ -3169,27 +3168,34 @@ function getVisibleModelIndices() {
 }
 
 /**
- * 按关键字筛选模型
+ * @brief 当前模型表窗口的清理函数，替换筛选结果前解绑。
  */
-let modelKeywordRenderTimer = null;
+let disposeRedirectRows = null;
 
+/**
+ * @brief 立即筛选模型名和重定向目标，不改动定时检测配置。
+ * @param keyword 搜索框文本。
+ */
 function filterModelsByKeyword(keyword) {
   currentModelFilter = (keyword || '').trim();
-  // 整表重建数百行，连续输入时只渲染最后一次
-  clearTimeout(modelKeywordRenderTimer);
-  modelKeywordRenderTimer = setTimeout(renderRedirectTable, 120);
+  renderRedirectTable(true);
 }
 
-function renderRedirectTable() {
+/**
+ * @brief 按完整结果同步选择状态，只挂载抽屉视口附近的配置行。
+ * @param filterOnly 仅搜索时跳过与模型配置变更相关的同步。
+ */
+function renderRedirectTable(filterOnly = false) {
   const tbody = document.getElementById('redirectTableBody');
-  const countSpan = document.getElementById('redirectCount');
-
-  // 计数所有有效模型（只要有模型名称就算）
-  const validCount = redirectTableData.filter(r => r.model && r.model.trim()).length;
-  countSpan.textContent = validCount;
-  syncScheduledCheckModelState();
-  updateSelectAllModelsCheckbox();
-  updateModelBatchDeleteButton();
+  disposeRedirectRows?.();
+  disposeRedirectRows = null;
+  const visibleIndices = getVisibleModelIndices();
+  updateSelectAllModelsCheckbox(visibleIndices);
+  if (!filterOnly) {
+    document.getElementById('redirectCount').textContent = redirectTableData.filter(r => r.model && r.model.trim()).length;
+    syncScheduledCheckModelState();
+    updateModelBatchDeleteButton();
+  }
 
   // 初始化事件委托（仅一次）
   initRedirectTableEventDelegation();
@@ -3209,30 +3215,19 @@ function renderRedirectTable() {
     return;
   }
 
-  // 获取筛选后的索引
-  const visibleIndices = getVisibleModelIndices();
-
   if (visibleIndices.length === 0) {
     tbody.innerHTML = `<tr><td colspan="4" style="padding: 20px; text-align: center; color: var(--neutral-500);">${window.t('channels.noMatchingModels')}</td></tr>`;
     syncChannelEditorTableSizing();
     return;
   }
 
-  // 使用DocumentFragment优化批量DOM操作
-  const fragment = document.createDocumentFragment();
-  visibleIndices.forEach((index, position) => {
+  disposeRedirectRows = window.renderModelRows(document.getElementById('channelEditorMain'), tbody, visibleIndices.length, position => {
+    const index = visibleIndices[position];
     const row = createRedirectRow(redirectTableData[index], index, position + 1);
-    if (row) fragment.appendChild(row);
+    window.i18n?.translatePage?.(row);
+    return row;
   });
-
-  tbody.innerHTML = '';
-  tbody.appendChild(fragment);
-  syncChannelEditorTableSizing();
-
-  // Translate dynamically rendered elements
-  if (window.i18n && window.i18n.translatePage) {
-    window.i18n.translatePage(tbody);
-  }
+  if (!filterOnly) syncChannelEditorTableSizing();
 }
 
 // ===== 模型多选删除相关函数 =====
@@ -3346,13 +3341,13 @@ function batchStripSelectedModelSourcePrefixes() {
 }
 
 /**
- * 更新全选复选框状态（基于当前可见的模型）
+ * @brief 根据全部匹配模型更新全选状态。
+ * @param visibleIndices 筛选后的配置索引，包括窗口外的模型。
  */
-function updateSelectAllModelsCheckbox() {
+function updateSelectAllModelsCheckbox(visibleIndices = getVisibleModelIndices()) {
   const checkbox = document.getElementById('selectAllModels');
   if (!checkbox) return;
 
-  const visibleIndices = getVisibleModelIndices();
   const visibleCount = visibleIndices.length;
   const selectedVisibleCount = visibleIndices.filter(i => selectedModelIndices.has(i)).length;
 
@@ -3484,16 +3479,39 @@ function routingModelNameForEditor(value) {
   return match[1].trim() || name;
 }
 
-function resolveEditorActualModel(modelRows, row) {
-  const redirect = String(row?.redirect_model || '').trim();
-  let target = redirect || String(row?.model || '').trim();
-  if (redirect) {
-    const enabled = (Array.isArray(modelRows) ? modelRows : []).filter(entry => !entry?.disabled);
-    const next = enabled.find(entry => entry.model === target) ||
-      enabled.find(entry => routingModelNameForEditor(entry.model) === target);
-    if (next?.redirect_model) target = String(next.redirect_model).trim();
+/**
+ * @brief 批量解析冷却状态时只索引一次；精确模型名优先，其次是去后缀名称，同名取首个启用项。
+ * @param rows 渠道模型配置。
+ * @return 目标名到启用配置的索引。
+ */
+function indexEditorModelTargets(rows) {
+  const targets = new Map();
+  const enabled = rows.filter(row => !row.disabled);
+  for (const row of enabled) {
+    if (!targets.has(row.model)) targets.set(row.model, row);
   }
-  return routingModelNameForEditor(target);
+  for (const row of enabled) {
+    const name = routingModelNameForEditor(row.model);
+    if (!targets.has(name)) targets.set(name, row);
+  }
+  return targets;
+}
+
+/**
+ * @brief 按编辑器的两级重定向规则解析上游模型。
+ * @param modelRows 当前模型配置。
+ * @param row 待解析的配置行。
+ * @param targets 批量读取冷却状态时复用的启用目标索引。
+ * @return 去除思考等级后缀后的模型名。
+ */
+function resolveEditorActualModel(modelRows, row, targets = null) {
+  const redirect = String(row?.redirect_model || '').trim();
+  if (!redirect) return routingModelNameForEditor(row?.model);
+  const rows = Array.isArray(modelRows) ? modelRows : [];
+  const next = targets ? targets.get(redirect) :
+    rows.find(entry => !entry.disabled && entry.model === redirect) ||
+    rows.find(entry => !entry.disabled && routingModelNameForEditor(entry.model) === redirect);
+  return routingModelNameForEditor(next?.redirect_model || redirect);
 }
 
 // 与后端 resolveFinalUpstreamModel 同源：顶层 body.model 规则只改写非 Gemini 上游，Gemini 模型在 URL 路径里。
@@ -4412,6 +4430,7 @@ if (typeof module !== 'undefined' && module.exports) {
     exportChannelModels,
     fetchModelsFromAPI,
     fetchKeyRate,
+    filterModelsByKeyword,
     getModelsForExport,
     initModelNormalizationOptions,
     mergeModelRowsWithFetchedModels,
