@@ -44,9 +44,12 @@ func TestGetChannelSuccessRates_IgnoresClientNoise(t *testing.T) {
 		{Time: model.JSONTime{Time: now.Add(-8 * time.Second)}, StatusCode: 408, Message: "downstream request read timeout"},
 		{Time: model.JSONTime{Time: now.Add(-8 * time.Second)}, ChannelID: created.ID, StatusCode: 405, Message: "method not allowed"},
 		{Time: model.JSONTime{Time: now.Add(-8 * time.Second)}, ChannelID: created.ID, StatusCode: 502, Message: "bad gateway"},
-		{Time: model.JSONTime{Time: now.Add(-7 * time.Second)}, ChannelID: created.ID, StatusCode: 597, Message: "sse error"},
+		{Time: model.JSONTime{Time: now.Add(-7 * time.Second)}, ChannelID: created.ID, StatusCode: 598, Message: "first byte timeout"},
 		{Time: model.JSONTime{Time: now.Add(-6 * time.Second)}, ChannelID: created.ID, StatusCode: 404, Message: "client not found"}, // 应被忽略
 		{Time: model.JSONTime{Time: now.Add(-5 * time.Second)}, ChannelID: created.ID, StatusCode: 499, Message: "client canceled"},  // 应被忽略
+	}
+	for _, code := range []int{401, 402, 403, 429, 596, 597} {
+		logs = append(logs, &model.LogEntry{Time: model.JSONTime{Time: now}, ChannelID: created.ID, StatusCode: code})
 	}
 	for _, e := range logs {
 		if err := store.AddLog(ctx, e); err != nil {
@@ -59,7 +62,7 @@ func TestGetChannelSuccessRates_IgnoresClientNoise(t *testing.T) {
 		t.Fatalf("GetChannelSuccessRates error: %v", err)
 	}
 
-	// eligible: 200/204/405/408/502/597 -> 2 successes / 6 samples
+	// eligible: 200/204/405/408/502/598 -> 2 successes / 6 samples
 	got, ok := rates[created.ID]
 	if !ok {
 		t.Fatalf("expected channel %d in rates", created.ID)
@@ -104,6 +107,9 @@ func TestGetChannelSuccessRates_NoEligibleResults(t *testing.T) {
 		{Time: model.JSONTime{Time: now.Add(-10 * time.Second)}, ChannelID: created.ID, StatusCode: 404, Message: "not found"},
 		{Time: model.JSONTime{Time: now.Add(-9 * time.Second)}, ChannelID: created.ID, StatusCode: 415, Message: "unsupported"},
 		{Time: model.JSONTime{Time: now.Add(-8 * time.Second)}, ChannelID: created.ID, StatusCode: 499, Message: "client canceled"},
+	}
+	for _, code := range []int{401, 402, 403, 429, 596, 597} {
+		logs = append(logs, &model.LogEntry{Time: model.JSONTime{Time: now}, ChannelID: created.ID, StatusCode: code})
 	}
 	for _, e := range logs {
 		if err := store.AddLog(ctx, e); err != nil {

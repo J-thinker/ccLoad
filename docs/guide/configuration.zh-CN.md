@@ -71,7 +71,7 @@ export CCLOAD_ENABLE_SQLITE_REPLICA=1
 | 配置项 | 默认值 | 说明 |
 |--------|--------|------|
 | `log_retention_days` | `7` | 日志保留天数（-1永久保留，1-365天） |
-| `max_key_retries` | `3` | 单个渠道内最大Key重试次数 |
+| `max_key_retries` | `11` | 单渠道最多尝试的 Key 数（含首次）；3 秒后不再追加换 Key，故障优先换 Key 也受限。 |
 | `max_concurrency` | `1000` | 最大并发请求数，限制同时处理的代理请求数量 |
 | `http_read_timeout_seconds` | `0` | 下游请求读取超时（秒）；`0` 使用内建 120 秒。覆盖请求头和请求体的完整读取，超时返回 408，与请求体大小限制独立。 |
 | `max_body_bytes` | `33554432` | 请求体最大字节数，默认 32MB |

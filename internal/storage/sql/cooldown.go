@@ -173,7 +173,7 @@ func (s *SQLStore) ResetAllCooldowns(ctx context.Context, channelID int64) error
 
 		if _, err := s.execTx(ctx, tx, `
 			UPDATE api_keys
-			SET cooldown_until = 0, cooldown_duration_ms = 0, updated_at = ?
+			SET forbidden_strikes = 0, cooldown_until = 0, cooldown_duration_ms = 0, updated_at = ?
 			WHERE channel_id = ? AND (cooldown_until > 0 OR cooldown_duration_ms > 0)
 		`, now, channelID); err != nil {
 			return fmt.Errorf("reset key cooldowns: %w", err)
@@ -558,7 +558,16 @@ func (s *SQLStore) GetAllKeyCooldowns(ctx context.Context) (map[int64]map[int]ti
 	return result, nil
 }
 
-// BumpKeyCooldown Key 级冷却：使用统一 CooldownPolicy 指数退避。
+/**
+ * @brief 原子更新独立 Key 的冷却；403 计数只随成功或手动恢复清零。
+ * @param ctx 存储上下文
+ * @param configID 渠道 ID
+ * @param keyIndex 渠道内 Key 索引
+ * @param now 本次失败时间
+ * @param statusCode 失败状态码
+ * @return 本次冷却时长，写入失败时不可用
+ * @return Key 不存在或事务失败时返回错误
+ */
 func (s *SQLStore) BumpKeyCooldown(ctx context.Context, configID int64, keyIndex int, now time.Time, statusCode int) (time.Duration, error) {
 	// 使用事务保护Read-Modify-Write操作,防止并发竞态
 	// 问题场景:
@@ -574,11 +583,12 @@ func (s *SQLStore) BumpKeyCooldown(ctx context.Context, configID int64, keyIndex
 	err := s.WithTransaction(ctx, func(tx *sql.Tx) error {
 		// 1. 读取当前冷却状态。MySQL 必须显式 FOR UPDATE 锁行，否则两个事务可读到同一旧值。
 		var cooldownUntil, cooldownDurationMs int64
+		var strikes int
 		err := s.queryRowTx(ctx, tx, `
-			SELECT cooldown_until, cooldown_duration_ms
+			SELECT cooldown_until, cooldown_duration_ms, forbidden_strikes
 			FROM api_keys
 			WHERE channel_id = ? AND key_index = ?
-		`+s.cooldownSelectLockClause(), configID, keyIndex).Scan(&cooldownUntil, &cooldownDurationMs)
+		`+s.cooldownSelectLockClause(), configID, keyIndex).Scan(&cooldownUntil, &cooldownDurationMs, &strikes)
 
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -587,17 +597,28 @@ func (s *SQLStore) BumpKeyCooldown(ctx context.Context, configID int64, keyIndex
 			return fmt.Errorf("query key cooldown: %w", err)
 		}
 
-		// 2. 计算新的冷却时间(指数退避)
+		// 2. 凭据拒绝与普通退避分开计数，限流不累计三振。
 		until := unixToTime(cooldownUntil)
-		nextDuration = s.calculateBackoffDuration(cooldownDurationMs, until, now, &statusCode)
+		switch statusCode {
+		case 401, 402:
+			nextDuration = 24 * time.Hour
+		case 403:
+			steps := [...]time.Duration{5 * time.Minute, 30 * time.Minute, 24 * time.Hour}
+			strikes = min(strikes+1, len(steps))
+			nextDuration = steps[strikes-1]
+		default:
+			nextDuration = s.calculateBackoffDuration(cooldownDurationMs, until, now, &statusCode)
+		}
+		// 迟到的短冷却不能提前释放已摘除的 Key。
+		nextDuration = max(nextDuration, until.Sub(now))
 		newUntil := now.Add(nextDuration)
 
 		// 3. 更新 api_keys 表(事务内)
 		_, err = s.execTx(ctx, tx, `
 			UPDATE api_keys
-			SET cooldown_until = ?, cooldown_duration_ms = ?, updated_at = ?
+			SET forbidden_strikes = ?, cooldown_until = ?, cooldown_duration_ms = ?, updated_at = ?
 			WHERE channel_id = ? AND key_index = ?
-		`, timeToUnix(newUntil), int64(nextDuration/time.Millisecond), timeToUnix(now), configID, keyIndex)
+		`, strikes, timeToUnix(newUntil), int64(nextDuration/time.Millisecond), timeToUnix(now), configID, keyIndex)
 
 		if err != nil {
 			return fmt.Errorf("update key cooldown: %w", err)
@@ -642,7 +663,7 @@ func (s *SQLStore) SetKeyCooldown(ctx context.Context, configID int64, keyIndex 
 func (s *SQLStore) ResetKeyCooldown(ctx context.Context, channelID int64, keyIndex int) (bool, error) {
 	result, err := s.ExecContext(ctx, `
 		UPDATE api_keys
-		SET cooldown_until = 0, cooldown_duration_ms = 0, updated_at = ?
+		SET forbidden_strikes = 0, cooldown_until = 0, cooldown_duration_ms = 0, updated_at = ?
 		WHERE channel_id = ? AND key_index = ? AND cooldown_until > 0
 	`, timeToUnix(time.Now()), channelID, keyIndex)
 	if err != nil {
@@ -656,7 +677,7 @@ func (s *SQLStore) ResetKeyCooldown(ctx context.Context, channelID int64, keyInd
 func (s *SQLStore) ClearAllKeyCooldowns(ctx context.Context, configID int64) error {
 	_, err := s.ExecContext(ctx, `
 		UPDATE api_keys
-		SET cooldown_until = 0, cooldown_duration_ms = 0, updated_at = ?
+		SET forbidden_strikes = 0, cooldown_until = 0, cooldown_duration_ms = 0, updated_at = ?
 		WHERE channel_id = ?
 	`, timeToUnix(time.Now()), configID)
 

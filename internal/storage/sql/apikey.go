@@ -21,7 +21,7 @@ import (
  */
 const apiKeysByChannelQuery = `
 		SELECT id, channel_id, key_index, api_key, key_strategy,
-		       note, allowed_models, COALESCE(detected_models, ''), model_scope_empty, model_scope_auto, cooldown_until, cooldown_duration_ms, disabled, cost_multiplier, priority, weight, created_at, updated_at
+		       note, allowed_models, COALESCE(detected_models, ''), model_scope_empty, model_scope_auto, cooldown_until, cooldown_duration_ms, forbidden_strikes, disabled, cost_multiplier, priority, weight, created_at, updated_at
 		FROM api_keys
 		WHERE channel_id = ?
 		ORDER BY key_index ASC
@@ -64,6 +64,7 @@ func scanAPIKeys(rows *sql.Rows) ([]*model.APIKey, error) {
 			&modelScopeAuto,
 			&key.CooldownUntil,
 			&key.CooldownDurationMs,
+			&key.ForbiddenStrikes,
 			&disabled,
 			&key.CostMultiplier,
 			&key.Priority,
@@ -103,7 +104,7 @@ func scanAPIKeys(rows *sql.Rows) ([]*model.APIKey, error) {
 func (s *SQLStore) GetAPIKey(ctx context.Context, channelID int64, keyIndex int) (*model.APIKey, error) {
 	query := `
 		SELECT id, channel_id, key_index, api_key, key_strategy,
-		       note, allowed_models, COALESCE(detected_models, ''), model_scope_empty, model_scope_auto, cooldown_until, cooldown_duration_ms, disabled, cost_multiplier, priority, weight, created_at, updated_at
+		       note, allowed_models, COALESCE(detected_models, ''), model_scope_empty, model_scope_auto, cooldown_until, cooldown_duration_ms, forbidden_strikes, disabled, cost_multiplier, priority, weight, created_at, updated_at
 		FROM api_keys
 		WHERE channel_id = ? AND key_index = ?
 	`
@@ -127,6 +128,7 @@ func (s *SQLStore) GetAPIKey(ctx context.Context, channelID int64, keyIndex int)
 		&modelScopeAuto,
 		&key.CooldownUntil,
 		&key.CooldownDurationMs,
+		&key.ForbiddenStrikes,
 		&disabled,
 		&key.CostMultiplier,
 		&key.Priority,
@@ -192,14 +194,14 @@ func (s *SQLStore) createAPIKeysBatchTx(ctx context.Context, tx *sql.Tx, keys []
 		// 构建 VALUES 部分
 		var sb strings.Builder
 		sb.WriteString(`INSERT INTO api_keys (channel_id, key_index, api_key, note, allowed_models, detected_models, model_scope_empty, model_scope_auto, key_strategy,
-		                      cooldown_until, cooldown_duration_ms, disabled, cost_multiplier, priority, weight, created_at, updated_at) VALUES `)
+		                      cooldown_until, cooldown_duration_ms, forbidden_strikes, disabled, cost_multiplier, priority, weight, created_at, updated_at) VALUES `)
 
-		args := make([]any, 0, len(batch)*17)
+		args := make([]any, 0, len(batch)*18)
 		for j, key := range batch {
 			if j > 0 {
 				sb.WriteString(",")
 			}
-			sb.WriteString("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+			sb.WriteString("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
 
 			strategy := key.KeyStrategy
 			if strategy == "" {
@@ -214,7 +216,7 @@ func (s *SQLStore) createAPIKeysBatchTx(ctx context.Context, tx *sql.Tx, keys []
 				return fmt.Errorf("api key index %d detected models: %w", key.KeyIndex, err)
 			}
 			args = append(args, key.ChannelID, key.KeyIndex, key.APIKey, key.Note, allowedModelsJSON, detectedModelsJSON, key.ModelScopeEmpty, key.ModelScopeAuto, strategy,
-				key.CooldownUntil, key.CooldownDurationMs, key.Disabled, normalizeCostMultiplier(key.CostMultiplier), key.Priority, key.Weight, nowUnix, nowUnix)
+				key.CooldownUntil, key.CooldownDurationMs, key.ForbiddenStrikes, key.Disabled, normalizeCostMultiplier(key.CostMultiplier), key.Priority, key.Weight, nowUnix, nowUnix)
 		}
 
 		if _, err := s.execTx(ctx, tx, sb.String(), args...); err != nil {
@@ -503,8 +505,8 @@ func (s *SQLStore) ImportChannelBatch(ctx context.Context, channels []*model.Cha
 		// 预编译API Key插入语句
 		keyStmt, err := s.prepareTx(ctx, tx, `
 			INSERT INTO api_keys (channel_id, key_index, api_key, note, allowed_models, detected_models, model_scope_empty, model_scope_auto, key_strategy,
-				                      cooldown_until, cooldown_duration_ms, disabled, cost_multiplier, priority, weight, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				                      cooldown_until, cooldown_duration_ms, forbidden_strikes, disabled, cost_multiplier, priority, weight, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`)
 		if err != nil {
 			return fmt.Errorf("prepare api key statement: %w", err)
@@ -646,7 +648,7 @@ func (s *SQLStore) ImportChannelBatch(ctx context.Context, channels []*model.Cha
 				}
 				_, err = keyStmt.ExecContext(ctx,
 					channelID, key.KeyIndex, key.APIKey, key.Note, allowedModelsJSON, detectedModelsJSON, key.ModelScopeEmpty, key.ModelScopeAuto, key.KeyStrategy,
-					key.CooldownUntil, key.CooldownDurationMs, key.Disabled, normalizeCostMultiplier(key.CostMultiplier), key.Priority, key.Weight, nowUnix, nowUnix)
+					key.CooldownUntil, key.CooldownDurationMs, key.ForbiddenStrikes, key.Disabled, normalizeCostMultiplier(key.CostMultiplier), key.Priority, key.Weight, nowUnix, nowUnix)
 				if err != nil {
 					return fmt.Errorf("insert api key %d for channel %d: %w", key.KeyIndex, channelID, err)
 				}
@@ -688,7 +690,7 @@ func (s *SQLStore) ImportChannelBatch(ctx context.Context, channels []*model.Cha
 func (s *SQLStore) GetAllAPIKeys(ctx context.Context) (map[int64][]*model.APIKey, error) {
 	query := `
 		SELECT id, channel_id, key_index, api_key, key_strategy,
-		       note, allowed_models, COALESCE(detected_models, ''), model_scope_empty, model_scope_auto, cooldown_until, cooldown_duration_ms, disabled, cost_multiplier, priority, weight, created_at, updated_at
+		       note, allowed_models, COALESCE(detected_models, ''), model_scope_empty, model_scope_auto, cooldown_until, cooldown_duration_ms, forbidden_strikes, disabled, cost_multiplier, priority, weight, created_at, updated_at
 		FROM api_keys
 		ORDER BY channel_id ASC, key_index ASC
 	`
@@ -718,6 +720,7 @@ func (s *SQLStore) GetAllAPIKeys(ctx context.Context) (map[int64][]*model.APIKey
 			&modelScopeAuto,
 			&key.CooldownUntil,
 			&key.CooldownDurationMs,
+			&key.ForbiddenStrikes,
 			&disabled,
 			&key.CostMultiplier,
 			&key.Priority,

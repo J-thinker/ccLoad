@@ -14,7 +14,7 @@ import (
 )
 
 /**
- * @brief 验证渠道与独立多 Key 渠道的冷却时长、持久化截止时间及退避上限一致。
+ * @brief 验证渠道与独立多 Key 渠道的冷却时长及持久化截止时间。
  * @param t 测试上下文
  */
 func TestChannelAndKeyCooldown(t *testing.T) {
@@ -68,15 +68,19 @@ func TestChannelAndKeyCooldown(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if channelDuration != want || keyDuration != want {
+				keyWant := want
+				if tc.status == 401 {
+					keyWant = 24 * time.Hour
+				}
+				if channelDuration != want || keyDuration != keyWant {
 					t.Fatalf("第%d次冷却时长，渠道=%v，Key=%v，期望=%v", i+1, channelDuration, keyDuration, want)
 				}
 				until := now.Add(want)
 				if got, ok := getChannelCooldownUntil(ctx, store, channelID); !ok || !got.Equal(until) {
 					t.Fatalf("第%d次渠道冷却截止时间=%v，期望=%v", i+1, got, until)
 				}
-				if got, ok := getKeyCooldownUntil(ctx, store, keyChannelID, 0); !ok || !got.Equal(until) {
-					t.Fatalf("第%d次 Key 冷却截止时间=%v，期望=%v", i+1, got, until)
+				if got, ok := getKeyCooldownUntil(ctx, store, keyChannelID, 0); !ok || !got.Equal(now.Add(keyWant)) {
+					t.Fatalf("第%d次 Key 冷却截止时间=%v，期望=%v", i+1, got, now.Add(keyWant))
 				}
 				now = until.Add(time.Second)
 			}
@@ -256,8 +260,8 @@ func TestConcurrentKeyCooldownUpdates(t *testing.T) {
 		}
 
 		duration := time.Until(until)
-		minDuration := util.AuthErrorInitialCooldown - 1*time.Second
-		maxDuration := util.MaxCooldownDuration + 1*time.Second
+		minDuration := 24*time.Hour - 2*time.Second
+		maxDuration := 24*time.Hour + time.Second
 
 		if duration < minDuration || duration > maxDuration {
 			t.Errorf("Key %d 并发场景冷却时间异常: %v (期望范围: %v - %v)",

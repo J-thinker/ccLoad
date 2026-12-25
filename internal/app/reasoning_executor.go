@@ -322,13 +322,14 @@ func (s *Server) attemptReasoningDecision(ctx context.Context, channel *model.Co
 		return result, cooldown.ActionSkipChannel, err
 	}
 	keys, _ = s.filterAPIKeysForModelRow(channel, keys, row, string(protocol.SystemOne))
-	limit := s.channelKeyAttemptLimit(channel, len(keys))
+	limit := s.channelKeyAttemptLimit(len(keys))
 	if limit == 0 {
 		return result, cooldown.ActionSkipChannel, ErrNoAPIKeyForModel
 	}
 
 	var lastErr error
 	outcome, routeErr := s.runWithSameChannelRetries(ctx, channel, func(attemptCtx context.Context) (*proxyResult, error) {
+		started := time.Now()
 		tried := make(map[int]bool)
 		for {
 			keyIndex, apiKey, selectErr := s.selectKeyWithFallback(channel, keys, tried)
@@ -364,7 +365,7 @@ func (s *Server) attemptReasoningDecision(ctx context.Context, channel *model.Co
 				if retryURL {
 					continue
 				}
-				if action == cooldown.ActionRetryKey && len(tried) < limit {
+				if action == cooldown.ActionRetryKey && len(tried) < limit && time.Since(started) < keySwitchWindow {
 					break
 				}
 				return &proxyResult{status: result.status, nextAction: action, succeeded: callErr == nil}, nil

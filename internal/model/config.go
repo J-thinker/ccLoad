@@ -1156,6 +1156,7 @@ type APIKey struct {
 	// Key级冷却（从key_cooldowns表迁移）
 	CooldownUntil      int64 `json:"cooldown_until"`
 	CooldownDurationMs int64 `json:"cooldown_duration_ms"`
+	ForbiddenStrikes   int   `json:"-"` ///< 上次成功以来的 403 次数，最多三次。
 
 	CreatedAt JSONTime `json:"created_at"`
 	UpdatedAt JSONTime `json:"updated_at"`

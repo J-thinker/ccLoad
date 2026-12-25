@@ -85,6 +85,7 @@ func DefineAPIKeysTable() *TableBuilder {
 		Column("model_scope_auto TINYINT NOT NULL DEFAULT 0").
 		Column("key_strategy VARCHAR(32) NOT NULL DEFAULT 'sequential'").
 		Column("cooldown_until BIGINT NOT NULL DEFAULT 0").
+		Column("forbidden_strikes INT NOT NULL DEFAULT 0").
 		Column("cooldown_duration_ms BIGINT NOT NULL DEFAULT 0").
 		Column("disabled TINYINT NOT NULL DEFAULT 0").
 		Column("cost_multiplier DOUBLE NOT NULL DEFAULT 1").

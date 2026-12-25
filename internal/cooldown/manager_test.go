@@ -2324,6 +2324,8 @@ func TestHandleErrorIgnoresFixedCooldownFromBeforeRecovery(t *testing.T) {
 			recover: func(m *Manager, id int64) error { return m.ClearChannelCooldown(ctx, id, recovered) }},
 		{name: "everything cleared", in: channelLimit, want: ActionRetryChannel,
 			recover: func(m *Manager, id int64) error { return m.ClearAllCooldowns(ctx, id) }},
+		{name: "late forbidden after key recovered", in: ErrorInput{KeyIndex: 0, StatusCode: 403}, want: ActionRetryKey,
+			recover: func(m *Manager, id int64) error { return m.ClearKeyCooldown(ctx, id, 0, recovered) }},
 		{name: "key fallback after key recovered", in: keyFallback, fallback: true, want: ActionRetryKey,
 			recover: func(m *Manager, id int64) error { return m.ClearKeyCooldown(ctx, id, 0, recovered) }},
 		{name: "exponential backoff still applies", in: ErrorInput{KeyIndex: NoKeyIndex, Model: "a", StatusCode: 503},
@@ -2371,5 +2373,41 @@ func TestHandleErrorIgnoresFixedCooldownFromBeforeRecovery(t *testing.T) {
 				t.Fatalf("cooled=%v, want %v (channel=%d key=%d models=%v)", cooled, tt.wantCool, current.CooldownUntil, key.CooldownUntil, models[cfg.ID])
 			}
 		})
+	}
+}
+
+/**
+ * @brief 全部启用 Key 都被拒绝时，按最早恢复时间摘除渠道，而不是靠失败率降权。
+ * @param t 测试上下文
+ */
+func TestForbiddenKeysPromoteChannel(t *testing.T) {
+	store, cleanup := setupTestStore(t)
+	defer cleanup()
+	m := NewManager(store)
+	ctx := t.Context()
+	cfg := createTestChannel(t, store, "forbidden")
+	if err := store.CreateAPIKeysBatch(ctx, []*model.APIKey{
+		{ChannelID: cfg.ID, KeyIndex: 0, APIKey: "a"}, {ChannelID: cfg.ID, KeyIndex: 1, APIKey: "b"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []Action{ActionRetryKey, ActionRetryChannel} {
+		got := m.HandleErrorWithKeyFallback(ctx, ErrorInput{ChannelID: cfg.ID, KeyIndex: i, StatusCode: 403})
+		if got != want {
+			t.Fatalf("key %d: action=%v want %v", i, got, want)
+		}
+		channel, err := store.GetConfig(ctx, cfg.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if channel.IsCoolingDown(time.Now()) != (i == 1) {
+			t.Fatalf("key %d: channel cooldown=%d", i, channel.CooldownUntil)
+		}
+		if i == 1 {
+			first, err := store.GetAPIKey(ctx, cfg.ID, 0)
+			if err != nil || channel.CooldownUntil != first.CooldownUntil {
+				t.Fatalf("first=%+v channel until=%d err=%v", first, channel.CooldownUntil, err)
+			}
+		}
 	}
 }

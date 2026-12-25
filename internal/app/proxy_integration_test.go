@@ -11907,7 +11907,7 @@ func TestProxy_RetryOtherKeysSessionAffinity(t *testing.T) {
 	}}); err != nil {
 		t.Fatalf("create relay keys: %v", err)
 	}
-	env.server.maxKeyRetries = 1
+	env.server.maxKeyRetries = 2
 
 	request := func(input string) *httptest.ResponseRecorder {
 		return doProxyRequest(t, env.engine, "/v1/responses", map[string]any{
@@ -26764,4 +26764,74 @@ func TestProxy_LateRateLimitDoesNotRestoreClearedCooldown(t *testing.T) {
 			}
 		})
 	}
+}
+
+/**
+ * @brief 真实选路、转发和日志刷新下，尾部可用 Key 不应被前面 300 把欠费 Key 拖低排序。
+ * @param t 测试上下文
+ */
+func TestProxy_HealthScoreLargeKeyPool(t *testing.T) {
+	var bad, good, backup atomic.Int64
+	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Header.Get("Authorization") {
+		case "Bearer good":
+			good.Add(1)
+		case "Bearer backup":
+			backup.Add(1)
+		default:
+			bad.Add(1)
+			w.WriteHeader(http.StatusPaymentRequired)
+			_, _ = io.WriteString(w, `{"error":{"message":"insufficient balance"}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"id":"ok","choices":[{"message":{"role":"assistant","content":"ok"}}]}`)
+	}))
+	channels := make([]testChannel, 300)
+	urls := make(map[int]string)
+	for i := range channels {
+		channels[i] = testChannel{name: fmt.Sprintf("relay-%d", i), models: "gpt-test", priority: 99, apiKey: "backup", retryOtherKeysOnFailure: true}
+		urls[i] = upstream.URL
+	}
+	channels[0].priority, channels[0].apiKey = 100, "empty-0"
+	env := setupProxyTestEnvWithSettings(t, channels, urls, map[string]string{"enable_health_score": "true"})
+	keys := make([]*model.APIKey, 300)
+	for i := range keys {
+		keys[i] = &model.APIKey{ChannelID: 1, KeyIndex: i + 1, APIKey: fmt.Sprintf("empty-%d", i+1), Priority: -i - 1}
+	}
+	keys[299].APIKey = "good"
+	if err := env.store.CreateAPIKeysBatch(t.Context(), keys); err != nil {
+		t.Fatal(err)
+	}
+	h := env.server.healthCache
+	if !h.Config().Enabled || env.server.maxKeyRetries != 11 {
+		t.Fatal("health scoring or default key budget not active")
+	}
+	start := time.Now()
+	for round := 1; round <= 29; round++ {
+		resp := doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{"model": "gpt-test", "messages": []map[string]string{{"role": "user", "content": "hi"}}}, nil)
+		if resp.Code != 200 || bad.Load() != min(300, int64(round*11)) || backup.Load() != min(27, int64(round)) || good.Load() != max(0, int64(round-27)) {
+			t.Fatalf("round=%d status=%d bad=%d backup=%d good=%d body=%s", round, resp.Code, bad.Load(), backup.Load(), good.Load(), resp.Body.String())
+		}
+		// 等待异步日志落库再刷新，不能只验证请求期间的旧健康快照。
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			_, total, err := env.store.ListLogsRangeWithCount(t.Context(), start.Add(-time.Minute), time.Now(), 1, 0, &model.LogFilter{LogSource: model.LogSourceProxy})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if int64(total) == bad.Load()+int64(round) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("round=%d logs=%d", round, total)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		h.update()
+		if stats := h.GetHealthStats(1); stats.SampleCount != good.Load() || stats.SuccessRate != 1 {
+			t.Fatalf("round=%d health=%+v", round, stats)
+		}
+	}
+	t.Logf("300 channels: bad=%d backup=%d good=%d health=%+v elapsed=%s", bad.Load(), backup.Load(), good.Load(), h.GetHealthStats(1), time.Since(start))
 }

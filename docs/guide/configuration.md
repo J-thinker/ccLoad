@@ -69,7 +69,7 @@ These settings live in the database and are managed from `/web/settings.html`. S
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `log_retention_days` | `7` | Log retention days (-1 for permanent, 1-365 days) |
-| `max_key_retries` | `3` | Max key retries within single channel |
+| `max_key_retries` | `11` | Max keys tried per channel, including the first. No new key after 3 seconds, even with key-first failover. |
 | `max_concurrency` | `1000` | Max concurrent proxy requests |
 | `http_read_timeout_seconds` | `0` | Downstream request read timeout in seconds; `0` uses the built-in 120-second default. It covers the complete request header/body read, returns 408 on timeout, and is independent of body-size limits. |
 | `max_body_bytes` | `33554432` | Max request body bytes, 32MB by default |

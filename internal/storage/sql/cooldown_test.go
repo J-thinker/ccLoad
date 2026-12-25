@@ -565,3 +565,43 @@ func TestCooldown_BumpKeyCooldown_NotFound(t *testing.T) {
 		t.Error("expected error for non-existent key")
 	}
 }
+
+/**
+ * @brief 按到期后重试验证 403 三振、恢复清零和独立凭证的长冷却。
+ * @param t 测试上下文
+ */
+func TestKeyCredentialCooldownRecovery(t *testing.T) {
+	store, err := storage.CreateSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	ctx := t.Context()
+	id := createTestChannel(t, ctx, store, "strikes")
+	createTestAPIKey(t, ctx, store, id, 0)
+	now := time.Now().Truncate(time.Second)
+	for _, tc := range []struct {
+		code    int
+		want    time.Duration
+		strikes int
+	}{
+		{403, 5 * time.Minute, 1}, {403, 30 * time.Minute, 2}, {403, 24 * time.Hour, 3}, {403, 24 * time.Hour, 3},
+		{200, 0, 0}, {403, 5 * time.Minute, 1}, {401, 24 * time.Hour, 1}, {402, 24 * time.Hour, 1},
+	} {
+		if tc.code == 200 {
+			if _, err := store.ResetKeyCooldown(ctx, id, 0); err != nil {
+				t.Fatal(err)
+			}
+		} else if got, err := store.BumpKeyCooldown(ctx, id, 0, now, tc.code); err != nil || got != tc.want {
+			t.Fatalf("%d: duration=%s want=%s err=%v", tc.code, got, tc.want, err)
+		}
+		key, err := store.GetAPIKey(ctx, id, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if key.ForbiddenStrikes != tc.strikes || key.Disabled || key.IsCoolingDown(now) != (tc.want > 0) || key.IsCoolingDown(now.Add(tc.want)) {
+			t.Fatalf("%d: unexpected strikes=%d deadline=%d", tc.code, key.ForbiddenStrikes, key.CooldownUntil)
+		}
+		now = now.Add(tc.want + time.Second)
+	}
+}

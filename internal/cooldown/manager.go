@@ -209,17 +209,18 @@ func (m *Manager) ModelRecoveredSince(channelID int64, model string, startedAt t
 }
 
 /**
- * @brief 判断带明确截止时间的冷却是否来自目标资源恢复之前的请求
+ * @brief 判断明确截止时间或凭据长冷却是否来自资源恢复之前的请求
  * @param in 上游失败及其尝试开始时间
  * @param decision 已完成分类的冷却决策
  * @return 冷却已过时、不应写入时为 true；指数退避的冷却始终为 false
- * @details 只检查明确截止时间：它可能长达数天，而指数退避很短且随下次成功清除。
+ * @details 避免迟到的拒绝在成功后重新累积三振或将可用凭据摘除一天。
  */
 func (m *Manager) supersededByRecovery(in ErrorInput, decision cooldownDecision) bool {
 	channelID := in.ChannelID
 	var superseded bool
 	switch {
-	case decision.action == ActionRetryKey && in.KeyIndex != NoKeyIndex && decision.hasKeyCooldownUntil:
+	case decision.action == ActionRetryKey && in.KeyIndex != NoKeyIndex &&
+		(decision.hasKeyCooldownUntil || in.StatusCode == 401 || in.StatusCode == 402 || in.StatusCode == 403):
 		superseded = m.keyRecoveredSince(in)
 	case decision.action == ActionRetryModel && decision.model != "" && decision.hasModelCooldownUntil:
 		// 共用额度的任一模型已恢复，就说明整个额度池已可用。

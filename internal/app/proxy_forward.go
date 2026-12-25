@@ -5224,15 +5224,16 @@ func buildCtxDoneResult(cfg *model.Config, ctxErr error) *proxyResult {
 }
 
 /**
- * @brief 计算一次请求在当前渠道可尝试的 Key 数量。
- * @param cfg 渠道配置；启用故障优先换 Key 时可尝试全部候选。
+ * @brief 只限制追加换 Key 的时间，不中断已在途的请求或成功流。
+ */
+const keySwitchWindow = 3 * time.Second
+
+/**
+ * @brief 计算单渠道 Key 尝试预算；故障优先换 Key 只改变错误动作，不绕过预算。
  * @param count 当前模型允许的候选 Key 数量。
  * @return 受候选数和全局 Key 尝试上限约束的次数。
  */
-func (s *Server) channelKeyAttemptLimit(cfg *model.Config, count int) int {
-	if cfg.RetryOtherKeysOnFailure {
-		return count
-	}
+func (s *Server) channelKeyAttemptLimit(count int) int {
 	return min(s.maxKeyRetries, count)
 }
 
@@ -5764,7 +5765,7 @@ func (s *Server) tryChannelWithKeys(ctx context.Context, cfg *model.Config, reqC
 
 	// 计算实际重试次数
 	actualKeyCount := len(apiKeys)
-	maxKeyRetries := s.channelKeyAttemptLimit(cfg, actualKeyCount)
+	maxKeyRetries := s.channelKeyAttemptLimit(actualKeyCount)
 
 	triedKeys := make(map[int]bool) // 本次请求内已尝试过的Key
 
@@ -5837,7 +5838,7 @@ func (s *Server) tryChannelWithKeys(ctx context.Context, cfg *model.Config, reqC
 		// URL循环结束后的Key级决策
 		if urlLastFailure != nil {
 			lastFailure = urlLastFailure
-			if urlLastFailure.nextAction == cooldown.ActionRetryKey {
+			if urlLastFailure.nextAction == cooldown.ActionRetryKey && time.Since(reqCtx.channelStartTime) < keySwitchWindow {
 				continue // 下一个Key
 			}
 			break // ActionRetryChannel 或 ActionReturnClient
