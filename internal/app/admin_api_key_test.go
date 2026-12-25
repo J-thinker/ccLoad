@@ -23,7 +23,9 @@ func TestAdminAPIKeyLifecycle(t *testing.T) {
 	if err := s.configService.LoadDefaults(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	s.authService = &AuthService{store: store, validTokens: map[string]model.WebSession{model.HashToken("web"): {Role: model.WebRoleAdmin, ExpiresAt: time.Now().Add(time.Hour)}}}
+	s.authService = &AuthService{store: store, validTokens: map[string]model.WebSession{
+		model.HashToken("web"): {Role: model.WebRoleAdmin, ExpiresAt: time.Now().Add(time.Hour)},
+	}}
 	r := gin.New()
 	s.setupWebRoutes(r)
 	request := func(method, path, key string, status int) string {
@@ -63,6 +65,12 @@ func TestAdminAPIKeyLifecycle(t *testing.T) {
 	}
 	request("GET", "/admin/settings/admin_api_key_hash", first, 404)
 	request("POST", "/admin/settings/batch", first, 400)
+	// 模拟大小写不敏感的存储按别名命中内部设置。
+	s.configService.cache["ADMIN_API_KEY_HASH"] = s.configService.cache[config.AdminAPIKeyHashSettingKey]
+	if w := batchUpdateSetting(t, s, "ADMIN_API_KEY_HASH", "override"); w.Code != 400 {
+		t.Fatalf("internal setting alias accepted: %d", w.Code)
+	}
+	request("GET", path, first, 401)
 	request("POST", path, first, 401)
 	request("DELETE", path, first, 401)
 	request("GET", "/dashboard/session", first, 401)

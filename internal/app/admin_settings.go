@@ -279,7 +279,7 @@ func (s *Server) AdminBatchUpdateSettings(c *gin.Context) {
 			return
 		}
 		setting := s.configService.GetSetting(key)
-		if setting == nil || internalSettingKeys[key] {
+		if setting == nil || internalSettingKeys[key] || internalSettingKeys[setting.Key] {
 			RespondErrorMsg(c, http.StatusBadRequest, fmt.Sprintf("unknown setting: %s", key))
 			return
 		}
