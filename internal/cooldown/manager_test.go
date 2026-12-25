@@ -10,6 +10,7 @@ import (
 
 	"ccLoad/internal/model"
 	"ccLoad/internal/storage"
+	sqlstore "ccLoad/internal/storage/sql"
 	"ccLoad/internal/testutil"
 	"ccLoad/internal/util"
 )
@@ -672,6 +673,28 @@ func TestHandleErrorWithKeyFallback(t *testing.T) {
 				Headers:   map[string][]string{"cf-mitigated": {"challenge"}},
 			},
 			wantAction: ActionRetryChannel, wantChannelCool: true,
+		},
+		{
+			name: "HTML without matching media type stays key scoped",
+			input: ErrorInput{
+				Model: "test-model", KeyIndex: 0, StatusCode: 403,
+				ErrorBody: []byte("<html>Forbidden</html>"),
+				Headers:   map[string][]string{"Content-Type": {"text/plain"}},
+			},
+			wantAction: ActionRetryKey, wantKeyCooldown: true,
+		},
+		{
+			name: "configured forbidden rule takes precedence over HTML block page",
+			input: ErrorInput{
+				Model: "test-model", KeyIndex: 0, StatusCode: 403,
+				ErrorBody: []byte("<html>Forbidden</html>"),
+				Headers:   map[string][]string{"Content-Type": {"text/html"}},
+				CooldownDetectionRules: &model.CooldownDetectionRules{Rules: []model.CooldownDetectionRule{{
+					Enabled: true, Name: "relay forbidden", StatusCodes: []int{403},
+					Scope: model.CooldownScopeKey, Mode: model.CooldownModeFixed, CooldownSeconds: 120,
+				}}},
+			},
+			wantAction: ActionRetryKey, wantKeyCooldown: true, wantKeyCooldownFor: 2 * time.Minute,
 		},
 		{
 			name: "cloudflare browser signature ends the request",
@@ -2409,5 +2432,101 @@ func TestForbiddenKeysPromoteChannel(t *testing.T) {
 				t.Fatalf("first=%+v channel until=%d err=%v", first, channel.CooldownUntil, err)
 			}
 		}
+	}
+}
+
+/**
+ * @brief 故障优先换 Key 时，边缘拦截仍只冷却渠道，既不累加也不清除两类三振。
+ * @param t 测试上下文。
+ */
+func TestBlockPagesPreserveKeyStrikes(t *testing.T) {
+	html := map[string][]string{"content-type": {"Text/HTML; charset=utf-8"}}
+	for _, tc := range []struct {
+		name    string
+		status  int
+		headers map[string][]string
+		body    string
+	}{
+		{"cf", 403, map[string][]string{"cf-mitigated": {"challenge"}}, "Just a moment..."},
+		{"forbidden", 403, html, "\n <!DOCTYPE HTML><html><title>403 Forbidden</title></html>"},
+		{"unauthorized", 401, html, `<HTML lang="en"><body>Access denied</body></HTML>`},
+		{"payment", 402, html, `<html><body>Request blocked</body></html>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, cleanup := setupTestStore(t)
+			defer cleanup()
+			ctx := t.Context()
+			cfg := createTestChannel(t, store, tc.name)
+			if err := store.CreateAPIKeysBatch(ctx, []*model.APIKey{
+				{ChannelID: cfg.ID, KeyIndex: 0, APIKey: "fresh"}, {ChannelID: cfg.ID, KeyIndex: 1, APIKey: "used"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for i, status := range []int{401, 403} {
+				if _, err := store.BumpKeyCooldown(ctx, cfg.ID, 1, time.Now().Add(time.Duration(i-2)*24*time.Hour), status); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m := NewManager(store)
+			for index := range 2 {
+				in := ErrorInput{ChannelID: cfg.ID, KeyIndex: index, ChannelKeyCount: 2, Model: "test-model", StatusCode: tc.status, Headers: tc.headers, ErrorBody: []byte(tc.body)}
+				for attempt := range 4 {
+					if got := m.HandleErrorWithKeyFallback(ctx, in); got != ActionRetryChannel {
+						t.Fatalf("attempt %d: action=%v", attempt, got)
+					}
+					channel, err := store.GetConfig(ctx, cfg.ID)
+					if err != nil || !channel.IsCoolingDown(time.Now()) {
+						t.Fatalf("missing channel cooldown: %v", err)
+					}
+					if _, err := store.ResetChannelCooldown(ctx, cfg.ID); err != nil {
+						t.Fatal(err)
+					}
+					key, err := store.GetAPIKey(ctx, cfg.ID, index)
+					if err != nil || key.Disabled || key.AutoDisabled || key.CredentialStrikes != index || key.ForbiddenStrikes != index || key.IsCoolingDown(time.Now()) {
+						t.Fatalf("attempt %d: key=%+v err=%v", attempt, key, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+/**
+ * @brief 结构化 API 拒绝仍触发第三振，即使错误消息含 HTML 或媒体类型被误标。
+ * @param t 测试上下文。
+ */
+func TestJSONCredentialRejectionsReachThirdStrike(t *testing.T) {
+	for _, status := range []int{401, 402, 403} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			store, cleanup := setupTestStore(t)
+			defer cleanup()
+			ctx := t.Context()
+			cfg := createTestChannel(t, store, "json")
+			if err := store.CreateAPIKeysBatch(ctx, []*model.APIKey{{ChannelID: cfg.ID, APIKey: "test"}}); err != nil {
+				t.Fatal(err)
+			}
+			m := NewManager(store)
+			for i, contentType := range []string{"application/json", "text/html", "application/json"} {
+				m.HandleError(ctx, ErrorInput{ChannelID: cfg.ID, KeyIndex: 0, StatusCode: status,
+					Headers: map[string][]string{"Content-Type": {contentType}}, ErrorBody: []byte(`{"error":{"message":"<html>Forbidden</html>"}}`)})
+				key, err := store.GetAPIKey(ctx, cfg.ID, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				credentials, forbidden := i+1, 0
+				if status == 403 {
+					credentials, forbidden = 0, i+1
+				}
+				if key.CredentialStrikes != credentials || key.ForbiddenStrikes != forbidden || key.Disabled != (credentials == 3) || key.AutoDisabled != key.Disabled {
+					t.Fatalf("attempt %d: key=%+v", i+1, key)
+				}
+				if i < 2 {
+					// 模拟冷却到期；手动恢复会清零三振。
+					if _, err := store.(*sqlstore.SQLStore).ExecContext(ctx, `UPDATE api_keys SET cooldown_until=1 WHERE channel_id=?`, cfg.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		})
 	}
 }

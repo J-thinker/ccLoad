@@ -7253,7 +7253,7 @@ func TestNativeCodexWebsocketPriorityKeyFailbackReplaysBetweenTurns(t *testing.T
 	}}); err != nil {
 		t.Fatalf("create websocket fallback key: %v", err)
 	}
-	env.server.maxKeyRetries = 2
+	env.server.maxKeyRetries = 1
 
 	downstream := dialResponsesWebsocket(t, env.engine)
 	if err := downstream.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {

@@ -36,7 +36,7 @@ const (
 	DefaultMaxConcurrency = 1000
 
 	// DefaultMaxKeyRetries 单个渠道内最大Key重试次数
-	DefaultMaxKeyRetries = 11
+	DefaultMaxKeyRetries = 3
 
 	// DefaultHTTPReadTimeout 默认下游请求读取超时（HTTP Server ReadTimeout）。
 	// 覆盖请求头与请求体的整段读取：上传慢或客户端中途停顿超过它，读取即失败。

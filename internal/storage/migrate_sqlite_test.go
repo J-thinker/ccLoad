@@ -589,7 +589,6 @@ func TestMigrate_SQLite_RaisedDefaultsMigrateUntouchedValues(t *testing.T) {
 	assertSetting("max_body_bytes", "33554432", "33554432")
 	assertSetting("non_stream_timeout", "600", "600")
 
-	legacy("max_key_retries", "3", "3")
 	legacy("max_body_bytes", "10485760", "10485760")
 	legacy("non_stream_timeout", "300", "120")
 	if err := migrate(ctx, db, DialectSQLite); err != nil {
@@ -597,12 +596,6 @@ func TestMigrate_SQLite_RaisedDefaultsMigrateUntouchedValues(t *testing.T) {
 	}
 	assertSetting("max_body_bytes", "33554432", "33554432")
 	assertSetting("non_stream_timeout", "300", "600")
-	assertSetting("max_key_retries", "11", "11")
-	legacy("max_key_retries", "7", "3")
-	if err := migrate(ctx, db, DialectSQLite); err != nil {
-		t.Fatal(err)
-	}
-	assertSetting("max_key_retries", "7", "11")
 }
 
 func TestMigrateSQLite_BackfillsClientProtocolFromHistoricalModels(t *testing.T) {

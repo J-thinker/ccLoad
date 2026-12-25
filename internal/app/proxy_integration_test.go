@@ -11907,7 +11907,7 @@ func TestProxy_RetryOtherKeysSessionAffinity(t *testing.T) {
 	}}); err != nil {
 		t.Fatalf("create relay keys: %v", err)
 	}
-	env.server.maxKeyRetries = 2
+	env.server.maxKeyRetries = 1
 
 	request := func(input string) *httptest.ResponseRecorder {
 		return doProxyRequest(t, env.engine, "/v1/responses", map[string]any{
@@ -26804,7 +26804,7 @@ func TestProxy_HealthScoreLargeKeyPool(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := env.server.healthCache
-	if !h.Config().Enabled || env.server.maxKeyRetries != 11 {
+	if !h.Config().Enabled || env.server.maxKeyRetries != 3 {
 		t.Fatal("health scoring or default key budget not active")
 	}
 	start := time.Now()
@@ -26816,13 +26816,13 @@ func TestProxy_HealthScoreLargeKeyPool(t *testing.T) {
 			}
 			env.server.invalidateChannelRelatedCache(1)
 		}
-		rounds := 29
+		rounds := 1
 		if wave == 2 {
 			rounds += 20
 		} // 终态后额外请求，不得再试坏 Key。
 		for round := 1; round <= rounds; round++ {
 			resp := doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{"model": "gpt-test", "messages": []map[string]string{{"role": "user", "content": "hi"}}}, nil)
-			if resp.Code != 200 || bad.Load() != 300*wave+min(300, int64(round*11)) || backup.Load() != 27*wave+min(27, int64(round)) || good.Load() != 2*wave+max(0, int64(round-27)) {
+			if resp.Code != 200 || bad.Load() != 300*(wave+1) || backup.Load() != 0 || good.Load() != wave+int64(round) {
 				t.Fatalf("round=%d status=%d bad=%d backup=%d good=%d body=%s", round, resp.Code, bad.Load(), backup.Load(), good.Load(), resp.Body.String())
 			}
 			// 等待异步日志落库再刷新，不能只验证请求期间的旧健康快照。
@@ -26832,7 +26832,7 @@ func TestProxy_HealthScoreLargeKeyPool(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if int64(total) == bad.Load()+29*wave+int64(round) {
+				if int64(total) == bad.Load()+good.Load() {
 					break
 				}
 				if time.Now().After(deadline) {
@@ -26855,7 +26855,7 @@ func TestProxy_HealthScoreLargeKeyPool(t *testing.T) {
 			}
 		}
 	}
-	if good.Load() != 26 {
+	if good.Load() != 23 {
 		t.Fatalf("good hits=%d", good.Load())
 	}
 	t.Logf("300 channels: bad=%d backup=%d good=%d health=%+v elapsed=%s", bad.Load(), backup.Load(), good.Load(), h.GetHealthStats(1), time.Since(start))

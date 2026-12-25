@@ -603,7 +603,7 @@ func initDefaultSettings(ctx context.Context, db *sql.DB, dialect Dialect) error
 		{config.AntigravityURLSettingKey, "", "string", "Antigravity OAuth API根地址(留空使用渠道URL；填写后覆盖渠道URL)", ""},
 		{config.AnthropicBaseURLSettingKey, "", "string", "Anthropic OAuth API根地址(留空使用渠道URL；填写后覆盖渠道URL)", ""},
 		{"log_retention_days", "7", "int", "日志保留天数(-1永久保留,1-365天)", "7"},
-		{"max_key_retries", "11", "int", "单渠道最大Key重试次数", "11"},
+		{"max_key_retries", "3", "int", "单渠道最大Key重试次数", "3"},
 		{"max_concurrency", "1000", "int", "最大并发请求数(限制同时处理的代理请求数量)", "1000"},
 		{"http_read_timeout_seconds", "0", "duration", "下游请求读取超时(秒,覆盖请求头+请求体的整段读取,0=使用内建默认值120秒)", "0"},
 		{"max_body_bytes", "33554432", "int", "请求体最大字节数(默认32MB)", "33554432"},
@@ -724,7 +724,6 @@ func initDefaultSettings(ctx context.Context, db *sql.DB, dialect Dialect) error
 		//nolint:gosec // G201: keyCol 仅为 "key" 或 "`key`"，由内部逻辑控制
 		metaSQL := fmt.Sprintf("UPDATE system_settings SET description = ?, default_value = ? WHERE %s = ? AND default_value = ?", keyCol)
 		for _, raised := range []struct{ key, oldDefault, newDefault, desc string }{
-			{"max_key_retries", "3", "11", "单渠道最大Key重试次数"},
 			{"max_body_bytes", "10485760", "33554432", "请求体最大字节数(默认32MB)"},
 			{"non_stream_timeout", "120", "600", "非流式请求超时(秒,0=禁用)"},
 		} {

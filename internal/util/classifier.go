@@ -1,6 +1,7 @@
 package util
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -872,6 +873,18 @@ func classifyHTTPResponseWithMetaAt(statusCode int, headers map[string][]string,
 				Level:                 ErrorLevelChannel,
 				PreventKeyFallback:    true,
 				ChannelCooldownReason: "cloudflare_challenge",
+			}
+		}
+	}
+
+	// API 的认证状态码也可能来自前置代理，换同一出口的 Key 无法绕过拦截。
+	switch statusCode {
+	case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden:
+		if isHTMLBlockPage(firstHeaderValueFold(headers, "Content-Type"), responseBody) {
+			return HTTPResponseClassification{
+				Level:                 ErrorLevelChannel,
+				PreventKeyFallback:    true,
+				ChannelCooldownReason: "html_block_page",
 			}
 		}
 	}
@@ -2103,6 +2116,27 @@ func isCloudflareBlockPage(responseBody []byte) bool {
 	body := strings.ToLower(string(responseBody))
 	return strings.Contains(body, "<title>attention required! | cloudflare</title>") &&
 		strings.Contains(body, "sorry, you have been blocked")
+}
+
+/**
+ * @brief 仅将声明为 HTML 且以 HTML 文档开头的认证拒绝视为代理拦截，避免误判嵌入 HTML 的 JSON。
+ * @param contentType 上游 Content-Type，可带字符集参数。
+ * @param body 上游错误正文。
+ * @return 媒体类型与文档前缀同时命中时为 true。
+ */
+func isHTMLBlockPage(contentType string, body []byte) bool {
+	mediaType, _, _ := strings.Cut(contentType, ";")
+	if !strings.EqualFold(strings.TrimSpace(mediaType), "text/html") {
+		return false
+	}
+	body = bytes.TrimSpace(body)
+	for _, prefix := range []string{"<!doctype html", "<html"} {
+		if len(body) > len(prefix) && strings.EqualFold(string(body[:len(prefix)]), prefix) &&
+			strings.IndexByte("> \t\r\n\f", body[len(prefix)]) >= 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // isCloudflareChallengeResponse 判断响应是否为 Cloudflare 质询或封锁页。

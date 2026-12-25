@@ -485,19 +485,18 @@ func TestReasoningDecisionGeminiKeyFailover(t *testing.T) {
 		wantCooldown    time.Duration
 		errorBody       string
 	}{
-		{"QPS limit with key fallback enabled", true, false, 429, 2, []string{"first", "second"}, time.Minute, qpsLimit},
+		{"QPS limit with key fallback enabled", true, false, 429, 1, []string{"first", "second"}, time.Minute, qpsLimit},
 		{"QPS limit with key fallback disabled", false, false, 429, 2, []string{"first", "second"}, time.Minute, qpsLimit},
-		{"QPS key retry limit with fallback enabled", true, false, 429, 1, []string{"first", "backup"}, time.Minute, qpsLimit},
 		{"QPS key retry limit", false, false, 429, 1, []string{"first", "backup"}, time.Minute, qpsLimit},
-		{"QPS limit exhausts both keys with key fallback enabled", true, true, 429, 2, []string{"first", "second", "backup"}, time.Minute, qpsLimit},
+		{"QPS limit exhausts both keys with key fallback enabled", true, true, 429, 1, []string{"first", "second", "backup"}, time.Minute, qpsLimit},
 		{"QPS limit exhausts both keys with key fallback disabled", false, true, 429, 2, []string{"first", "second", "backup"}, time.Minute, qpsLimit},
 		{"ordinary 429 with key fallback disabled", false, false, 429, 2, []string{"first", "second"}, time.Minute, genericLimit},
-		{"ordinary 429 with key fallback enabled", true, false, 429, 2, []string{"first", "second"}, time.Minute, genericLimit},
+		{"ordinary 429 with key fallback enabled", true, false, 429, 1, []string{"first", "second"}, time.Minute, genericLimit},
 		{"429 without error body", false, false, 429, 2, []string{"first", "second"}, time.Minute, ""},
 		{"quota retry in", false, false, 429, 2, []string{"first", "second"}, 17400 * time.Millisecond, quotaLimit},
 		{"credential rejected", false, false, 401, 2, []string{"first", "second"}, 0, ""},
 		{"credential retry limit", false, false, 401, 1, []string{"first", "backup"}, 0, ""},
-		{"HTTP 200 wraps rate limit", true, false, 200, 2, []string{"first", "second"}, time.Minute, `{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"decision quota exceeded"}}`},
+		{"HTTP 200 wraps rate limit", true, false, 200, 1, []string{"first", "second"}, time.Minute, `{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"decision quota exceeded"}}`},
 	} {
 		for _, entry := range []string{"automatic", "public API", "Gemini API"} {
 			automatic := entry == "automatic"
