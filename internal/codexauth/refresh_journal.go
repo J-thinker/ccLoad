@@ -214,6 +214,7 @@ func readRefreshReceipt(ctx context.Context, journal RefreshJournal, key, client
 			return nil, true, &RefreshOutcomeUnknownError{stage: "receipt_validate", cause: err}
 		}
 		latest = receipt.Credential
+		latest.ClientID = clientID
 		nextKey := RefreshGrantKey(clientID, latest.RefreshToken)
 		if nextKey == key {
 			break

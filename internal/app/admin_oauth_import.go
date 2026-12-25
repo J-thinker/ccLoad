@@ -1054,7 +1054,8 @@ func completeImportedCodexCredential(
 		}
 	}
 
-	refreshed, err := service.Refresh(ctx, credential.RefreshToken, journal)
+	selected := service.ForCredential(credential)
+	refreshed, err := selected.Refresh(ctx, credential.RefreshToken, journal)
 	if err != nil {
 		return nil, fmt.Errorf("%w: Codex refresh failed: %v", errOAuthCredentialUnusable, err)
 	}

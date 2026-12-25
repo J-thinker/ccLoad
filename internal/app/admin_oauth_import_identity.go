@@ -63,6 +63,12 @@ func (ids codexImportIdentities) resolve(c *codexauth.Credential, result *oauthC
  * @return 已知重复的文件下标及原因，其他文件仍走原有校验
  */
 func duplicateRefreshImports(configs []*model.Config, batch *oauthCredentialImportBatch) map[int]string {
+	grantKey := func(provider, clientID, rt string) string {
+		if provider == codexauth.ChannelType && clientID == "" {
+			clientID = codexauth.DefaultClientID
+		}
+		return provider + ":" + codexauth.RefreshGrantKey(clientID, rt)
+	}
 	seen := map[string]bool{}
 	duplicates := map[int]string{}
 	for _, cfg := range configs {
@@ -71,10 +77,11 @@ func duplicateRefreshImports(configs []*model.Config, batch *oauthCredentialImpo
 		}
 		var c struct {
 			Type         string `json:"type"`
+			ClientID     string `json:"client_id"`
 			RefreshToken string `json:"refresh_token"`
 		}
 		if json.Unmarshal([]byte(cfg.OAuthCredential), &c) == nil && c.RefreshToken != "" {
-			seen[codexauth.RefreshGrantKey(c.Type, c.RefreshToken)] = true
+			seen[grantKey(c.Type, c.ClientID, c.RefreshToken)] = true
 		}
 	}
 	for i, file := range batch.Files {
@@ -89,7 +96,7 @@ func duplicateRefreshImports(configs []*model.Config, batch *oauthCredentialImpo
 		if provider != "codex" && provider != "antigravity" || batch.Provider != "auto" && batch.Provider != provider || !isRefreshTokenImport(fields, provider) {
 			continue
 		}
-		key := codexauth.RefreshGrantKey(provider, sub2APIFirstString(fields, []string{"refresh_token"}))
+		key := grantKey(provider, sub2APIFirstString(fields, []string{"client_id"}, []string{"clientId"}), sub2APIFirstString(fields, []string{"refresh_token"}))
 		if seen[key] {
 			duplicates[i] = "duplicate refresh token"
 		}

@@ -19,6 +19,7 @@ import (
  * @param t 测试上下文
  */
 func TestMixedOAuthImportHundred(t *testing.T) {
+	const mobile = "app_LlGpXReQgckcGGUo2JrYvtJK"
 	store := newCodexAuthTestStore(t)
 	var grants atomic.Int32
 	client := &http.Client{Transport: oauthUsageRoundTripper(func(r *http.Request) (*http.Response, error) {
@@ -34,6 +35,13 @@ func TestMixedOAuthImportHundred(t *testing.T) {
 				return nil, err
 			}
 			rt := r.Form.Get("refresh_token")
+			wantClient := codexauth.DefaultClientID
+			if rt == "bare-two" {
+				wantClient = mobile
+			}
+			if r.Form.Get("client_id") != wantClient {
+				t.Error("mixed batch selected wrong OAuth client")
+			}
 			if rt == "bad-secret" {
 				return jsonResponseStatus(r, 400, `{"error":"bad-secret"}`)
 			}
@@ -67,7 +75,11 @@ func TestMixedOAuthImportHundred(t *testing.T) {
 			add(fmt.Sprintf("auth-%02d.json", i), fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":"at-secret-%d","refresh_token":"rt-secret-%d","email":"user%d@example.org","account_id":"workspace-%d","expires_at":%d}}`, i, i, i/2, i, expiry))
 		}
 		for i, rt := range []string{"bare-one", "bare-two", "bare-one", "bad-secret"} {
-			add(fmt.Sprintf("line-%d.json", i+1), fmt.Sprintf(`{"type":"codex","refresh_token":%q}`, rt))
+			raw := fmt.Sprintf(`{"type":"codex","refresh_token":%q}`, rt)
+			if rt == "bare-two" {
+				raw = fmt.Sprintf(`{"type":"codex","client_id":%q,"refresh_token":%q}`, mobile, rt)
+			}
+			add(fmt.Sprintf("line-%d.json", i+1), raw)
 		}
 		add("missing.json", `{"tokens":{"access_token":"at-secret"}}`)
 		add("broken.json", `{"broken":`)

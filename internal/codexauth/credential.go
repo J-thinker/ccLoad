@@ -27,6 +27,7 @@ var ErrPersonalAccessTokenCannotRefresh = errors.New("codex personal access toke
 // private channel field. General channel responses omit it; the authenticated
 // single-channel editor response may expose it for read-only inspection.
 type Credential struct {
+	ClientID       string           `json:"client_id,omitempty"` ///< 刷新授权所属客户端；旧记录为空时沿用服务默认值。
 	IDToken        string           `json:"id_token,omitempty"`
 	AccessToken    string           `json:"access_token"`
 	RefreshToken   string           `json:"refresh_token,omitempty"`
@@ -99,6 +100,7 @@ func ParseCredential(raw []byte) (*Credential, error) {
 
 // Normalize validates and canonicalizes a credential in place.
 func (c *Credential) Normalize() error {
+	c.ClientID = strings.TrimSpace(c.ClientID)
 	c.IDToken = strings.TrimSpace(c.IDToken)
 	c.AccessToken = strings.TrimSpace(c.AccessToken)
 	c.RefreshToken = strings.TrimSpace(c.RefreshToken)
@@ -391,6 +393,9 @@ func (c *Credential) MergeRefresh(refreshed *Credential, now time.Time) (*Creden
 		return nil, ErrPersonalAccessTokenCannotRefresh
 	}
 	merged := *refreshed
+	if c.ClientID != "" {
+		merged.ClientID = c.ClientID
+	}
 	if merged.RefreshToken == "" {
 		merged.RefreshToken = c.RefreshToken
 	}

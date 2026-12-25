@@ -425,6 +425,9 @@ func convertSub2APICredential(
 		converted["id_token"] = idToken
 	}
 	if provider == "codex" {
+		if clientID := sub2APIFirstString(account, []string{"credentials", "client_id"}, []string{"credentials", "clientId"}, []string{"credential", "client_id"}, []string{"tokens", "client_id"}, []string{"client_id"}, []string{"clientId"}); clientID != "" {
+			converted["client_id"] = clientID
+		}
 		if email != "" {
 			converted["email"] = email
 		}

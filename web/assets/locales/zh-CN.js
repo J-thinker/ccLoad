@@ -246,6 +246,7 @@ window.I18N_LOCALES['zh-CN'] = {
   'channels.oauth.credentialFilesHint': '支持同时选择 JSON、TXT、ZIP、tar.gz 或 tgz 文件；JSON/TXT 可包含 CLIProxyAPI 或 Sub2API 聚合凭证。',
   'channels.oauth.pasteMode': '粘贴格式',
   'channels.oauth.pasteCodexRT': 'Codex 普通 Refresh Token',
+  'channels.oauth.pasteMobileRT': 'Codex Mobile Refresh Token',
   'channels.oauth.pasteAntigravityRT': 'Antigravity Refresh Token',
   'channels.oauth.credentialText': '粘贴凭证',
   'channels.oauth.credentialTextHint': '可粘贴一个或多个 JSON 对象、聚合包，或按所选格式每行输入一个刷新令牌。已选文件会一并导入。',

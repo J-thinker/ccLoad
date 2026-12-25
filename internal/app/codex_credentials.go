@@ -79,10 +79,10 @@ type codexCredentialManager struct {
  * @brief 记录提前刷新退避或已明确拒绝的 grant
  */
 type codexRefreshBackoff struct {
-	accessToken          string    ///< 最近提前刷新失败或寿命不足的 access token
-	until                time.Time ///< 可再次提前刷新的时间
-	rejectedRefreshToken string    ///< 已明确拒绝的 grant，不随 access token 到期重试
-	terminalError        error     ///< 需要重新授权的原因
+	accessToken   string    ///< 最近提前刷新失败或寿命不足的 access token
+	until         time.Time ///< 可再次提前刷新的时间
+	rejectedGrant string    ///< 已明确拒绝的 grant，不随 access token 到期重试
+	terminalError error     ///< 需要重新授权的原因
 }
 
 // codexCredentialRefreshError keeps the exact persisted credential snapshot
@@ -219,14 +219,14 @@ func (m *codexCredentialManager) credentialForRejectedAccessToken(
 		if parseErr != nil {
 			return nil, fmt.Errorf("parse Codex credential for channel %d: %w", currentCfg.ID, parseErr)
 		}
-		if current.AccessToken != forcedAccessToken || current.RefreshToken != credential.RefreshToken {
+		if current.AccessToken != forcedAccessToken || current.RefreshToken != credential.RefreshToken || current.ClientID != credential.ClientID {
 			m.cache(currentCfg.ID, current)
 			return oauthCredentialRefreshRedirect{}, nil
 		}
-		if terminalErr := m.rejectedRefreshError(currentCfg.ID, current.RefreshToken); terminalErr != nil {
+		if terminalErr := m.rejectedRefreshError(currentCfg.ID, current); terminalErr != nil {
 			return nil, newCodexCredentialRefreshError(currentCfg, terminalErr)
 		}
-		service := *m.service
+		service := m.service.ForCredential(current)
 		if m.clientFor != nil {
 			service.Client = m.clientFor(currentCfg)
 		}
@@ -239,7 +239,7 @@ func (m *codexCredentialManager) credentialForRejectedAccessToken(
 			if winnerErr == nil && winnerCfg.OAuthCredential != currentCfg.OAuthCredential && winnerCfg.UsesCodexOAuth() {
 				winner, parseWinnerErr := codexauth.ParseCredential([]byte(winnerCfg.OAuthCredential))
 				if parseWinnerErr == nil &&
-					(winner.AccessToken != current.AccessToken || winner.RefreshToken != current.RefreshToken) {
+					(winner.AccessToken != current.AccessToken || winner.RefreshToken != current.RefreshToken || winner.ClientID != current.ClientID) {
 					m.cache(currentCfg.ID, winner)
 					return cloneCodexCredential(winner), nil
 				}
@@ -250,7 +250,7 @@ func (m *codexCredentialManager) credentialForRejectedAccessToken(
 					m.refreshBackoff = make(map[int64]codexRefreshBackoff)
 				}
 				m.refreshBackoff[currentCfg.ID] = codexRefreshBackoff{
-					rejectedRefreshToken: current.RefreshToken, terminalError: refreshErr,
+					rejectedGrant: codexauth.RefreshGrantKey(service.ClientID, current.RefreshToken), terminalError: refreshErr,
 				}
 				m.mu.Unlock()
 				if m.invalidateConfig != nil {
@@ -316,7 +316,7 @@ func (m *codexCredentialManager) persistRefreshResult(
 	currentCfg := cfg
 	current := refreshedFrom
 	for {
-		if current.AccessToken != refreshedFrom.AccessToken || current.RefreshToken != refreshedFrom.RefreshToken {
+		if current.AccessToken != refreshedFrom.AccessToken || current.RefreshToken != refreshedFrom.RefreshToken || current.ClientID != refreshedFrom.ClientID {
 			m.cache(currentCfg.ID, current)
 			return cloneCodexCredential(current), nil
 		}
@@ -372,15 +372,15 @@ func (m *codexCredentialManager) earlyRefreshBackingOff(channelID int64, credent
 /**
  * @brief 查询当前 grant 的不可重放错误
  * @param channelID 渠道 ID
- * @param refreshToken 当前渠道的刷新 token
+ * @param credential 当前渠道凭据
  * @return 已明确拒绝的刷新错误；该 grant 未被阻止时返回 nil
  * @note 并发安全；更换 grant 后旧错误不适用。
  */
-func (m *codexCredentialManager) rejectedRefreshError(channelID int64, refreshToken string) error {
+func (m *codexCredentialManager) rejectedRefreshError(channelID int64, credential *codexauth.Credential) error {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	state := m.refreshBackoff[channelID]
-	if state.rejectedRefreshToken != "" && state.rejectedRefreshToken == refreshToken {
+	if state.rejectedGrant != "" && state.rejectedGrant == codexauth.RefreshGrantKey(m.service.ForCredential(credential).ClientID, credential.RefreshToken) {
 		return state.terminalError
 	}
 	return nil
@@ -405,10 +405,10 @@ func (m *codexCredentialManager) requiresReauthorization(ctx context.Context, cf
 	if credential.IsPersonalAccessToken() {
 		return false, nil
 	}
-	if m.rejectedRefreshError(cfg.ID, credential.RefreshToken) != nil {
+	if m.rejectedRefreshError(cfg.ID, credential) != nil {
 		return true, nil
 	}
-	return codexauth.RefreshRecoveryRequired(ctx, m.store, codexauth.DefaultClientID, credential.RefreshToken)
+	return codexauth.RefreshRecoveryRequired(ctx, m.store, m.service.ForCredential(credential).ClientID, credential.RefreshToken)
 }
 
 func (m *codexCredentialManager) backOffEarlyRefresh(channelID int64, accessToken string) {

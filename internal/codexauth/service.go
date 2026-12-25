@@ -350,6 +350,22 @@ func (s *Service) ExchangeCode(ctx context.Context, code string, pkce PKCE) (*Cr
 }
 
 /**
+ * @brief 选择授权所属的客户端，旧凭据沿用服务配置。
+ * @param credential 本次刷新或回执查询的授权凭据
+ * @return 仅本次调用使用的服务副本，不改写共享客户端配置
+ */
+func (s *Service) ForCredential(credential *Credential) Service {
+	selected := Service{ClientID: DefaultClientID}
+	if s != nil {
+		selected = *s
+	}
+	if credential.ClientID != "" {
+		selected.ClientID = credential.ClientID
+	}
+	return selected
+}
+
+/**
  * @brief 在持久化提交权与回执保护下交换 Codex 刷新 token
  * @param ctx 请求上下文；取消后仍保存回执或释放确证未发送的提交权
  * @param refreshToken 已规范化的刷新 token
@@ -550,6 +566,7 @@ func (s *Service) requestToken(ctx context.Context, contentType string, payload 
 
 	credential := &Credential{
 		Type:         ChannelType,
+		ClientID:     s.ClientID,
 		IDToken:      token.IDToken,
 		AccessToken:  token.AccessToken,
 		RefreshToken: token.RefreshToken,

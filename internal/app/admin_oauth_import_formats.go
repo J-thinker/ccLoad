@@ -22,12 +22,13 @@ func parseImportedCodexCredential(raw []byte) (*codexauth.Credential, error) {
 	if decodeOAuthAggregateJSON(raw, &root) != nil {
 		return nil, errors.New("invalid Codex credential JSON")
 	}
-	if root["tokens"] == nil && !isRefreshTokenImport(root, codexauth.ChannelType) {
+	if _, nested := root["tokens"]; !nested && !isRefreshTokenImport(root, codexauth.ChannelType) {
 		return codexauth.ParseCredential(raw)
 	}
 	tokens := sub2APIObjectAt(root, "tokens")
 	fields := []map[string]any{tokens, root}
 	c := &codexauth.Credential{Type: codexauth.ChannelType,
+		ClientID:     firstSub2APIMapString(fields, "client_id", "clientId"),
 		AccessToken:  firstSub2APIMapString(fields, "access_token", "accessToken"),
 		RefreshToken: firstSub2APIMapString(fields, "refresh_token", "refreshToken"),
 		IDToken:      firstSub2APIMapString(fields, "id_token", "idToken"),

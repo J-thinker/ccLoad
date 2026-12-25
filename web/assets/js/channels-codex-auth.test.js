@@ -2018,6 +2018,15 @@ test('OAuth credential dialog submits files and pasted JSON through the same imp
     await form.listeners.submit({ preventDefault() {} });
     assert.deepEqual(uploads.at(-1).map(file => file.name), ['line-00002.json', 'line-00004.json']);
     assert.deepEqual(JSON.parse(await uploads.at(-1)[0].text()), { type: 'codex', refresh_token: 'first' });
+    for (const [mode, expected] of [
+      ['antigravity', { type: 'antigravity' }],
+      ['codex-mobile', { type: 'codex', client_id: 'app_LlGpXReQgckcGGUo2JrYvtJK' }]
+    ]) {
+      elements.get('oauthCredentialPasteMode').value = mode;
+      text.value = 'test-token';
+      await form.listeners.submit({ preventDefault() {} });
+      assert.deepEqual(JSON.parse(await uploads.at(-1)[0].text()), { ...expected, refresh_token: 'test-token' });
+    }
     dialog.listeners.cancel({ preventDefault() {} });
     assert.equal(text.value, '');
   } finally {

@@ -851,6 +851,8 @@ function openOAuthCredentialImportDialog(trigger = null) {
   if (!dialog || !providerSelect || !priorityIncrementSelect || !input) return false;
 
   oauthCredentialImportDialogTrigger = trigger;
+  const pasteMode = document.getElementById('oauthCredentialPasteMode');
+  if (pasteMode) pasteMode.value = 'json';
   providerSelect.value = 'auto';
   providerSelect.disabled = false;
   priorityIncrementSelect.value = '10';
@@ -1916,7 +1918,10 @@ function pastedRefreshTokenFiles(text, mode) {
   return text.split(/\r?\n/).flatMap((line, index) => {
     const token = line.trim();
     if (!token) return [];
-    const credential = { type: mode, refresh_token: token };
+    // sub2api@7c874ac frontend/src/components/account/CreateAccountModal.vue: OPENAI_MOBILE_RT_CLIENT_ID
+    const credential = mode === 'codex-mobile'
+      ? { type: 'codex', client_id: 'app_LlGpXReQgckcGGUo2JrYvtJK', refresh_token: token }
+      : { type: mode, refresh_token: token };
     const name = `line-${String(index + 1).padStart(5, '0')}.json`;
     return [new File([JSON.stringify(credential)], name, { type: 'application/json' })];
   });
