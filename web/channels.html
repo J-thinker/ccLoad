@@ -504,7 +504,7 @@
                   <input id="accioCredentialFile" type="file" class="form-input" accept=".json,application/json" aria-describedby="accioCredentialHint">
                   <label for="accioCredentialContent" data-i18n="channels.accio.json">凭据 JSON</label>
                   <textarea id="accioCredentialContent" class="form-input oauth-url" rows="7" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="accioCredentialHint oauthLoginDialogStatus"></textarea>
-                  <p id="accioCredentialHint" class="oauth-field-hint" data-i18n="channels.accio.jsonHint">选择文件或粘贴单个 Accio JSON 对象。必填 access_token（或 accessToken）。region 可省略，填写时须与所选地区（cn 或 global）一致。提交后清空。</p>
+                  <p id="accioCredentialHint" class="oauth-field-hint" data-i18n="channels.accio.jsonHint">选择文件或粘贴单个 Accio JSON 对象。必填 access_token（或 accessToken）。region 可省略，填写时须与所选地区（cn 或 global）一致。提交后清空。* 表示必填，请按示例格式填写，星号无需输入。</p>
                 </div>
               </div>
               <div id="qoderOAuthControls" class="oauth-provider-controls" hidden>
@@ -531,7 +531,7 @@
                 <div id="qoderJSONField" class="oauth-field" hidden>
                   <label for="qoderCredentialContent" data-i18n="channels.qoder.json">凭证 JSON</label>
                   <textarea id="qoderCredentialContent" class="form-input oauth-url" rows="7" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="qoderCredentialHint"></textarea>
-                  <p id="qoderCredentialHint" class="oauth-field-hint" data-i18n="channels.qoder.jsonHint">粘贴单个 Qoder JSON 对象，必填 type=qoder、region（cn 或 global，与所选地区一致）和 pat 或 access_token。提交后清空。</p>
+                  <p id="qoderCredentialHint" class="oauth-field-hint" data-i18n="channels.qoder.jsonHint">粘贴单个 Qoder JSON 对象，必填 type=qoder、region（cn 或 global，与所选地区一致）和 pat 或 access_token。提交后清空。* 表示必填，请按示例格式填写，星号无需输入。</p>
                 </div>
                 <p class="oauth-field-hint" data-i18n="channels.qoder.checkinHint">国内版签到不需要组件。国际版自动签到在 Linux / macOS 自动下载官方组件；Windows 复用已安装的 Qoder 或 qodercli 组件。缺少组件不影响推理。</p>
                 <div id="qoderUMIDControls" class="oauth-field" hidden>
@@ -561,7 +561,7 @@
                   <label for="codebuddyCredentialContent" data-i18n="channels.codebuddy.contentLabel">认证文件内容（JSON）</label>
                   <textarea id="codebuddyCredentialContent" class="form-input oauth-url" rows="8" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="codebuddyCredentialFileHint oauthLoginDialogStatus"></textarea>
                   <div id="codebuddyCredentialFileHint" class="oauth-field-hint">
-                    <p data-i18n="channels.codebuddy.fileHint">选择文件或粘贴一个 JSON 对象，必填 access_token 或 auth.accessToken。仅导入当前账号，提交后清空。</p>
+                    <p data-i18n="channels.codebuddy.fileHint">选择文件或粘贴一个 JSON 对象，必填 access_token 或 auth.accessToken。仅导入当前账号，提交后清空。* 表示必填，请按示例格式填写，星号无需输入。</p>
                   </div>
                 </div>
               </div>
@@ -611,7 +611,7 @@
                   <label for="vertexCredentialContent" data-i18n="channels.vertex.contentLabel">服务账号密钥内容（JSON）</label>
                   <textarea id="vertexCredentialContent" class="form-input oauth-url" rows="8" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="vertexCredentialFileHint oauthLoginDialogStatus"></textarea>
                   <div id="vertexCredentialFileHint" class="oauth-field-hint">
-                    <p data-i18n="channels.vertex.fileHint">选择文件或粘贴一个服务账号 JSON，必填 type=service_account、project_id、client_email 和完整 PEM private_key（换行写作 \n）。请替换整个示例，示例密钥未绑定账号。也支持 CLIProxyAPI Vertex 文件。提交后清空。</p>
+                    <p data-i18n="channels.vertex.fileHint">选择文件或粘贴一个服务账号 JSON，必填 type=service_account、project_id、client_email 和完整 PEM private_key（换行写作 \n）。请替换整个示例，示例密钥未绑定账号。也支持 CLIProxyAPI Vertex 文件。提交后清空。* 表示必填，请按示例格式填写，星号无需输入。</p>
                   </div>
                 </div>
                 <div class="oauth-field">

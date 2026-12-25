@@ -1927,12 +1927,12 @@ test('OAuth login switches inline hints and examples with the selected credentia
     ['codex', 'personalAccessToken', /^at-0{64}$/, 'codex.personalAccessTokenDescription'],
     ['codex', 'codex', /^rt_0{96}$/, 'oauth.rtDescription'],
     ['codex', 'codex-mobile', /^rt_1{96}$/, 'codex.mobileRTDescription'],
-    ['codex', 'json', /"refresh_token": "rt_0{96}"/, 'codex.authJSONDescription'],
+    ['codex', 'json', /"\*refresh_token": "rt_0{96}"/, 'codex.authJSONDescription'],
     ['anthropic', 'anthropic-cookie', /^sk-ant-sid01-[01]{128}$/, 'anthropic.cookieDescription'],
     ['anthropic', 'anthropic-setup-cookie', /^sk-ant-sid01-[01]{128}$/, 'anthropic.cookieDescription'],
     ['anthropic', 'anthropic-setup', /^sk-ant-oat01-0{86}$/, 'anthropic.setupDescription'],
     ['anthropic', 'anthropic', /^sk-ant-ort01-0{86}$/, 'oauth.rtDescription'],
-    ['anthropic', 'anthropic-json', /"refreshToken": "sk-ant-ort01-0{86}"/, 'anthropic.jsonDescription'],
+    ['anthropic', 'anthropic-json', /"\*refreshToken": "sk-ant-ort01-0{86}"/, 'anthropic.jsonDescription'],
     ['antigravity', 'antigravity', /^1\/\/0{100}$/, 'oauth.rtDescription'],
     ['xai', 'refresh_token', /^0{128}$/, 'xai.importDescription'],
     ['xai', 'sso', /^sso=0{128}$/, 'xai.ssoDescription']
@@ -1955,7 +1955,7 @@ test('OAuth login switches inline hints and examples with the selected credentia
       continue;
     }
     items.length = 0;
-    input.value = input.placeholder;
+    input.value = input.placeholder.replaceAll('"*', '"');
     await submit();
     assert.equal(items.length, 1, method);
     const [item] = items;
@@ -1976,15 +1976,15 @@ test('OAuth login switches inline hints and examples with the selected credentia
   select(elements.oauthProviderSelect, 'accio');
   select(elements.accioOAuthMethod, 'json');
   select(elements.accioOAuthRegion, 'global');
-  assert.equal(JSON.parse(elements.accioCredentialContent.placeholder).region, 'global');
+  assert.equal(JSON.parse(elements.accioCredentialContent.placeholder.replaceAll('"*', '"')).region, 'global');
   select(elements.oauthProviderSelect, 'qoder');
   select(elements.qoderOAuthMethod, 'json');
-  assert.match(JSON.parse(elements.qoderCredentialContent.placeholder).pat, /^0{64}$/);
+  assert.match(JSON.parse(elements.qoderCredentialContent.placeholder.replaceAll('"*', '"')).pat, /^0{64}$/);
   select(elements.oauthProviderSelect, 'codebuddy');
   select(elements.codebuddyOAuthMethod, 'file');
-  assert.match(JSON.parse(elements.codebuddyCredentialContent.placeholder).auth.accessToken, /^eyJ/);
+  assert.match(JSON.parse(elements.codebuddyCredentialContent.placeholder.replaceAll('"*', '"')).auth.accessToken, /^eyJ/);
   select(elements.oauthProviderSelect, 'vertex');
-  const key = require('node:crypto').createPrivateKey(JSON.parse(elements.vertexCredentialContent.placeholder).private_key);
+  const key = require('node:crypto').createPrivateKey(JSON.parse(elements.vertexCredentialContent.placeholder.replaceAll('"*', '"')).private_key);
   assert.equal(key.asymmetricKeyType, 'rsa');
 });
 
@@ -2217,12 +2217,19 @@ test('OAuth credential dialog submits files and pasted JSON through the same imp
   try {
     setupOAuthActions();
     openOAuthCredentialImportDialog();
-    assert.ok(JSON.parse(text.placeholder).tokens.refresh_token);
+    assert.ok(JSON.parse(text.placeholder.replaceAll('"*', '"')).tokens.refresh_token);
     for (const [name, field] of Object.entries({ codex: 'tokens', anthropic: 'claudeAiOauth', accio: 'region',
       qoder: 'pat', codebuddy: 'auth', antigravity: 'refresh_token', xai: 'expired', vertex: 'private_key' })) {
       provider.value = name;
       provider.listeners.change();
-      assert.ok(JSON.parse(text.placeholder)[field], name);
+      const required = {
+        codex: ['tokens', 'refresh_token'], anthropic: ['claudeAiOauth', 'refreshToken'],
+        accio: ['type', 'region', 'access_token'], qoder: ['type', 'region', 'pat'], codebuddy: ['auth', 'accessToken'],
+        antigravity: ['type', 'refresh_token'], xai: ['type', 'access_token', 'refresh_token', 'expired'],
+        vertex: ['type', 'project_id', 'private_key', 'client_email']
+      };
+      assert.deepEqual(Array.from(text.placeholder.matchAll(/"\*(\w+)":/g), match => match[1]), required[name]);
+      assert.ok(JSON.parse(text.placeholder.replaceAll('"*', '"'))[field], name);
       assert.match(hint.textContent, new RegExp(name, 'i'));
     }
     for (const [name, prefix] of [['codex', 'rt_0'], ['codex-mobile', 'rt_1'], ['antigravity', '1//']]) {
@@ -2234,7 +2241,7 @@ test('OAuth credential dialog submits files and pasted JSON through the same imp
     openOAuthCredentialImportDialog();
     assert.equal(elements.get('oauthCredentialJSONHint').hidden, false);
     assert.equal(hint.textContent, 'channels.oauth.jsonHint.auto');
-    assert.ok(JSON.parse(text.placeholder).tokens.refresh_token);
+    assert.ok(JSON.parse(text.placeholder.replaceAll('"*', '"')).tokens.refresh_token);
     await form.listeners.submit({ preventDefault() {} });
     assert.equal(dialog.open, true);
     assert.equal(dialog.closeCalls, 0);

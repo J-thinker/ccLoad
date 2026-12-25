@@ -122,45 +122,45 @@ function oauthExampleJWT(claims) {
 }
 
 /**
- * @brief 按提供商生成一个可粘贴的 JSON 对象，地区与登录框选择一致。
+ * @brief 按提供商生成带必填标记的 JSON 示例，地区与登录框选择一致。
  * @param provider 自动识别时以 Codex auth.json 为例
  * @param region Accio 和 Qoder 的账户地区
  * @return 使用假值、保留 JSON 转义的示例文本
  */
-function oauthJSONExample(provider, region = 'cn') {
+function oauthJSONExample(provider, region) {
   const accountID = '00000000-0000-4000-8000-000000000000';
   const expired = '2025-01-01T01:00:00Z';
   const project = 'ccload-000000';
   const email = `vertex-000@${project}.iam.gserviceaccount.com`;
   const format = value => JSON.stringify(value, null, 2);
   switch (provider) {
-    case 'accio': return format({ type: 'accio', region, access_token: '0'.repeat(96),
+    case 'accio': return format({ ...(region ? { type: 'accio', region } : { '*type': 'accio', '*region': 'cn' }), '*access_token': '0'.repeat(96),
       refresh_token: '1'.repeat(96), device_id: accountID, expires_at: 1735693200 });
-    case 'qoder': return format({ type: 'qoder', region, pat: '0'.repeat(64) });
+    case 'qoder': return format({ '*type': 'qoder', '*region': region || 'cn', '*pat': '0'.repeat(64) });
     case 'codebuddy': return format({
-      auth: { accessToken: oauthExampleJWT({ sub: '0000000000' }), refreshToken: '0'.repeat(96), expiresAt: 1735693200000 },
+      '*auth': { '*accessToken': oauthExampleJWT({ sub: '0000000000' }), refreshToken: '0'.repeat(96), expiresAt: 1735693200000 },
       account: { uid: '0000000000', nickname: 'User000' }
     });
-    case 'anthropic': return format({ claudeAiOauth: {
-      accessToken: OAUTH_PASTE_EXAMPLES['anthropic-setup'], refreshToken: OAUTH_PASTE_EXAMPLES.anthropic,
+    case 'anthropic': return format({ '*claudeAiOauth': {
+      accessToken: OAUTH_PASTE_EXAMPLES['anthropic-setup'], '*refreshToken': OAUTH_PASTE_EXAMPLES.anthropic,
       expiresAt: 1735693200000,
       scopes: ['org:create_api_key', 'user:profile', 'user:inference', 'user:sessions:claude_code', 'user:mcp_servers', 'user:file_upload', 'user:plugins'],
       subscriptionType: 'pro', rateLimitTier: 'default_claude_pro'
     } });
-    case 'antigravity': return format({ type: 'antigravity', refresh_token: OAUTH_PASTE_EXAMPLES.antigravity,
+    case 'antigravity': return format({ '*type': 'antigravity', '*refresh_token': OAUTH_PASTE_EXAMPLES.antigravity,
       access_token: `ya29.${'0'.repeat(180)}`, expired, project_id: project });
-    case 'xai': return format({ type: 'xai', access_token: oauthExampleJWT({ sub: accountID }),
-      refresh_token: OAUTH_PASTE_EXAMPLES.refresh_token, expired });
-    case 'vertex': return format({ type: 'service_account', project_id: project, private_key_id: '0'.repeat(40),
-      private_key: VERTEX_EXAMPLE_PEM, client_email: email, client_id: '0'.repeat(21),
+    case 'xai': return format({ '*type': 'xai', '*access_token': oauthExampleJWT({ sub: accountID }),
+      '*refresh_token': OAUTH_PASTE_EXAMPLES.refresh_token, '*expired': expired });
+    case 'vertex': return format({ '*type': 'service_account', '*project_id': project, private_key_id: '0'.repeat(40),
+      '*private_key': VERTEX_EXAMPLE_PEM, '*client_email': email, client_id: '0'.repeat(21),
       auth_uri: 'https://accounts.google.com/o/oauth2/auth', token_uri: 'https://oauth2.googleapis.com/token',
       auth_provider_x509_cert_url: 'https://www.googleapis.com/oauth2/v1/certs',
       client_x509_cert_url: `https://www.googleapis.com/robot/v1/metadata/x509/${encodeURIComponent(email)}`,
       universe_domain: 'googleapis.com' });
-    default: return format({ auth_mode: 'chatgpt', OPENAI_API_KEY: null, tokens: {
+    default: return format({ auth_mode: 'chatgpt', OPENAI_API_KEY: null, '*tokens': {
       id_token: oauthExampleJWT({ email: '000000@invalid.invalid' }),
       access_token: oauthExampleJWT({ 'https://api.openai.com/auth': { chatgpt_account_id: accountID } }),
-      refresh_token: OAUTH_PASTE_EXAMPLES.codex, account_id: accountID
+      '*refresh_token': OAUTH_PASTE_EXAMPLES.codex, account_id: accountID
     }, last_refresh: '2025-01-01T00:00:00Z' });
   }
 }
