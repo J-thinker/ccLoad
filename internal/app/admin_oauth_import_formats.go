@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"strings"
 	"time"
 
 	"ccLoad/internal/antigravityauth"
@@ -39,11 +38,12 @@ func parseImportedCodexCredential(raw []byte) (*codexauth.Credential, error) {
 		return nil, errors.New("Codex auth.json is missing refresh_token; export a renewable credential")
 	}
 	claims := parseSub2APIJWTPayload(c.AccessToken)
+	idClaims := parseSub2APIJWTPayload(c.IDToken)
 	if c.Email == "" {
-		c.Email = firstSub2APIMapString([]map[string]any{parseSub2APIJWTPayload(c.IDToken), sub2APIObjectAt(claims, "https://api.openai.com/profile"), claims}, "email")
+		c.Email = firstSub2APIMapString([]map[string]any{idClaims, sub2APIObjectAt(claims, "https://api.openai.com/profile"), claims}, "email")
 	}
 	if c.AccountID == "" {
-		c.AccountID = firstSub2APIMapString([]map[string]any{sub2APIObjectAt(claims, "https://api.openai.com/auth")}, "chatgpt_account_id")
+		c.AccountID = firstSub2APIMapString([]map[string]any{sub2APIObjectAt(claims, "https://api.openai.com/auth"), sub2APIObjectAt(idClaims, "https://api.openai.com/auth")}, "chatgpt_account_id")
 	}
 	expiry, has, err := sub2APIFirstTimestamp(root, []string{"tokens", "expires_at"}, []string{"tokens", "expiresAt"}, []string{"tokens", "expired"}, []string{"expires_at"}, []string{"expiresAt"}, []string{"expired"})
 	if jwtExpiry, ok := sub2APIJWTExpiry(claims); ok && (!has || err != nil || jwtExpiry.Before(expiry)) {
@@ -63,7 +63,7 @@ func parseImportedCodexCredential(raw []byte) (*codexauth.Credential, error) {
  * @return 仅明确指定提供商且不带 AT 的刷新记录返回 true
  */
 func isRefreshTokenImport(fields map[string]any, provider string) bool {
-	return fields["type"] == provider && fields["auth_mode"] == nil && fields["access_token"] == nil && strings.TrimSpace(sub2APIFirstString(fields, []string{"refresh_token"})) != ""
+	return fields["type"] == provider && fields["auth_mode"] == nil && fields["access_token"] == nil && sub2APIFirstString(fields, []string{"refresh_token"}) != ""
 }
 
 /**

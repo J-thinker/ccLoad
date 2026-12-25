@@ -365,6 +365,14 @@ func (s *Server) runOAuthCredentialImport(
 	initialNames := oauthCredentialChannelNames(configs)
 	committedNames := make(map[string]string, len(initialNames)+len(batch.Files))
 	maps.Copy(committedNames, initialNames)
+	initialIDs, committedIDs := codexImportIdentities{}, codexImportIdentities{}
+	for _, cfg := range configs {
+		initialIDs.add(cfg)
+	}
+	for key, group := range initialIDs {
+		committedIDs[key] = maps.Clone(group)
+	}
+	duplicates := duplicateRefreshImports(configs, batch)
 
 	workerCtx, cancelWorkers := context.WithCancel(ctx)
 	defer cancelWorkers()
@@ -389,7 +397,7 @@ func (s *Server) runOAuthCredentialImport(
 					workerCtx,
 					batch,
 					index,
-					initialNames,
+					initialNames, initialIDs, duplicates[index],
 				)
 				select {
 				case prepared <- result:
@@ -437,7 +445,7 @@ func (s *Server) runOAuthCredentialImport(
 				break
 			}
 
-			result := s.commitPreparedOAuthCredentialImport(ctx, batch, current, committedNames)
+			result := s.commitPreparedOAuthCredentialImport(ctx, batch, current, committedNames, committedIDs)
 			appendOAuthCredentialImportResult(&summary, result)
 			next++
 			if observer != nil {
@@ -479,10 +487,16 @@ func (s *Server) prepareOAuthCredentialImportFile(
 	batch *oauthCredentialImportBatch,
 	index int,
 	existingNames map[string]string,
+	existingIDs codexImportIdentities,
+	duplicate string,
 ) preparedOAuthCredentialImport {
 	file := batch.Files[index]
 	result := oauthCredentialImportResult{FileName: file.FileName}
 	prepared := preparedOAuthCredentialImport{Index: index, Result: result}
+	if duplicate != "" {
+		prepared.Result.Status, prepared.Result.Error = "skipped", duplicate
+		return prepared
+	}
 	if file.Err != nil {
 		prepared.Result.Status, prepared.Result.Error = "failed", file.Err.Error()
 		return prepared
@@ -571,11 +585,8 @@ func (s *Server) prepareOAuthCredentialImportFile(
 			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
 			return prepared
 		}
-		if !credential.IsPersonalAccessToken() && (credential.Email != "" || credential.AccountID != "") {
-			if existingName, exists := existingNames[normalizeOAuthCredentialChannelName(codexChannelBaseName(credential))]; exists {
-				prepared.Result.Status, prepared.Result.ChannelName = "skipped", existingName
-				return prepared
-			}
+		if !credential.IsPersonalAccessToken() && existingIDs.resolve(credential, &prepared.Result) == "" {
+			return prepared
 		}
 		service := s.codexService
 		if service == nil && s.client != nil {
@@ -588,10 +599,6 @@ func (s *Server) prepareOAuthCredentialImportFile(
 			if refreshOnly {
 				prepared.Result.Error = "Codex refresh or access token validation failed"
 			}
-			return prepared
-		}
-		if existingName, exists := existingNames[normalizeOAuthCredentialChannelName(codexChannelBaseName(credential))]; exists {
-			prepared.Result.Status, prepared.Result.ChannelName = "skipped", existingName
 			return prepared
 		}
 		credentialJSON, err := credential.JSON()
@@ -808,9 +815,22 @@ func (s *Server) commitPreparedOAuthCredentialImport(
 	batch *oauthCredentialImportBatch,
 	prepared preparedOAuthCredentialImport,
 	committedNames map[string]string,
+	committedIDs codexImportIdentities,
 ) oauthCredentialImportResult {
 	if prepared.Result.Status != "" {
 		return prepared.Result
+	}
+	if prepared.Provider == codexauth.ChannelType {
+		credential, err := codexauth.ParseCredential([]byte(prepared.Config.OAuthCredential))
+		if err != nil {
+			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
+			return prepared.Result
+		}
+		prepared.ChannelName = committedIDs.resolve(credential, &prepared.Result)
+		if prepared.ChannelName == "" {
+			return prepared.Result
+		}
+		prepared.Config.Name = prepared.ChannelName
 	}
 	if prepared.Provider == accioauth.ChannelType {
 		accioChannelCreateMu.Lock()
@@ -877,6 +897,7 @@ func (s *Server) commitPreparedOAuthCredentialImport(
 	}
 	prepared.Result.Status, prepared.Result.ChannelName = "created", created.Name
 	committedNames[normalizedName] = created.Name
+	committedIDs.add(created)
 	batch.NextPriorityByProvider[prepared.Provider] += batch.PriorityIncrement
 	return prepared.Result
 }
