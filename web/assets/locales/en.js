@@ -246,6 +246,7 @@ window.I18N_LOCALES['en'] = {
   'channels.oauth.credentialFilesHint': 'Select JSON, TXT, ZIP, tar.gz, or tgz files; JSON/TXT may contain CLIProxyAPI or Sub2API credential bundles.',
   'channels.oauth.pasteMode': 'Paste format',
   'channels.oauth.pasteCodexRT': 'Codex standard refresh token',
+  'channels.oauth.pasteAntigravityRT': 'Antigravity Refresh Token',
   'channels.oauth.credentialText': 'Paste credentials',
   'channels.oauth.credentialTextHint': 'Paste JSON objects or a bundle, or enter one refresh token per line for the selected format. Selected files are imported too.',
   'channels.oauth.credentialInputRequired': 'Select a file or paste credentials.',

@@ -1,10 +1,14 @@
 package app
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
 
+	"ccLoad/internal/antigravityauth"
 	"ccLoad/internal/codexauth"
 )
 
@@ -60,4 +64,60 @@ func parseImportedCodexCredential(raw []byte) (*codexauth.Credential, error) {
  */
 func isRefreshTokenImport(fields map[string]any, provider string) bool {
 	return fields["type"] == provider && fields["auth_mode"] == nil && fields["access_token"] == nil && strings.TrimSpace(sub2APIFirstString(fields, []string{"refresh_token"})) != ""
+}
+
+/**
+ * @brief 将 sub2api 的 Antigravity 记录转为普通凭据或只含 RT 的首次兑换输入。
+ * @param account 单个 OAuth 账号
+ * @return 导入字段，失败为 nil
+ * @return 包内查重指纹，失败为零值
+ * @return 缺少 RT 或优先级、到期时间非法时返回错误
+ */
+func convertAntigravityImport(account map[string]any) (map[string]any, [sha256.Size]byte, error) {
+	fields := []map[string]any{sub2APIObjectAt(account, "credentials"), sub2APIObjectAt(account, "extra"), account}
+	rt := firstSub2APIMapString(fields, "refresh_token", "refreshToken")
+	if rt == "" {
+		return nil, [sha256.Size]byte{}, errors.New("missing refresh_token")
+	}
+	out := map[string]any{"type": antigravityauth.ChannelType, "refresh_token": rt, "project_id": firstSub2APIMapString(fields, "project_id", "projectId"), "email": firstSub2APIMapString(fields, "email", "email_address")}
+	if priority, ok, err := sub2APIFirstInteger(account, []string{"priority"}); err != nil {
+		return nil, [sha256.Size]byte{}, errors.New("invalid priority")
+	} else if ok {
+		out["priority"] = priority
+	}
+	if at := firstSub2APIMapString(fields, "access_token", "accessToken"); at != "" {
+		expiry, has, err := sub2APIFirstTimestamp(account, []string{"credentials", "expires_at"}, []string{"credentials", "expiresAt"}, []string{"credentials", "expired"}, []string{"extra", "expires_at"}, []string{"expires_at"}, []string{"expired"})
+		if err != nil {
+			return nil, [sha256.Size]byte{}, errors.New("invalid token expiry")
+		}
+		if has {
+			out["access_token"] = at
+			out["expired"] = expiry.UTC().Format(time.RFC3339)
+		}
+	}
+	return out, sha256.Sum256([]byte("antigravity\x00" + rt)), nil
+}
+
+/**
+ * @brief 裸 RT 先兑换，再交给原有端点发现与校验；合并时保留未轮换的 RT。
+ * @param ctx 导入任务上下文
+ * @param service 当前渠道的服务副本
+ * @param raw 单条导入 JSON
+ * @return 普通凭据，失败为 nil
+ * @return 格式无效或上游兑换失败时返回不含令牌的错误
+ */
+func parseImportedAntigravityCredential(ctx context.Context, service *antigravityauth.Service, raw []byte) (*antigravityauth.Credential, error) {
+	var fields map[string]any
+	if decodeOAuthAggregateJSON(raw, &fields) != nil || !isRefreshTokenImport(fields, antigravityauth.ChannelType) {
+		return antigravityauth.ParseCredential(raw)
+	}
+	var seed antigravityauth.Credential
+	if json.Unmarshal(raw, &seed) != nil {
+		return nil, errors.New("invalid Antigravity refresh credential")
+	}
+	refreshed, err := service.Refresh(ctx, seed.RefreshToken)
+	if err != nil {
+		return nil, errors.New("Antigravity refresh failed")
+	}
+	return seed.MergeRefresh(refreshed)
 }

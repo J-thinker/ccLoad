@@ -602,14 +602,14 @@ func (s *Server) prepareOAuthCredentialImportFile(
 		prepared.ChannelName = codexChannelBaseName(credential)
 		prepared.Config = newCodexOAuthChannel(prepared.ChannelName, credentialJSON, credential.PlanType)
 	case antigravityauth.ChannelType:
-		credential, err := antigravityauth.ParseCredential(file.Raw)
-		if err != nil {
-			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
-			return prepared
-		}
 		service := *s.antigravityService
 		baseURL := service.DailyAPIBaseURL
 		if err := antigravityauth.ValidateAICodeURL(baseURL); err != nil {
+			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
+			return prepared
+		}
+		credential, err := parseImportedAntigravityCredential(ctx, &service, file.Raw)
+		if err != nil {
 			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
 			return prepared
 		}

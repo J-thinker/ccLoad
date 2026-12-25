@@ -260,6 +260,10 @@ func convertSub2APICredential(
 	}
 	provider := ""
 	switch platform {
+	case "antigravity":
+		if authType == "oauth" {
+			return convertAntigravityImport(account)
+		}
 	case "openai":
 		provider = "codex"
 	case "anthropic":

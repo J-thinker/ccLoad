@@ -1,11 +1,13 @@
 package app
 
 import (
-	"ccLoad/internal/codexauth"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
+
+	"ccLoad/internal/antigravityauth"
+	"ccLoad/internal/codexauth"
 )
 
 /**
@@ -69,5 +71,33 @@ func TestCodexRefreshTokenImport(t *testing.T) {
 	c, err := codexauth.ParseCredential([]byte(configs[0].OAuthCredential))
 	if err != nil || c.RefreshToken != "ok-secret" || c.AccountID != "one" {
 		t.Fatal("missing persisted identity or RT", err)
+	}
+}
+
+/**
+ * @brief 同一包内完整凭据不兑换，仅 RT 记录在 Google 不轮换时仍可续刷。
+ * @param t 测试上下文
+ */
+func TestAntigravityRefreshTokenImport(t *testing.T) {
+	raw := []byte(`{"type":"sub2api-data","version":1,"accounts":[{"platform":"antigravity","type":"oauth","credentials":{"refresh_token":"first","project_id":"p1"}},{"platform":"antigravity","type":"oauth","credentials":{"refresh_token":"second","access_token":"second-at","expires_at":1893456000000,"project_id":"p2"}},{"platform":"antigravity","type":"apikey","credentials":{"refresh_token":"wrong"}}]}`)
+	files, err := expandOAuthCredentialContainers([]oauthCredentialImportFile{newOAuthCredentialImportFile("bundle.json", "bundle", raw)}, "auto")
+	if err != nil || len(files) != 3 || files[2].Err == nil {
+		t.Fatal("bundle expansion", err)
+	}
+	calls := 0
+	service := antigravityauth.NewService(&http.Client{Transport: oauthUsageRoundTripper(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.ParseForm() != nil || r.Form.Get("refresh_token") != "first" {
+			t.Error("unexpected grant")
+		}
+		return jsonResponse(r, `{"access_token":"new-at","expires_in":3600}`)
+	})})
+	c, err := parseImportedAntigravityCredential(t.Context(), service, files[0].Raw)
+	if err != nil || c.RefreshToken != "first" || c.AccessToken != "new-at" || c.ProjectID != "p1" {
+		t.Fatal("RT exchange", err)
+	}
+	c, err = parseImportedAntigravityCredential(t.Context(), service, files[1].Raw)
+	if err != nil || calls != 1 || c.ProjectID != "p2" || c.Expired != "2030-01-01T00:00:00Z" {
+		t.Fatal("complete credential", err)
 	}
 }
