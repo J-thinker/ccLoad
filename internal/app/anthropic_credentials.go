@@ -109,6 +109,9 @@ func (m *anthropicCredentialManager) credentialForRejectedAccessToken(
 	if !forceRefresh && !needsRefresh {
 		return cloneAnthropicCredential(credential), nil
 	}
+	if credential.SetupToken {
+		return nil, errors.New("anthropic setup-token cannot be refreshed; authorize again")
+	}
 	forcedAccessToken := credential.AccessToken
 	if rejectedAccessToken != "" {
 		forcedAccessToken = rejectedAccessToken

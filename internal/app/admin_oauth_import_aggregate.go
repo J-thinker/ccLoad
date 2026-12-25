@@ -46,6 +46,10 @@ func expandOAuthCredentialContainers(
 		if !handled {
 			items, handled = expandSub2APIData(file, &budget)
 		}
+		if !handled && normalizeAnthropicImport(&file, provider) {
+			expanded = append(expanded, file)
+			continue
+		}
 		if !handled && (provider == oauthCredentialProviderAuto || provider == xaiauth.ChannelType) {
 			items, handled = expandXAICredentialContainer(file, provider, &budget)
 		}
@@ -267,6 +271,9 @@ func convertSub2APICredential(
 	case "openai":
 		provider = "codex"
 	case "anthropic":
+		if authType == "setup-token" {
+			return convertAnthropicImport(account)
+		}
 		provider = "anthropic"
 	case "grok", "xai":
 		provider = xaiauth.ChannelType

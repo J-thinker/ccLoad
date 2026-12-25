@@ -156,7 +156,15 @@ func (s *Service) AuthorizationLink(state string, pkce PKCE) (string, error) {
 	return parsed.String(), nil
 }
 
-// ExchangeCode exchanges one hosted authorization code for a credential.
+/**
+ * @brief 按本会话申请的权限兑换授权码，不因上游遗漏 RT 自动降级为静态凭证。
+ * @param ctx 登录上下文
+ * @param code 已剥离 state 的授权码
+ * @param state 登录会话随机值
+ * @param pkce 对应链接的校验材料
+ * @return 规范化凭证，失败为 nil
+ * @return 缺参数、交换失败或返回不完整时返回错误
+ */
 func (s *Service) ExchangeCode(ctx context.Context, code, state string, pkce PKCE) (*Credential, error) {
 	code = strings.TrimSpace(code)
 	if code == "" {
@@ -172,7 +180,9 @@ func (s *Service) ExchangeCode(ctx context.Context, code, state string, pkce PKC
 	if err != nil {
 		return nil, err
 	}
-	if credential.RefreshToken == "" {
+	if s.Scope == ScopeInference && credential.RefreshToken == "" {
+		credential.SetupToken = true
+	} else if credential.RefreshToken == "" {
 		return nil, errors.New("anthropic token response is missing refresh_token")
 	}
 	if err := credential.Normalize(); err != nil {

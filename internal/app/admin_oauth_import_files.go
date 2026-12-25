@@ -61,7 +61,7 @@ func parseOAuthCredentialMultipart(reader *multipart.Reader) ([]oauthCredentialI
 		formName := part.FormName()
 		fileName := part.FileName()
 		if formName != "files" || fileName == "" {
-			if (formName == "provider" || formName == "priority_increment") && fileName == "" {
+			if (formName == "provider" || formName == "priority_increment" || formName == "source") && fileName == "" {
 				raw, readErr := io.ReadAll(io.LimitReader(part, maxOAuthCredentialFormValueBytes+1))
 				if readErr != nil {
 					_ = part.Close()

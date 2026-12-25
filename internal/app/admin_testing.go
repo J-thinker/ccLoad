@@ -1357,6 +1357,16 @@ func (s *Server) prepareOAuthChannelTestAuthForRejectedToken(
 			return cfg.Clone(), selection, true, fmt.Errorf("加载 Cursor 凭证失败: %w", err)
 		}
 		return cfg.Clone(), selection, true, nil
+	case cfg.UsesGeminiOAuth():
+		if mode != oauthCredentialForceRefresh {
+			rejectedAccessToken = ""
+		}
+		token, err := s.geminiAccessToken(ctx, cfg, rejectedAccessToken)
+		if err != nil {
+			return nil, selection, true, err
+		}
+		selection.requestCredential = token
+		return cfg.Clone(), selection, true, nil
 	case cfg.UsesVertexOAuth():
 		// Vertex 只存服务账号私钥，任何模式都得 mint；强制刷新只跳过被拒的 token。
 		if mode != oauthCredentialForceRefresh {
@@ -2727,6 +2737,17 @@ func (s *Server) buildTestUpstreamRequestPlan(
 		}
 		requestPlan.xaiOAuth = true
 		requestPlan.upstreamStreaming = true
+	} else if project := geminiCloudProject(cfgForBuild); project != "" {
+		requestPlan.antigravityOAuth = true
+		requestPlan.upstreamStreaming = requestedStreaming
+		requestPlan.fullURL, err = antigravityUpstreamURL(selectedURL, requestedStreaming)
+		if err != nil {
+			return nil, nil, err
+		}
+		requestPlan.requestBody, err = wrapGeminiCloudRequest(project, testReq.Model, requestPlan.requestBody)
+		if err != nil {
+			return nil, nil, err
+		}
 	} else if cfgForBuild.UsesAntigravityOAuth() {
 		requestPlan.upstreamStreaming = requestedStreaming
 		requestPlan.fullURL, err = antigravityUpstreamURL(selectedURL, requestedStreaming)
@@ -2829,6 +2850,8 @@ func (s *Server) buildTestUpstreamHTTPRequest(ctx context.Context, cfgForBuild *
 		}
 		requestPlan.fullURL = req.URL.String()
 		wireRebuilt = true
+	} else if cfgForBuild.UsesGeminiOAuth() {
+		injectGeminiOAuthHeaders(req, cfgForBuild, requestPlan.apiKey)
 	} else if cfgForBuild.UsesVertexOAuth() {
 		injectVertexAuthHeaders(req, requestPlan.apiKey)
 	} else if requestPlan.xaiOAuth {

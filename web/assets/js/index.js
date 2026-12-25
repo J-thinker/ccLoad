@@ -97,6 +97,7 @@
       zai_oauth: 'channels.authTypeZAI',
       system_one: 'channels.authTypeSystemOne',
       cursor_oauth: 'channels.authTypeCursor',
+      gemini_oauth: 'channels.authTypeGemini',
       vertex_oauth: 'channels.authTypeVertex'
     });
 

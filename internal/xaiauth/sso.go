@@ -25,7 +25,7 @@ type ssoFlow struct {
 
 // ConvertSSO exchanges an in-memory xAI SSO cookie for an OAuth credential.
 func (s *Service) ConvertSSO(ctx context.Context, cookie string) (*Credential, error) {
-	cookie = normalizeSSOCookie(cookie)
+	cookie = NormalizeSSOCookie(cookie)
 	if cookie == "" {
 		return nil, ErrSSOUnauthorized
 	}
@@ -273,7 +273,12 @@ func (f *ssoFlow) cookieHeader() string {
 	return strings.Join(parts, "; ")
 }
 
-func normalizeSSOCookie(value string) string {
+/**
+ * @brief 提取 SSO 值供批量查重和设备授权共用，不保存其他 Cookie。
+ * @param value 单行 Cookie 或原始值
+ * @return 去除头部和其他字段后的 SSO 值
+ */
+func NormalizeSSOCookie(value string) string {
 	value = strings.NewReplacer("\r", "", "\n", "", "\x00", "").Replace(strings.TrimSpace(value))
 	if strings.HasPrefix(strings.ToLower(value), "cookie:") {
 		value = strings.TrimSpace(value[len("cookie:"):])

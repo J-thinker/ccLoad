@@ -40,7 +40,6 @@ const {
   setupOAuthActions,
   showOAuthSession,
   submitXAICredentialBatch,
-  submitCodexPersonalAccessToken,
   submitCursorCredential,
   looksLikeCursorCLISessionSecret,
   CURSOR_USER_API_KEYS_URL,
@@ -1220,41 +1219,6 @@ test('xAI refresh-token and SSO jobs survive progress read errors and clear subm
   }
 });
 
-test('Codex Personal Access Token submission clears the secret and uses the dedicated contract', async () => {
-  const previousWindow = global.window;
-  global.window = { t: key => key };
-  let captured;
-  const input = {
-    value: '  at-secret-value  ',
-    focused: false,
-    setAttribute(name, value) { this[name] = value; },
-    removeAttribute(name) { delete this[name]; },
-    focus() { this.focused = true; }
-  };
-  try {
-    const result = await submitCodexPersonalAccessToken(input, async (url, options) => {
-      assert.equal(input.value, '');
-      captured = { url, options };
-      return { status: 'complete', channel_id: 17, created: true };
-    });
-    assert.deepEqual(result, { status: 'complete', channel_id: 17, created: true });
-    assert.equal(captured.url, '/admin/codex/personal-access-token');
-    assert.equal(captured.options.method, 'POST');
-    assert.deepEqual(JSON.parse(captured.options.body), { access_token: 'at-secret-value', proxy_url: '' });
-    assert.equal(input.value, '');
-
-    input.value = 'not-a-personal-access-token';
-    await assert.rejects(
-      submitCodexPersonalAccessToken(input, async () => assert.fail('invalid token reached the network')),
-      /personalAccessTokenInvalid/
-    );
-    assert.equal(input['aria-invalid'], 'true');
-    assert.equal(input.focused, true);
-  } finally {
-    global.window = previousWindow;
-  }
-});
-
 test('xAI credential import renders streamed item progress in the OAuth dialog', async () => {
   const makeTarget = properties => ({
     dataset: {}, listeners: {},
@@ -1331,8 +1295,9 @@ test('xAI credential import renders streamed item progress in the OAuth dialog',
     assert.equal(elements.get('oauthLoginDialogProgressBar').max, 2);
     assert.equal(elements.get('oauthLoginDialogProgressBar').value, 2);
     assert.equal(elements.get('oauthLoginDialogErrors').hidden, false);
-    assert.equal(errorList.children.length, 1);
-    assert.match(errorList.children[0].textContent, /#2/);
+    assert.equal(errorList.children.length, 2);
+    assert.match(errorList.children[0].textContent, /#1/);
+    assert.match(errorList.children[1].textContent, /#2/);
     assert.equal(reloads, 1);
   } finally {
     for (const [key, descriptor] of previous) {
@@ -1352,7 +1317,6 @@ test('closing and pagehide abort active OAuth secret submissions and clear brows
   const form = makeTarget({});
   const provider = { value: 'xai', disabled: false };
   const codexMethod = makeTarget({ value: 'oauth', disabled: false });
-  const codexPersonalAccessToken = { value: '', removeAttribute() {}, setAttribute() {}, focus() {} };
   const pasteInput = { value: '' };
   const method = makeTarget({ value: 'refresh_token' });
   const textarea = { value: 'rt-hanging', removeAttribute() {}, setAttribute() {}, focus() {} };
@@ -1367,7 +1331,6 @@ test('closing and pagehide abort active OAuth secret submissions and clear brows
     ['oauthLoginForm', form],
     ['oauthProviderSelect', provider],
     ['codexOAuthMethod', codexMethod],
-    ['codexPersonalAccessToken', codexPersonalAccessToken],
     ['oauthLoginCredentialText', pasteInput],
     ['xaiOAuthMethod', method],
     ['xaiCredentialValues', textarea],
@@ -1429,13 +1392,13 @@ test('closing and pagehide abort active OAuth secret submissions and clear brows
     dialog.open = true;
     provider.value = 'codex';
     codexMethod.value = 'personalAccessToken';
-    codexPersonalAccessToken.value = 'at-hanging-secret';
+    pasteInput.value = 'at-hanging-secret';
     const patSubmit = form.listeners.submit({ preventDefault() {} });
     await new Promise(resolve => setImmediate(resolve));
     dialog.listeners.cancel({ preventDefault() {} });
     await patSubmit;
     assert.equal(signals[2]?.aborted, true);
-    assert.equal(codexPersonalAccessToken.value, '');
+    assert.equal(pasteInput.value, '');
     assert.equal(reloads, 0);
 
     dialog.open = true;
@@ -1450,12 +1413,10 @@ test('closing and pagehide abort active OAuth secret submissions and clear brows
     assert.equal(reloads, 0);
 
     textarea.value = 'unsubmitted-secret';
-    codexPersonalAccessToken.value = 'at-unsubmitted-secret';
     pasteInput.value = 'unsubmitted-rt';
     pageListeners.pagehide();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(textarea.value, '');
-    assert.equal(codexPersonalAccessToken.value, '');
     assert.equal(pasteInput.value, '');
   } finally {
     for (const [key, descriptor] of previous) {
@@ -1727,12 +1688,6 @@ test('OAuth login toolbar waits for explicit authorization after provider select
   const loginForm = makeTarget({});
   const providerSelect = makeTarget({ value: 'codex', disabled: false, focus() { this.focused = true; } });
   const codexMethod = makeTarget({ value: 'oauth', disabled: false });
-  const codexPersonalAccessToken = makeTarget({
-    value: '', required: false,
-    focus() { this.focused = true; },
-    removeAttribute(name) { delete this[name]; },
-    setAttribute(name, value) { this[name] = value; }
-  });
   const xaiMethod = makeTarget({ value: 'manual' });
   const cursorUserAPIKey = makeTarget({
     value: '', required: false,
@@ -1759,8 +1714,7 @@ test('OAuth login toolbar waits for explicit authorization after provider select
     ['oauthProviderSelect', providerSelect],
     ['codexOAuthControls', { hidden: true }],
     ['codexOAuthMethod', codexMethod],
-    ['codexPersonalAccessTokenField', { hidden: true }],
-    ['codexPersonalAccessToken', codexPersonalAccessToken],
+    ['oauthLoginCredentialText', { value: '', removeAttribute() {} }],
     ['xaiOAuthMethod', xaiMethod],
     ['xaiOAuthControls', { hidden: true }],
     ['xaiCredentialSecretField', secretField],
@@ -1822,33 +1776,15 @@ test('OAuth login toolbar waits for explicit authorization after provider select
 
     codexMethod.value = 'personalAccessToken';
     codexMethod.listeners.change();
-    assert.equal(elements.get('codexPersonalAccessTokenField').hidden, false);
-    assert.equal(codexPersonalAccessToken.required, true);
-    codexPersonalAccessToken.value = 'at-browser-held-secret';
-    const patReloadOptions = [];
-    global.reloadChannelsList = async options => {
-      patReloadOptions.push(options);
-      throw new Error('PAT list reload failed');
-    };
-    await loginForm.listeners.submit({ preventDefault() {} });
-    assert.equal(dialog.open, false);
-    assert.equal(codexPersonalAccessToken.value, '');
-    assert.equal(codexPersonalAccessToken['aria-invalid'], undefined);
-    assert.equal(successNotices.at(-1), 'channels.codex.personalAccessTokenComplete');
-    assert.equal(errorNotices.at(-1), 'channels.codex.personalAccessTokenReloadFailed');
-    assert.deepEqual(patReloadOptions, [{ throwOnError: true }]);
-    assert.deepEqual(requests, ['/admin/codex/personal-access-token']);
-    global.reloadChannelsList = async () => {};
-    openOAuthLoginDialog(loginButton);
-
+    assert.equal(elements.get('oauthLoginCredentialText').required, true);
+    elements.get('oauthLoginCredentialText').value = 'at-browser-held-secret';
     providerSelect.value = 'xai';
     providerSelect.listeners.change();
-    assert.equal(codexPersonalAccessToken.value, '');
+    assert.equal(elements.get('oauthLoginCredentialText').value, '');
     assert.equal(secretField.hidden, true);
     assert.equal(authorizeButton.hidden, false);
     await loginForm.listeners.submit({ preventDefault() {} });
     assert.deepEqual(requests, [
-      '/admin/codex/personal-access-token',
       '/admin/xai/oauth/start',
       '/admin/xai/oauth/status?state=gravity-state'
     ]);
@@ -1866,7 +1802,6 @@ test('OAuth login toolbar waits for explicit authorization after provider select
     providerSelect.value = 'antigravity';
     await loginForm.listeners.submit({ preventDefault() {} });
     assert.deepEqual(requests, [
-      '/admin/codex/personal-access-token',
       '/admin/xai/oauth/start',
       '/admin/xai/oauth/status?state=gravity-state',
       '/admin/antigravity/oauth/start',
@@ -1898,7 +1833,7 @@ test('OAuth login toolbar waits for explicit authorization after provider select
 const oauthLoginHTML = readFileSync(require.resolve('../../channels.html'), 'utf8')
   .match(/<dialog id="oauthLoginDialog"[\s\S]*?<\/dialog>/)[0];
 
-test('OAuth login offers five Codex methods and two Antigravity methods in both locales', () => {
+test('OAuth login lists the five providers’ supported authorization methods in both locales', () => {
   const window = {};
   for (const locale of ['zh-CN', 'en']) {
     vm.runInNewContext(readFileSync(require.resolve(`../locales/${locale}.js`), 'utf8'), { window });
@@ -1910,6 +1845,25 @@ test('OAuth login offers five Codex methods and two Antigravity methods in both 
       ['codex', '手动 RT', 'Manual RT'],
       ['codex-mobile', 'Mobile RT', 'Mobile RT'],
       ['json', 'auth.json 粘贴', 'Paste auth.json']
+    ]],
+    ['anthropicOAuthMethod', [
+      ['oauth', '浏览器 OAuth（粘贴授权码）', 'Browser OAuth (paste code)'],
+      ['setup-token', '浏览器 setup-token', 'Browser setup-token'],
+      ['anthropic-cookie', 'Cookie 自动授权（OAuth）', 'Cookie auto-authorization (OAuth)'],
+      ['anthropic-setup-cookie', 'Cookie 自动授权（setup-token）', 'Cookie auto-authorization (setup-token)'],
+      ['anthropic-setup', 'setup-token 粘贴', 'Paste setup-token'],
+      ['anthropic', '手动 RT', 'Manual RT'],
+      ['anthropic-json', '凭据 JSON 粘贴', 'Paste credential JSON']
+    ]],
+    ['geminiOAuthMethod', [
+      ['google_one', 'Google One', 'Google One'],
+      ['code_assist', 'Code Assist', 'Code Assist'],
+      ['ai_studio', 'AI Studio', 'AI Studio']
+    ]],
+    ['xaiOAuthMethod', [
+      ['manual', '手动授权', 'Manual authorization'],
+      ['refresh_token', '刷新令牌', 'Refresh token'],
+      ['sso', 'SSO Cookie', 'SSO cookie']
     ]],
     ['antigravityOAuthMethod', [
       ['oauth', '浏览器 OAuth', 'Browser OAuth'],
@@ -1944,7 +1898,7 @@ function setupOAuthPasteDialog(t) {
     close() { this.open = false; }
   }]));
   const previous = {
-    document: global.document, window: global.window,
+    document: global.document, window: global.window, fetchDataWithAuth: global.fetchDataWithAuth,
     fetchWithAuth: global.fetchWithAuth, reloadChannelsList: global.reloadChannelsList
   };
   t.after(() => Object.assign(global, previous));
@@ -2007,6 +1961,7 @@ test('OAuth login submits RT, Mobile RT and auth.json through multipart import a
     assert.equal(post.method, 'POST');
     assert.ok(post.body instanceof FormData);
     assert.equal(post.body.get('provider'), provider);
+    assert.equal(post.body.get('source'), 'login');
     assert.equal(post.body.get('priority_increment'), '10');
     assert.deepEqual(await Promise.all(files.map(async file => JSON.parse(await file.text()))), expected);
     if (mode === 'json') assert.equal(await files[0].text(), native);
@@ -2077,6 +2032,12 @@ test('OAuth login focuses rejected credentials and never echoes a transport exce
   global.fetchWithAuth = async () => { throw new Error('secret'); };
   select(elements.codexOAuthMethod, 'codex');
   input.value = 'secret';
+  await submit();
+  assert.equal(status.textContent, 'channels.oauth.importFailed');
+  global.fetchWithAuth = async () => ({ ok: false, status: 400, text: async () => '{"error":"sessionKey=secret"}' });
+  select(elements.oauthProviderSelect, 'anthropic');
+  select(elements.anthropicOAuthMethod, 'anthropic-cookie');
+  input.value = 'sessionKey=secret';
   await submit();
   assert.equal(status.textContent, 'channels.oauth.importFailed');
   assert.equal(input.value, '');
@@ -3998,5 +3959,105 @@ test('Accio browser login submits its region, accepts remote callbacks and cance
       if (descriptor) Object.defineProperty(global, key, descriptor);
       else delete global[key];
     }
+  }
+});
+
+/**
+ * @brief 模拟登录导入任务，收集生成的逐项凭据；第二项失败，第三项重复。
+ * @return 每次 POST 清空并重新填充的对象数组
+ */
+function mockLoginBatch() {
+  const items = [];
+  global.reloadChannelsList = async () => {};
+  global.fetchWithAuth = async (url, options) => {
+    if (options.method === 'POST') {
+      items.length = 0;
+      for (const file of options.body.getAll('files')) items.push(JSON.parse(await file.text()));
+    }
+    const results = items.map((_, i) => ({ file_name: `#${i + 1}`, status: ['created', 'failed', 'skipped', 'created'][i] }));
+    const data = options.method === 'POST' ? { job_id: 'batch', total: items.length }
+      : { status: 'succeeded', results, created: 2, failed: 1, skipped: 1 };
+    return { ok: true, text: async () => JSON.stringify({ success: true, data }) };
+  };
+  return items;
+}
+
+test('OAuth paste isolates invalid lines, arrays and pretty objects without resending rejected secrets', async t => {
+  const { elements, input, select, submit } = setupOAuthPasteDialog(t);
+  const items = mockLoginBatch();
+  for (const [provider, mode, good, bad, expected] of [
+    ['codex', 'personalAccessToken', 'at-secret', 'bad-secret', { type: 'codex', auth_mode: 'personalAccessToken', access_token: 'at-secret' }],
+    ['codex', 'json', '{"tokens":{"refresh_token":"secret"}}', 'bad-secret', { tokens: { refresh_token: 'secret' } }],
+    ['anthropic', 'anthropic', 'secret', 'wrong secret', { type: 'anthropic', refresh_token: 'secret' }],
+    ['anthropic', 'anthropic-cookie', 'Cookie: other=a; sessionKey=secret', 'other=secret', { type: 'anthropic', session_key: 'Cookie: other=a; sessionKey=secret', setup_token: false }],
+    ['anthropic', 'anthropic-setup-cookie', 'secret', 'other=secret', { type: 'anthropic', session_key: 'secret', setup_token: true }],
+    ['anthropic', 'anthropic-setup', 'sk-ant-oat01-secret', 'bad-secret', { type: 'anthropic', access_token: 'sk-ant-oat01-secret', setup_token: true }],
+    ['anthropic', 'anthropic-json', '{\n "claudeAiOauth": {"refreshToken":"secret,}{"}\n}', '"bad-secret"', { claudeAiOauth: { refreshToken: 'secret,}{' } }]
+  ]) {
+    select(elements.oauthProviderSelect, provider);
+    select(elements[`${provider}OAuthMethod`], mode);
+    assert.equal(elements.oauthLinkCountField.hidden, true);
+    input.value = bad;
+    input.focused = false;
+    await submit();
+    assert.equal(input.focused, true, mode);
+    assert.equal(input['aria-invalid'], 'true');
+    const lines = [good, bad, good, good.replace('secret', 'last')];
+    input.value = mode === 'anthropic-json' ? `[${lines.join(',')}]` : lines.join('\n');
+    await submit();
+    assert.equal(input.value, '');
+    assert.deepEqual(items, [expected, {}, expected, JSON.parse(JSON.stringify(expected).replace('secret', 'last'))], mode);
+    assert.equal(elements.oauthLoginDialogErrorList.children.length, 4);
+    assert.doesNotMatch(JSON.stringify(elements.oauthLoginDialogErrorList.children), /secret/);
+  }
+});
+
+test('OAuth browser batches pair links by state or order, reject unknown states and clear codes on close', async t => {
+  const { elements, select, submit } = setupOAuthPasteDialog(t);
+  const items = mockLoginBatch();
+  const links = ['a', 'b', 'c', 'd'].map(state => ({ state, url: `https://example.org/?state=${state}` }));
+  let request;
+  global.fetchDataWithAuth = async (url, opts) => {
+    request = { url, ...JSON.parse(opts.body) };
+    return links;
+  };
+  for (const [provider, method] of [['anthropic', 'setup-token'], ['gemini', 'google_one'], ['gemini', 'code_assist'], ['gemini', 'ai_studio'], ['xai', 'manual'], ['codex', 'oauth'], ['antigravity', 'oauth']]) {
+    openOAuthLoginDialog();
+    select(elements.oauthProviderSelect, provider);
+    select(elements[`${provider}OAuthMethod`], method);
+    assert.equal(elements.oauthLinkCountField.hidden, false, provider);
+    if (method === 'code_assist') {
+      elements.geminiProjectID.value = 'invalid project';
+      await submit();
+      assert.equal(elements.geminiProjectID.focused, true);
+      assert.equal(elements.oauthLoginDialogStatus.textContent, 'channels.gemini.projectInvalid');
+      elements.geminiProjectID.value = 'example-project';
+    }
+    elements.oauthLinkCount.value = '4';
+    await submit();
+    assert.equal(request.url, '/admin/oauth/credentials/authorize');
+    assert.equal(request.provider, provider);
+    assert.equal(request.method, method);
+    assert.equal(request.count, 4);
+    assert.equal(request.project_id, method === 'code_assist' ? 'example-project' : undefined);
+    assert.equal(elements.oauthOpenLink.hidden, true);
+    assert.equal(elements.oauthAuthorizationURL.value, links.map(link => link.url).join('\n'));
+    const callback = elements.oauthCallbackURL;
+    const finish = () => elements.oauthCallbackForm.listeners.submit({ preventDefault() {} });
+    callback.value = 'secret#unknown';
+    await finish();
+    assert.equal(callback['aria-invalid'], 'true');
+    assert.equal(callback.focused, true);
+    callback.value = 'one#c\nsecret#unknown\nhttp://localhost/?code=one&state=c\nlast';
+    await finish();
+    const first = { state: 'c', authorization_code: 'one' };
+    assert.deepEqual(items, [first, {}, first, { state: 'd', authorization_code: 'last' }]);
+    assert.equal(callback.value, '');
+    callback.value = 'secret';
+    elements.oauthLoginDialog.listeners.cancel({ preventDefault() {} });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(callback.value, '');
+    assert.equal(elements.oauthAuthorizationURL.value, '');
+    assert.equal(elements.geminiProjectID.value, '');
   }
 });

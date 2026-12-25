@@ -68,6 +68,7 @@ const (
 	AuthTypeAccioOAuth       = "accio_oauth"
 	// AuthTypeVertexOAuth authenticates Vertex AI with a Google service account.
 	AuthTypeVertexOAuth = "vertex_oauth"
+	AuthTypeGeminiOAuth = "gemini_oauth" ///< Google 个人授权，区别于 Vertex 服务账号。
 	// AuthTypeSystemOne is a decision-only channel authenticated by API keys.
 	AuthTypeSystemOne = "system_one"
 
@@ -111,6 +112,8 @@ func NormalizeAuthType(value string) string {
 		return AuthTypeCodeBuddyOAuth
 	case AuthTypeLoomySession:
 		return AuthTypeLoomySession
+	case AuthTypeGeminiOAuth:
+		return AuthTypeGeminiOAuth
 	case AuthTypeVertexOAuth:
 		return AuthTypeVertexOAuth
 	case AuthTypeSystemOne:
@@ -940,6 +943,12 @@ func (c *Config) UsesZAIOAuth() bool {
 func (c *Config) UsesCursorOAuth() bool {
 	return c != nil && c.GetAuthType() == AuthTypeCursorOAuth
 }
+
+/**
+ * @brief 判断渠道是否使用 Google 个人 OAuth。
+ * @return Gemini CLI 或 AI Studio 授权时为 true
+ */
+func (c *Config) UsesGeminiOAuth() bool { return c != nil && c.GetAuthType() == AuthTypeGeminiOAuth }
 
 // UsesVertexOAuth reports whether this channel is backed by a Vertex AI service account.
 func (c *Config) UsesVertexOAuth() bool {

@@ -287,7 +287,7 @@ func (s *Server) buildProxyRequest(
 	if xaiResponsesRequest {
 		upstreamURL = buildXAIResponsesURL(baseURL, upstreamQuery)
 	}
-	if cfg.UsesAntigravityOAuth() {
+	if cfg.UsesAntigravityOAuth() || geminiCloudProject(cfg) != "" {
 		antigravityURL, errAntigravity := antigravityUpstreamURL(baseURL, upstreamStreaming)
 		if errAntigravity != nil {
 			return nil, errAntigravity
@@ -444,6 +444,14 @@ func (s *Server) buildProxyRequest(
 		}
 	}
 
+	if project := geminiCloudProject(cfg); project != "" {
+		body, err = wrapGeminiCloudRequest(project, requestModel, body)
+		if err != nil {
+			return nil, err
+		}
+		reqCtx.transformPlan.TranslatedBody = body
+		reqCtx.translatedBody = body
+	}
 	// 2. 创建带上下文的请求
 	req, err := buildUpstreamRequest(reqCtx.ctx, method, upstreamURL, body)
 	if err != nil {
@@ -492,6 +500,8 @@ func (s *Server) buildProxyRequest(
 			return nil, err
 		}
 		wireRebuilt = true
+	} else if cfg.UsesGeminiOAuth() {
+		injectGeminiOAuthHeaders(req, cfg, apiKey)
 	} else if cfg.UsesVertexOAuth() {
 		injectVertexAuthHeaders(req, apiKey)
 	} else if cfg.UsesXAIOAuth() {
@@ -3254,7 +3264,7 @@ func (s *Server) forwardOnceAsyncWithNativeCodexWebsocket(
 	reqCtx.originalBody = clientBody
 	reqCtx.translatedBody = plan.TranslatedBody
 	reqCtx.originalModel = plan.ResponseModel()
-	reqCtx.antigravityOAuth = cfg.UsesAntigravityOAuth()
+	reqCtx.antigravityOAuth = cfg.UsesAntigravityOAuth() || geminiCloudProject(cfg) != ""
 	reqCtx.anthropicClaudeCodeWire = translatedRequestOverride != nil &&
 		isAnthropicClaudeCodeMessagesRequest(cfg, plan.UpstreamProtocol, plan.UpstreamPath)
 	reqCtx.replayBodyRulesApplied = replayBodyRulesApplied
@@ -5751,6 +5761,14 @@ func (s *Server) tryChannelWithKeys(ctx context.Context, cfg *model.Config, reqC
 	}
 	if cfg.UsesCursorOAuth() {
 		return s.tryCursorOAuthChannel(ctx, cfg, reqCtx, w)
+	}
+	if cfg.UsesGeminiOAuth() {
+		return s.tryOAuthChannel(ctx, cfg, reqCtx, w, "Gemini", false, func(_ bool, rejected string) (*model.Config, string, error) {
+			token, err := s.geminiAccessToken(ctx, cfg, rejected)
+			return cfg, token, err
+		}, func(result *proxyResult) bool {
+			return result != nil && !result.succeeded && result.status == http.StatusUnauthorized
+		})
 	}
 	if cfg.UsesVertexOAuth() {
 		return s.tryVertexOAuthChannel(ctx, cfg, reqCtx, w)

@@ -1012,6 +1012,12 @@ func (s *Server) fetchModelsForChannel(
 	if cfg.UsesCursorOAuth() {
 		return sortOAuthFetchModels(s.fetchCursorOAuthModels(ctx, cfg, overrideProtocol, mode == modelFetchForReplace))
 	}
+	if cfg.UsesGeminiOAuth() {
+		if overrideProtocol != "" && overrideProtocol != util.ProtocolGemini {
+			return nil, errors.New("个人 Gemini OAuth 仅支持 gemini 协议")
+		}
+		return &FetchModelsResponse{Models: oauthModelEntries(cliproxyregistry.CatalogModelIDs("gemini")), Protocol: util.ProtocolGemini, Source: "predefined"}, nil
+	}
 	if cfg.UsesVertexOAuth() {
 		return sortOAuthFetchModels(s.fetchVertexOAuthModels(ctx, cfg, overrideProtocol))
 	}

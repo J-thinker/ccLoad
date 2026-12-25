@@ -164,7 +164,7 @@ func (s *Server) prepareXAICredentialImport(c *gin.Context) (*xaiCredentialImpor
 	if err != nil {
 		return nil, http.StatusBadRequest, err
 	}
-	nextPriority, err := s.nextXAICredentialPriority(c.Request.Context(), request.PriorityIncrement)
+	nextPriority, err := s.prepareXAIImportValues(c.Request.Context(), request.Method, values, request.PriorityIncrement)
 	if err != nil {
 		return nil, http.StatusInternalServerError, err
 	}
@@ -233,14 +233,17 @@ func (s *Server) runXAICredentialImport(
 	for range concurrency {
 		workers.Go(func() {
 			for index := range jobs {
-				itemCtx, itemCancel := context.WithTimeout(batchCtx, itemTimeout)
-				credential, itemErr := acquireXAICredential(itemCtx, service, ssoService, batch.Method, batch.Values[index])
-				if itemErr == nil {
-					credential, itemErr = completeXAICredential(itemCtx, service, client, credential, xaiauth.CLIBaseURL)
+				item := xaiCredentialBatchItem{index: index}
+				if batch.Values[index] != "" {
+					itemCtx, itemCancel := context.WithTimeout(batchCtx, itemTimeout)
+					item.credential, item.err = acquireXAICredential(itemCtx, service, ssoService, batch.Method, batch.Values[index])
+					if item.err == nil {
+						item.credential, item.err = completeXAICredential(itemCtx, service, client, item.credential, xaiauth.CLIBaseURL)
+					}
+					itemCancel()
 				}
-				itemCancel()
 				select {
-				case results <- xaiCredentialBatchItem{index: index, credential: credential, err: itemErr}:
+				case results <- item:
 				case <-batchCtx.Done():
 					return
 				}
@@ -355,19 +358,46 @@ func newXAISSOHTTPClient(base *http.Transport) *http.Client {
 	return &http.Client{Transport: transport, Timeout: xaiauth.SSOConversionTimeout}
 }
 
-func (s *Server) nextXAICredentialPriority(ctx context.Context, increment int) (int, error) {
-	if increment == 0 {
-		return 0, nil
-	}
+/**
+ * @brief 并发兑换前按原始顺序标记重复授权，并计算批次首个优先级。
+ * @param ctx 当前请求上下文
+ * @param method 刷新令牌或 SSO
+ * @param values 已过滤空行的输入；将重复项置空，保留其结果位置
+ * @param increment 新渠道优先级增量
+ * @return 首个新渠道优先级
+ * @return 无法确定已有授权时中止，避免轮换旧渠道的 RT
+ */
+func (s *Server) prepareXAIImportValues(ctx context.Context, method string, values []string, increment int) (int, error) {
 	configs, err := s.store.ListConfigs(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("list channels for xAI credential priorities: %w", err)
+		return 0, fmt.Errorf("list channels for xAI import: %w", err)
 	}
+	seen := make(map[string]bool, len(values))
 	maximum := 0
 	for _, cfg := range configs {
-		if cfg != nil && cfg.UsesXAIOAuth() && cfg.Priority > maximum {
+		if !cfg.UsesXAIOAuth() {
+			continue
+		}
+		if increment > 0 && cfg.Priority > maximum {
 			maximum = cfg.Priority
 		}
+		if method == "refresh_token" {
+			var old struct {
+				RefreshToken string `json:"refresh_token"`
+			}
+			if json.Unmarshal([]byte(cfg.OAuthCredential), &old) == nil && old.RefreshToken != "" {
+				seen[old.RefreshToken] = true
+			}
+		}
+	}
+	for i, value := range values {
+		if method == "sso" {
+			value = xaiauth.NormalizeSSOCookie(value)
+		}
+		if seen[value] {
+			values[i] = ""
+		}
+		seen[value] = true
 	}
 	return maximum + increment, nil
 }
@@ -380,11 +410,15 @@ func (s *Server) persistXAICredentialBatchItem(
 	priority int,
 ) oauthCredentialImportResult {
 	result := oauthCredentialImportResult{FileName: fileName}
+	if batch.Values[item.index] == "" {
+		result.Status, result.Error = "skipped", "duplicate xAI credential"
+		return result
+	}
 	method := batch.Method
 	if item.err != nil || item.credential == nil {
 		result.Status = "failed"
-		if method == "sso" && item.err != nil {
-			result.Error = item.err.Error()
+		if errors.Is(item.err, xaiauth.ErrSSOUnauthorized) {
+			result.Error = xaiauth.ErrSSOUnauthorized.Error()
 		} else if method == "sso" {
 			result.Error = "xAI SSO import failed"
 		} else {
@@ -658,6 +692,12 @@ func createImportedXAIChannel(ctx context.Context, store storage.Store, credenti
 	for _, cfg := range configs {
 		if cfg != nil && strings.EqualFold(strings.TrimSpace(cfg.Name), name) {
 			return cfg.Name, false, nil
+		}
+		if cfg.UsesXAIOAuth() {
+			existing, parseErr := xaiauth.ParseCredential([]byte(cfg.OAuthCredential))
+			if parseErr == nil && sameXAIIdentity(existing, credential) {
+				return cfg.Name, false, nil
+			}
 		}
 	}
 	channel := newXAIOAuthChannel(name, credentialJSON)

@@ -9,11 +9,14 @@ class OAuthCredentialImportResponseError extends Error {
   }
 }
 let activeCodexOAuthFlow = null;
-let activeCodexPersonalAccessTokenFlow = null;
 /**
  * @brief 登录框正在跟踪的批量导入请求；关闭时仅停止页面轮询。
  */
 let activeOAuthLoginImport = null;
+/**
+ * @brief 当前登录框未提交的独立浏览器链接，不把授权码写入浏览器存储。
+ */
+let oauthImportLinks = null;
 let codexOAuthStopPromise = null;
 let activeXAIImportFlow = null;
 let xaiImportStopPromise = null;
@@ -50,7 +53,13 @@ const OAUTH_LOGIN_PASTE_DESCRIPTIONS = Object.freeze({
   codex: 'channels.oauth.rtDescription',
   'codex-mobile': 'channels.codex.mobileRTDescription',
   json: 'channels.codex.authJSONDescription',
-  antigravity: 'channels.oauth.rtDescription'
+  antigravity: 'channels.oauth.rtDescription',
+  personalAccessToken: 'channels.codex.personalAccessTokenDescription',
+  anthropic: 'channels.oauth.rtDescription',
+  'anthropic-cookie': 'channels.anthropic.cookieDescription',
+  'anthropic-setup-cookie': 'channels.anthropic.cookieDescription',
+  'anthropic-setup': 'channels.anthropic.setupDescription',
+  'anthropic-json': 'channels.anthropic.jsonDescription'
 });
 const OAUTH_PROVIDER_CONFIGS = Object.freeze({
   accio: Object.freeze({ provider: 'accio', label: 'Accio', i18n: 'channels.accio', callbackPlaceholder: 'http://localhost:PORT/auth/callback-accio?code=...&state=...', pollOnly: false }),
@@ -74,6 +83,10 @@ const OAUTH_PROVIDER_CONFIGS = Object.freeze({
   xai: Object.freeze({
     provider: 'xai', label: 'xAI', i18n: 'channels.xai',
     callbackPlaceholder: 'http://127.0.0.1:56121/callback?code=...&state=...'
+  }),
+  gemini: Object.freeze({
+    provider: 'gemini', label: 'Gemini', i18n: 'channels.gemini',
+    callbackPlaceholder: 'code / http://localhost:1455/auth/callback?code=...&state=...', authorizationCode: true
   }),
   anthropic: Object.freeze({
     provider: 'anthropic', label: 'Anthropic', i18n: 'channels.anthropic',
@@ -357,7 +370,7 @@ function applyChannelAuthEditorMode(
   if (credentialViewSwitch) credentialViewSwitch.hidden = !codexOAuth;
   if (credentialRefreshButton) {
     credentialRefreshButton.hidden = !oauthCredentialRefreshTarget(authType) || Boolean(
-      codexPersonalAccessToken || (authType === 'qoder_oauth' && !credential?.refresh_token && !credential?.pat) || (['codebuddy_oauth', 'accio_oauth'].includes(authType) && !credential?.refresh_token) || (zaiOAuth && !String(credential?.access_token || '').trim())
+      codexPersonalAccessToken || (anthropicOAuth && credential?.setup_token) || (authType === 'qoder_oauth' && !credential?.refresh_token && !credential?.pat) || (['codebuddy_oauth', 'accio_oauth'].includes(authType) && !credential?.refresh_token) || (zaiOAuth && !String(credential?.access_token || '').trim())
     );
   }
   currentOAuthCredentialAuthType = authType;
@@ -522,13 +535,23 @@ function setXAICredentialImportView(state, textarea, button) {
   }
 }
 
+/**
+ * @brief 登录框列出每个账号的结果，认证文件导入框只列出失败和跳过项。
+ * @param result 不含原始凭证的单项结果
+ * @param prefix 目标对话框控件前缀
+ */
 function appendOAuthCredentialImportIssue(result, prefix = 'oauthCredentialImport') {
-  if (!result || (result.status !== 'failed' && result.status !== 'skipped')) return;
+  if (!result || (result.status === 'created' && prefix !== 'oauthLoginDialog')) return;
   const { errors, errorList } = getOAuthCredentialImportProgressElements(prefix);
   if (!errors || !errorList) return;
-  const reason = result.error || (result.channel_name
-    ? window.t('channels.oauth.progressSkippedExisting', { channel: result.channel_name })
-    : window.t('channels.oauth.progressSkippedUnknown'));
+  let reason = result.error;
+  if (result.status === 'created') {
+    reason = `${window.t('channels.oauth.progressStatus.created')} ${result.channel_name || ''}`;
+  } else if (!reason) {
+    reason = result.channel_name
+      ? window.t('channels.oauth.progressSkippedExisting', { channel: result.channel_name })
+      : window.t('channels.oauth.progressSkippedUnknown');
+  }
   const item = document.createElement('li');
   item.textContent = window.t('channels.oauth.progressErrorItem', {
     file: result.file_name || '',
@@ -598,8 +621,6 @@ function updateOAuthCredentialImportProgress(event, prefix = 'oauthCredentialImp
 function openOAuthLoginDialog(trigger = null, provider = 'codex') {
   const dialog = document.getElementById('oauthLoginDialog');
   const providerSelect = document.getElementById('oauthProviderSelect');
-  const xaiMethod = document.getElementById('xaiOAuthMethod');
-  const xaiCredentialValues = document.getElementById('xaiCredentialValues');
   const authorizeButton = document.getElementById('oauthAuthorizeButton');
   const loginActions = document.getElementById('oauthLoginActions');
   const sessionFields = document.getElementById('oauthSessionFields');
@@ -652,6 +673,7 @@ function openOAuthLoginDialog(trigger = null, provider = 'codex') {
 function closeOAuthLoginDialogElement() {
   const dialog = document.getElementById('oauthLoginDialog');
   if (dialog?.open) dialog.close();
+  clearOAuthCredentialInput(document.getElementById('oauthProxyURL'));
   if (document.getElementById('oauthProviderSelect')?.value === 'accio') clearAccioOAuthSession();
   resetXAIOAuthDialog();
   resetOAuthCredentialMethods();
@@ -688,23 +710,32 @@ function resetXAIOAuthDialog() {
 }
 
 /**
- * @brief 重置 Codex 和 Antigravity 的授权方式，不保留上一轮的凭证或导入结果。
+ * @brief 重置浏览器及批量粘贴的授权方式，不保留上一轮的凭证或导入结果。
  */
 function resetOAuthCredentialMethods() {
   activeOAuthLoginImport?.abort();
   activeOAuthLoginImport = null;
-  for (const id of ['codexOAuthMethod', 'antigravityOAuthMethod']) {
+  for (const id of ['codexOAuthMethod', 'antigravityOAuthMethod', 'anthropicOAuthMethod', 'geminiOAuthMethod']) {
     const method = document.getElementById(id);
     if (method) {
-      method.value = 'oauth';
+      method.value = id === 'geminiOAuthMethod' ? 'google_one' : 'oauth';
       method.disabled = false;
     }
   }
-  const field = document.getElementById('codexPersonalAccessTokenField');
-  const input = document.getElementById('codexPersonalAccessToken');
-  if (field) field.hidden = true;
-  clearOAuthCredentialInput(input);
-  if (input) input.required = false;
+  oauthImportLinks = null;
+  const count = document.getElementById('oauthLinkCount');
+  if (count) { count.value = '1'; count.disabled = false; }
+  const open = document.getElementById('oauthOpenLink');
+  if (open) { open.hidden = false; open.removeAttribute?.('href'); }
+  const callback = document.getElementById('oauthSubmitCallback');
+  if (callback) callback.disabled = false;
+  const callbackInput = document.getElementById('oauthCallbackURL');
+  if (callbackInput) callbackInput.readOnly = false;
+  const restart = document.getElementById('oauthRestart');
+  if (restart) restart.disabled = false;
+  for (const id of ['oauthCallbackURL', 'oauthAuthorizationURL', 'geminiProjectID']) {
+    clearOAuthCredentialInput(document.getElementById(id));
+  }
   const pasteInput = document.getElementById('oauthLoginCredentialText');
   clearOAuthCredentialInput(pasteInput);
   if (pasteInput) pasteInput.readOnly = false;
@@ -724,16 +755,16 @@ function clearOAuthCredentialInput(input) {
 /**
  * @brief 取支持批量粘贴的提供商当前使用的授权方式控件。
  * @param provider 登录框当前认证类型
- * @return Codex 或 Antigravity 的下拉框；其他类型返回 null
+ * @return 当前提供商对应的下拉框；其他类型返回 null
  */
 function oauthCredentialMethod(provider) {
-  if (provider !== 'codex' && provider !== 'antigravity') return null;
+  if (!['codex', 'antigravity', 'anthropic', 'gemini'].includes(provider)) return null;
   return document.getElementById(`${provider}OAuthMethod`);
 }
 
 /**
  * @brief 切换认证类型或授权方式时同步可见字段、校验要求和操作文案。
- * @note 粘贴凭证不跨方式复用；批量导入不支持登录会话代理。
+ * @note 粘贴凭证不跨方式复用；PAT 和 Cookie 沿用登录代理。
  */
 function syncOAuthProviderFields() {
   const provider = document.getElementById('oauthProviderSelect')?.value || 'codex';
@@ -783,7 +814,6 @@ function syncOAuthProviderFields() {
   const vertex = provider === 'vertex';
   const zaiAPIKey = zai && zaiMethod === 'api_key';
   const cursorAPIKey = cursor;
-  const codexPersonalAccessToken = codex && credentialMethod === 'personalAccessToken';
   const controls = document.getElementById('xaiOAuthControls');
   const secretField = document.getElementById('xaiCredentialSecretField');
   const textarea = document.getElementById('xaiCredentialValues');
@@ -802,8 +832,6 @@ function syncOAuthProviderFields() {
   const pasteField = document.getElementById('oauthLoginCredentialField');
   const pasteInput = document.getElementById('oauthLoginCredentialText');
   const proxyControls = document.getElementById('oauthProxyControls');
-  const codexPersonalAccessTokenField = document.getElementById('codexPersonalAccessTokenField');
-  const codexPersonalAccessTokenInput = document.getElementById('codexPersonalAccessToken');
   const sessionFields = document.getElementById('oauthSessionFields');
   const authorizeButton = document.getElementById('oauthAuthorizeButton');
   const description = document.getElementById('oauthLoginDialogDescription');
@@ -811,13 +839,28 @@ function syncOAuthProviderFields() {
   if (controls) controls.hidden = !xai;
   if (codexControls) codexControls.hidden = !codex;
   if (antigravityControls) antigravityControls.hidden = provider !== 'antigravity';
+  for (const name of ['anthropic', 'gemini']) {
+    const fields = document.getElementById(`${name}OAuthControls`);
+    if (fields) fields.hidden = provider !== name;
+  }
+  const projectField = document.getElementById('geminiProjectField');
+  if (projectField) {
+    projectField.hidden = credentialMethod !== 'code_assist';
+    if (projectField.hidden) clearOAuthCredentialInput(document.getElementById('geminiProjectID'));
+  }
   if (pasteField) {
     if (paste || !pasteField.hidden) setCodexOAuthDialogStatus('');
     pasteField.hidden = !paste;
   }
   clearOAuthCredentialInput(pasteInput);
   if (pasteInput) pasteInput.required = paste;
-  if (proxyControls) proxyControls.hidden = paste;
+  const countField = document.getElementById('oauthLinkCountField');
+  if (countField) {
+    countField.hidden = paste || !(credentialMethod || (xai && xaiMethod === 'manual'));
+    const count = document.getElementById('oauthLinkCount');
+    if (count) count.disabled = countField.hidden;
+  }
+  if (proxyControls) proxyControls.hidden = paste && !pasteUsesLoginProxy(credentialMethod);
   if (zaiControls) zaiControls.hidden = !zai;
   if (cursorControls) cursorControls.hidden = !cursor;
   if (vertexControls) vertexControls.hidden = !vertex;
@@ -838,18 +881,13 @@ function syncOAuthProviderFields() {
     if (!cursorAPIKey) clearCursorSecret(cursorAPIKeyInput);
   }
   // 保留 required 的辅助语义，空输入由对应流程提示并聚焦。
-  if (authorizeButton) authorizeButton.formNoValidate = cursorAPIKey || paste;
-  if (sessionFields && (accioJSON || codebuddyFile || xai || codexPersonalAccessToken || paste || zaiAPIKey || cursorAPIKey || vertex)) sessionFields.hidden = true;
-  if (codexPersonalAccessTokenField) codexPersonalAccessTokenField.hidden = !codexPersonalAccessToken;
-  if (codexPersonalAccessTokenInput) {
-    codexPersonalAccessTokenInput.required = codexPersonalAccessToken;
-    if (!codexPersonalAccessToken) clearOAuthCredentialInput(codexPersonalAccessTokenInput);
-  }
+  if (authorizeButton) authorizeButton.formNoValidate = cursorAPIKey || paste || (xai && xaiMethod !== 'manual');
+  if (sessionFields && (accioJSON || codebuddyFile || xai || paste || zaiAPIKey || cursorAPIKey || vertex)) sessionFields.hidden = true;
   if (secretField) secretField.hidden = !xai || xaiMethod === 'manual';
   if (textarea) {
     textarea.required = xai && xaiMethod !== 'manual';
     textarea.setAttribute?.('aria-describedby', 'xaiCredentialSecretHint oauthLoginDialogStatus');
-    if (!textarea.required) textarea.removeAttribute?.('aria-invalid');
+    clearOAuthCredentialInput(textarea);
   }
   if (description) {
     const descriptionKey = accio
@@ -858,8 +896,8 @@ function syncOAuthProviderFields() {
       ? 'channels.qoder.description'
       : codebuddyFile
       ? 'channels.codebuddy.fileHint'
-      : codexPersonalAccessToken
-      ? 'channels.codex.personalAccessTokenDescription'
+      : provider === 'gemini'
+      ? (credentialMethod === 'ai_studio' ? 'channels.gemini.studioDescription' : 'channels.gemini.description')
       : vertex
       ? 'channels.vertex.description'
       : cursor
@@ -868,9 +906,7 @@ function syncOAuthProviderFields() {
       ? (zaiAPIKey ? 'channels.zai.apiKeyDescription' : 'channels.zai.oauthDescription')
       : xai
       ? (xaiMethod === 'manual' ? 'channels.xai.manualDescription' : 'channels.xai.importDescription')
-      : (anthropic
-          ? 'channels.anthropic.codeDescription'
-          : pasteDescription || 'channels.oauth.loginDialogDescription');
+      : pasteDescription || (anthropic ? 'channels.anthropic.codeDescription' : 'channels.oauth.loginDialogDescription');
     description.setAttribute?.('data-i18n', descriptionKey);
     if (typeof window !== 'undefined' && typeof window.t === 'function') {
       description.textContent = window.t(descriptionKey);
@@ -909,9 +945,7 @@ function setOAuthAuthorizeButtonLabel(provider, method, button = document.getEle
     ? (method === 'manual' ? 'channels.xai.generateLink' : 'channels.xai.importSecrets')
     : OAUTH_LOGIN_PASTE_DESCRIPTIONS[method]
     ? 'channels.oauth.importCredentials'
-    : (provider === 'codex' && method === 'personalAccessToken'
-        ? 'channels.codex.personalAccessTokenSubmit'
-        : 'channels.oauth.startAuthorization');
+    : 'channels.oauth.startAuthorization';
   button.setAttribute?.('data-i18n', key);
   if (typeof window !== 'undefined' && typeof window.t === 'function') button.textContent = window.t(key);
 }
@@ -987,10 +1021,12 @@ function showOAuthSession(session, provider = 'codex') {
   sessionFields.hidden = false;
   const sessionKey = config.pollOnly
     ? `${config.i18n}.sessionDescription`
-    : (config.authorizationCode ? 'channels.anthropic.sessionDescription' : 'channels.oauth.sessionDescription');
+    : config.provider === 'gemini'
+      ? (document.getElementById('geminiOAuthMethod')?.value === 'ai_studio' ? 'channels.oauth.sessionDescription' : 'channels.gemini.description')
+      : (config.authorizationCode ? 'channels.anthropic.sessionDescription' : 'channels.oauth.sessionDescription');
   if (sessionDescription) sessionDescription.textContent = window.t(sessionKey);
   const callbackKey = config.authorizationCode ? 'channels.anthropic.authorizationCode' : 'channels.oauth.callbackURL';
-  const hintKey = config.authorizationCode ? 'channels.anthropic.authorizationCodeHint' : 'channels.oauth.callbackHint';
+  const hintKey = config.provider === 'gemini' ? sessionKey : config.authorizationCode ? 'channels.anthropic.authorizationCodeHint' : 'channels.oauth.callbackHint';
   const submitKey = config.authorizationCode ? 'channels.anthropic.submitAuthorizationCode' : 'channels.oauth.submitCallback';
   if (callbackLabel) {
     callbackLabel.setAttribute?.('data-i18n', callbackKey);
@@ -1569,7 +1605,7 @@ async function submitXAICredentialBatch(
     button.disabled = true;
     button.setAttribute?.('aria-busy', 'true');
   }
-  let completed = false;
+  let view = 'edit';
   try {
     if (typeof document !== 'undefined') resetOAuthCredentialImportProgress('oauthLoginDialog');
     setXAICredentialImportView('importing', textarea, button);
@@ -1587,49 +1623,20 @@ async function submitXAICredentialBatch(
     const result = await readXAICredentialImportStream(response, onEvent, {
       fetcher, delay, signal
     });
-    completed = true;
+    view = result.failed > 0 ? 'retry' : 'result';
     return result;
   } finally {
     if (button) {
       button.disabled = false;
       button.removeAttribute?.('aria-busy');
     }
-    setXAICredentialImportView(completed ? 'result' : 'edit', textarea, button);
-  }
-}
-
-/**
- * @brief 通过单独的 PAT 接口校验并保存 Codex 渠道。
- * @param input PAT 输入框，提交前清空
- * @param fetcher 带认证的请求函数
- * @param signal 中止请求的信号
- * @param proxyURL 登录及渠道使用的代理
- * @return 渠道保存结果；输入无效或请求失败时拒绝
- */
-async function submitCodexPersonalAccessToken(input, fetcher = fetchDataWithAuth, signal = undefined, proxyURL = '') {
-  let accessToken = String(input?.value || '').trim();
-  if (!accessToken) {
-    input?.setAttribute?.('aria-invalid', 'true');
-    input?.focus?.();
-    throw new Error(window.t('channels.codex.personalAccessTokenRequired'));
-  }
-  if (!accessToken.startsWith('at-')) {
-    input?.setAttribute?.('aria-invalid', 'true');
-    input?.focus?.();
-    throw new Error(window.t('channels.codex.personalAccessTokenInvalid'));
-  }
-  let body = JSON.stringify({ access_token: accessToken, proxy_url: String(proxyURL || '').trim() });
-  accessToken = '';
-  clearOAuthCredentialInput(input);
-  try {
-    return await fetcher('/admin/codex/personal-access-token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body,
-      signal
-    });
-  } finally {
-    body = '';
+    if (!signal?.aborted) {
+      setXAICredentialImportView(view, textarea, button);
+      if (view !== 'result') {
+        textarea?.setAttribute?.('aria-invalid', 'true');
+        textarea?.focus?.();
+      }
+    }
   }
 }
 
@@ -1689,7 +1696,7 @@ async function startOAuth(provider, button, site = undefined) {
     if (method) method.disabled = true;
     if (button) button.disabled = true;
     setCodexAuthStatus(window.t(`${config.i18n}.oauthStarting`));
-    let startOptions = oauthStartOptions(config.provider, { proxyURL: oauthProxyURLValue() });
+    let startOptions = oauthStartOptions(config.provider, { proxyURL: oauthProxyURLValue(), method: method?.value });
     if (config.provider === 'accio') {
       const region = document.getElementById('accioOAuthRegion')?.value;
       if (!['cn', 'global'].includes(region)) throw new Error(window.t('channels.accio.invalidRegion'));
@@ -1749,11 +1756,21 @@ function oauthProxyURLValue() {
   return document.getElementById('oauthProxyURL')?.value || '';
 }
 
-// oauthStartOptions builds the start request; the proxy carries the whole login
-// and is saved on the channel it creates.
-function oauthStartOptions(provider, { proxyURL = '', site = 'zai' } = {}) {
+/**
+ * @brief 单账号与批量授权共用登录参数，所选代理从授权一直沿用至建渠。
+ * @param provider 登录提供商
+ * @param options 代理、站点、授权方式及可选批量链接数
+ * @return 发送至登录接口的 JSON 请求选项
+ */
+function oauthStartOptions(provider, { proxyURL = '', site = 'zai', method, count } = {}) {
   const body = { proxy_url: String(proxyURL || '').trim() };
+  if (count) Object.assign(body, { provider, method, count });
   if (provider === 'zai') body.site = site;
+  if (provider === 'anthropic' && method === 'setup-token') body.method = method;
+  if (provider === 'gemini') {
+    body.method = method;
+    if (method === 'code_assist') body.project_id = document.getElementById('geminiProjectID')?.value.trim();
+  }
   return {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1803,6 +1820,8 @@ async function stopActiveXAIImport(options = {}) {
  */
 async function stopActiveOAuth(options = {}) {
   activeOAuthLoginImport?.abort();
+  oauthImportLinks = null;
+  clearOAuthCredentialInput(document.getElementById('oauthCallbackURL'));
   clearOAuthCredentialInput(document.getElementById('oauthLoginCredentialText'));
   if (activeAccioImportFlow) {
     activeAccioImportFlow.controller.abort();
@@ -1849,7 +1868,6 @@ async function stopActiveOAuth(options = {}) {
   }
   await Promise.all([
     stopActiveCodexOAuth({ closeDialog: false }),
-    stopActiveCodexPersonalAccessToken(),
     stopActiveXAIImport({ closeDialog: false }),
     stopActiveZAIKeyImport(),
     stopActiveCursorImport()
@@ -1896,25 +1914,6 @@ function stopActiveZAIKeyImport() {
   // 浏览器授权仍存在时，取消 Key 导入不能解锁该授权的站点。
   const site = document.getElementById('zaiOAuthSite');
   if (site && activeCodexOAuthFlow?.provider !== 'zai') site.disabled = false;
-}
-
-/**
- * @brief 停止 PAT 校验并清除输入，包括未提交的令牌。
- */
-function stopActiveCodexPersonalAccessToken() {
-  const flow = activeCodexPersonalAccessTokenFlow;
-  if (flow) {
-    flow.cancelling = true;
-    flow.controller?.abort?.();
-    if (activeCodexPersonalAccessTokenFlow === flow) activeCodexPersonalAccessTokenFlow = null;
-    if (flow.button) {
-      flow.button.disabled = false;
-      flow.button.removeAttribute?.('aria-busy');
-    }
-  }
-  clearOAuthCredentialInput(flow?.input || document.getElementById('codexPersonalAccessToken'));
-  const method = document.getElementById('codexOAuthMethod');
-  if (method) method.disabled = false;
 }
 
 async function stopActiveCodexOAuth(options = {}) {
@@ -1992,63 +1991,112 @@ async function restartOAuth(provider, button) {
 }
 
 /**
- * @brief 将粘贴的对象序列或对象数组拆成文件，保留原文，由导入任务解析凭证和聚合包。
- * @param text 已去除首尾空白的 JSON 文本
- * @param authJSON 登录框只接受原生 auth.json 外层结构，具体凭证字段由后端校验
- * @return 按粘贴顺序排列的文件；格式无效时返回 null
+ * @brief 只将登录代理传给支持此契约的导入方式。
+ * @param mode 授权方式
+ * @return 校验和建渠均使用本次代理时返回 true
  */
-function pastedOAuthCredentialFiles(text, authJSON = false) {
-  const array = text.startsWith('[');
-  if (array && !text.endsWith(']')) return null;
-  const source = array ? text.slice(1, -1) : text;
-  const files = [];
-  let depth = 0;
-  let start = 0;
-  let end = 0;
-  // 跳过字符串中的花括号，只在最外层对象结束时切分。
-  for (const match of source.matchAll(/"(?:\\.|[^"\\])*"|[{}]/g)) {
-    if (match[0] === '{') {
-      if (depth++ === 0) {
-        start = match.index;
-        if (source.slice(end, start).trim() !== (array && files.length ? ',' : '')) return null;
-      }
-    } else if (match[0] === '}') {
-      if (--depth < 0) return null;
-      if (depth !== 0) continue;
-      end = match.index + 1;
-      const raw = source.slice(start, end);
-      try {
-        const { tokens } = JSON.parse(raw);
-        if (authJSON && (!tokens || typeof tokens !== 'object' || Array.isArray(tokens))) return null;
-      } catch {
-        return null;
-      }
-      files.push(new File([raw], `paste-${files.length + 1}.json`, { type: 'application/json' }));
-    }
-  }
-  return files.length && !source.slice(end).trim() ? files : null;
+function pasteUsesLoginProxy(mode) {
+  return ['personalAccessToken', 'anthropic-cookie', 'anthropic-setup-cookie', 'anthropic-setup', 'anthropic'].includes(mode);
 }
 
 /**
- * @brief 裸令牌只交给显式选择的提供商，空行不改变后续行号。
- * @param text 粘贴的原文
- * @param mode 输入方式
- * @return 每个非空行对应一个独立的导入文件；误粘 JSON 或行内含空白时返回 null
+ * @brief 将 JSON 对象序列拆为独立记录，保留原始数字及字符串；破损的 JSONL 按行恢复。
+ * @param text 去除首尾空白的粘贴内容
+ * @return 对象原文数组；无法分割时返回原文行以便逐条校验
  */
-function pastedRefreshTokenFiles(text, mode) {
-  const files = [];
-  for (const [index, line] of text.split(/\r?\n/).entries()) {
-    const token = line.trim();
-    if (!token) continue;
-    if (/\s|^[{["]/.test(token)) return null;
-    // sub2api@7c874ac frontend/src/components/account/CreateAccountModal.vue: OPENAI_MOBILE_RT_CLIENT_ID
-    const credential = mode === 'codex-mobile'
-      ? { type: 'codex', client_id: 'app_LlGpXReQgckcGGUo2JrYvtJK', refresh_token: token }
-      : { type: mode, refresh_token: token };
-    const name = `line-${String(index + 1).padStart(5, '0')}.json`;
-    files.push(new File([JSON.stringify(credential)], name, { type: 'application/json' }));
+function splitCredentialObjects(text) {
+  const array = text.startsWith('[') && text.endsWith(']');
+  const source = array ? text.slice(1, -1) : text;
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (const match of source.matchAll(/"(?:\\.|[^"\\\r\n])*"|[{}\[\],\n]/g)) {
+    const char = match[0];
+    if (char === '{' || char === '[') depth++;
+    if (char === '}' || char === ']') depth--;
+    if (depth !== 0) continue;
+    if (!array && char === '\n') {
+      const line = source.slice(start, match.index).trim();
+      if (line) parts.push(line);
+      start = match.index + 1;
+    } else if (array && char === ',') {
+      parts.push(source.slice(start, match.index).trim());
+      start = match.index + 1;
+    } else if (!array && char === '}') {
+      parts.push(source.slice(start, match.index + 1).trim());
+      start = match.index + 1;
+    }
   }
-  return files;
+  if (array) return [...parts, source.slice(start).trim()];
+  const tail = source.slice(start).trim();
+  if (tail) {
+    const lines = tail.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    // 同一行对象后的残缺片段不能静默丢弃或当成下一条独立记录。
+    if (source[start - 1] === '}') parts[parts.length - 1] += lines.shift();
+    parts.push(...lines);
+  }
+  return parts;
+}
+
+/**
+ * @brief 仅按用户选择构造单条导入记录，非法行不会被当成其他提供商的凭证。
+ * @param token 单行输入
+ * @param mode 当前方式
+ * @return 传入导入管线的凭证对象；格式非法时为 null
+ */
+function oauthLineCredential(token, mode) {
+  if (mode === 'anthropic-cookie' || mode === 'anthropic-setup-cookie') {
+    if (!/^(?:[^\s;={}\[\]"]+|(?:Cookie:\s*)?(?:[^;]+;\s*)*sessionKey=[^;\s]+(?:;.*)?)$/i.test(token)) return null;
+    return { type: 'anthropic', session_key: token, setup_token: mode === 'anthropic-setup-cookie' };
+  }
+  if (/\s|^[{["]/.test(token)) return null;
+  if (mode === 'personalAccessToken') {
+    return /^at-.+/.test(token) ? { type: 'codex', auth_mode: mode, access_token: token } : null;
+  }
+  if (mode === 'anthropic-setup') {
+    return /^sk-ant-oat.+/.test(token) ? { type: 'anthropic', setup_token: true, access_token: token } : null;
+  }
+  // sub2api@7c874ac CreateAccountModal.vue: OPENAI_MOBILE_RT_CLIENT_ID
+  return mode === 'codex-mobile'
+    ? { type: 'codex', client_id: 'app_LlGpXReQgckcGGUo2JrYvtJK', refresh_token: token }
+    : { type: mode, refresh_token: token };
+}
+
+/**
+ * @brief 将每个非空行或 JSON 对象交给独立任务项；混合输入的坏项只发送空对象，不回传原文。
+ * @param text 粘贴内容
+ * @param mode 凭证格式
+ * @param login 登录框对原生格式执行额外结构校验
+ * @return 可提交的文件；所有非空项均非法时为 null
+ */
+function pastedOAuthCredentialFiles(text, mode, login) {
+  if (!text.trim()) return [];
+  const json = mode === 'json' || mode === 'anthropic-json';
+  const parts = json ? splitCredentialObjects(text.trim()) : text.split(/\r?\n/);
+  const files = [];
+  const proxy = login && pasteUsesLoginProxy(mode) ? oauthProxyURLValue() : '';
+  let valid = 0;
+  for (const [index, part] of parts.entries()) {
+    const value = part.trim();
+    if (!json && !value) continue;
+    let raw;
+    if (json) {
+      try {
+        const obj = JSON.parse(value);
+        if (obj && typeof obj === 'object' && !Array.isArray(obj) &&
+          (!login || (mode === 'json' ? obj.tokens && typeof obj.tokens === 'object' && !Array.isArray(obj.tokens)
+            : obj.claudeAiOauth || obj.credentials || obj.credential || obj.tokens || obj.refresh_token || obj.refreshToken || obj.access_token || obj.type === 'sub2api-data'))) raw = value;
+      } catch { /* 已分隔的非法对象仅影响本项。 */ }
+    } else {
+      const credential = oauthLineCredential(value, mode);
+      if (credential && proxy) credential.proxy_url = proxy;
+      if (credential) raw = JSON.stringify(credential);
+    }
+    if (raw) valid++;
+    const number = String(index + 1).padStart(parts.length >= 10 || !json ? 5 : 1, '0');
+    files.push(new File([raw || '{}'], `${json ? 'paste' : 'line'}-${number}.json`, { type: 'application/json' }));
+  }
+  return valid ? files : null;
 }
 
 /**
@@ -2062,16 +2110,21 @@ function pastedRefreshTokenFiles(text, mode) {
 function readOAuthCredentialPaste(input, mode, prefix, fileCount = 0) {
   const text = input?.value || '';
   const login = prefix === 'oauthLoginDialog';
-  const pasted = mode !== 'json' ? pastedRefreshTokenFiles(text, mode)
-    : text.trim() ? pastedOAuthCredentialFiles(text.trim(), login) : [];
+  const pasted = pastedOAuthCredentialFiles(text, mode, login);
   if (pasted && (pasted.length || fileCount)) {
     input?.removeAttribute?.('aria-invalid');
     return pasted;
   }
   let key = login ? 'channels.oauth.pasteRequired' : 'channels.oauth.credentialInputRequired';
   if (!pasted) {
-    key = mode !== 'json' ? 'channels.oauth.rtInvalid'
-      : login ? 'channels.codex.authJSONInvalid' : 'channels.oauth.credentialTextInvalid';
+    key = ({
+      json: login ? 'channels.codex.authJSONInvalid' : 'channels.oauth.credentialTextInvalid',
+      'anthropic-json': 'channels.oauth.credentialTextInvalid',
+      'anthropic-cookie': 'channels.anthropic.cookieInvalid',
+      'anthropic-setup-cookie': 'channels.anthropic.cookieInvalid',
+      'anthropic-setup': 'channels.anthropic.setupInvalid',
+      personalAccessToken: 'channels.codex.personalAccessTokenInvalid'
+    })[mode] || 'channels.oauth.rtInvalid';
   }
   resetOAuthCredentialImportProgress(prefix);
   setOAuthCredentialImportStatus(window.t(key), 'error', prefix);
@@ -2081,16 +2134,98 @@ function readOAuthCredentialPaste(input, mode, prefix, fileCount = 0) {
 }
 
 /**
+ * @brief 多账号授权逐一生成独立链接；Gemini 也使用此手动回填流程，不占用 Codex 的本地端口。
+ * @param provider 提供商选择框
+ * @param method 授权方式选择框
+ * @param button 开始或重试按钮
+ * @param count 需要的独立登录会话数
+ * @return 获取链接并更新对话框后完成的 Promise
+ */
+async function startOAuthImportLinks(provider, method, button, count) {
+  if (activeOAuthLoginImport) return;
+  const project = document.getElementById('geminiProjectID');
+  if (method.value === 'code_assist' && /[\s/]/.test(project.value.trim())) {
+    setCodexOAuthDialogStatus(window.t('channels.gemini.projectInvalid'), 'error');
+    project.setAttribute('aria-invalid', 'true');
+    project.focus();
+    return;
+  }
+  project?.removeAttribute?.('aria-invalid');
+  const controller = new AbortController();
+  activeOAuthLoginImport = controller;
+  const countInput = document.getElementById('oauthLinkCount');
+  countInput.disabled = provider.disabled = method.disabled = button.disabled = true;
+  resetOAuthCredentialImportProgress('oauthLoginDialog');
+  const config = oauthProviderConfig(provider.value);
+  setCodexOAuthDialogStatus(window.t(`${config.i18n}.oauthStarting`));
+  try {
+    const options = oauthStartOptions(provider.value, { proxyURL: oauthProxyURLValue(), method: method.value, count });
+    options.signal = controller.signal;
+    const links = await fetchDataWithAuth('/admin/oauth/credentials/authorize', options);
+    if (controller.signal.aborted) return;
+    if (!Array.isArray(links) || links.length !== count || !showOAuthSession(links[0], provider.value)) {
+      throw new Error(window.t(`${config.i18n}.oauthFailed`));
+    }
+    oauthImportLinks = links;
+    document.getElementById('oauthAuthorizationURL').value = links.map(link => link.url).join('\n');
+    document.getElementById('oauthOpenLink').hidden = count > 1;
+    document.getElementById('oauthSubmitCallback').disabled = false;
+    if (count > 1) {
+      const hint = document.getElementById('oauthCallbackHint');
+      hint.setAttribute('data-i18n', 'channels.oauth.batchCallbackHint');
+      hint.textContent = window.t('channels.oauth.batchCallbackHint');
+    }
+  } catch {
+    if (controller.signal.aborted) return;
+    if (!oauthImportLinks) provider.disabled = method.disabled = countInput.disabled = false;
+    setCodexOAuthDialogStatus(window.t(provider.value === 'gemini' && method.value === 'ai_studio'
+      ? 'channels.gemini.studioDescription' : `${config.i18n}.oauthFailed`), 'error');
+  } finally {
+    if (activeOAuthLoginImport === controller) {
+      activeOAuthLoginImport = null;
+      button.disabled = false;
+    }
+  }
+}
+
+/**
+ * @brief 回调 URL 和 code#state 按 state 匹配，Google 裸码按生成顺序匹配；无效回调不消费链接。
+ * @param text 非空回调文本
+ * @param links 本次生成的授权链接
+ * @return 按输入顺序的导入记录；所有回调均非法时返回 null
+ */
+function oauthCallbackFiles(text, links) {
+  const states = new Set(links.map(link => link.state));
+  let valid = 0;
+  const files = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean).map((line, index) => {
+    let [code, state] = line.split('#');
+    if (/^https?:/i.test(line) || /^\??code=/.test(line)) {
+      const query = new URLSearchParams(line.slice(line.indexOf('?') + 1).split('#')[0]);
+      code = query.get('code');
+      state = query.get('state');
+    } else if (!line.includes('#')) {
+      state = links[index]?.state;
+    }
+    const ok = code && !/\s/.test(code) && states.has(state);
+    if (ok) valid++;
+    const raw = ok ? JSON.stringify({ state, authorization_code: code }) : '{}';
+    return new File([raw], `line-${String(index + 1).padStart(5, '0')}.json`, { type: 'application/json' });
+  });
+  return valid ? files : null;
+}
+
+/**
  * @brief 将登录框粘贴内容交给批量导入，保留对话框以便查看逐项结果。
  * @param provider 认证类型下拉框
  * @param method 当前提供商的授权方式下拉框
  * @param button 登录框提交按钮
+ * @param input 本次提交的凭证或回调输入框
+ * @param files 已按授权链接绑定的回调文件；普通粘贴从输入框解析
  * @return 导入跟踪结束或校验失败时完成的 Promise
  * @note 提交前清空输入，避免凭证残留和重复提交。
  */
-async function importOAuthLoginCredentials(provider, method, button) {
-  const input = document.getElementById('oauthLoginCredentialText');
-  const files = readOAuthCredentialPaste(input, method.value, 'oauthLoginDialog');
+async function importOAuthLoginCredentials(provider, method, button,
+  input = document.getElementById('oauthLoginCredentialText'), files = readOAuthCredentialPaste(input, method.value, 'oauthLoginDialog')) {
   if (!files) return;
   const controller = new AbortController();
   activeOAuthLoginImport = controller;
@@ -2103,6 +2238,7 @@ async function importOAuthLoginCredentials(provider, method, button) {
       provider: provider.value, prefix: 'oauthLoginDialog', signal: controller.signal
     });
     if (!controller.signal.aborted && (!result || result.failed > 0)) {
+      input.readOnly = false;
       input.setAttribute?.('aria-invalid', 'true');
       input.focus?.();
     }
@@ -2137,6 +2273,7 @@ async function importOAuthCredentials(files, button, fetcher = fetchWithAuth, op
   const formData = new FormData();
   selectedFiles.forEach(file => formData.append('files', file));
   formData.append('provider', provider);
+  if (prefix === 'oauthLoginDialog') formData.append('source', 'login');
   formData.append('priority_increment', String(priorityIncrement));
   try {
     if (button) button.disabled = true;
@@ -2174,7 +2311,7 @@ async function importOAuthCredentials(files, button, fetcher = fetchWithAuth, op
     return result;
   } catch (error) {
     if (signal?.aborted) return null;
-    const message = error instanceof OAuthCredentialImportResponseError
+    const message = prefix !== 'oauthLoginDialog' && error instanceof OAuthCredentialImportResponseError
       ? error.message : window.t('channels.oauth.importFailed');
     setCodexAuthStatus(message, 'error');
     setOAuthCredentialImportStatus(message, 'error', prefix);
@@ -3504,7 +3641,6 @@ function setupOAuthActions() {
   const loginForm = document.getElementById('oauthLoginForm');
   const providerSelect = document.getElementById('oauthProviderSelect');
   const codexMethod = document.getElementById('codexOAuthMethod');
-  const codexPersonalAccessToken = document.getElementById('codexPersonalAccessToken');
   const xaiMethod = document.getElementById('xaiOAuthMethod');
   const xaiCredentialValues = document.getElementById('xaiCredentialValues');
   setupQoderOAuthActions();
@@ -3576,7 +3712,7 @@ function setupOAuthActions() {
     xaiMethod.addEventListener('change', syncOAuthProviderFields);
     xaiMethod.dataset.bound = '1';
   }
-  for (const method of [codexMethod, document.getElementById('antigravityOAuthMethod')]) {
+  for (const method of [codexMethod, ...['antigravity', 'anthropic', 'gemini'].map(oauthCredentialMethod)]) {
     if (!method || method.dataset.bound) continue;
     method.addEventListener('change', syncOAuthProviderFields);
     method.dataset.bound = '1';
@@ -3646,11 +3782,15 @@ function setupOAuthActions() {
   if (loginForm && providerSelect && authorizeButton && !loginForm.dataset.bound) {
     loginForm.addEventListener('submit', async event => {
       event.preventDefault();
-      if (activeCodexOAuthFlow || activeCodexPersonalAccessTokenFlow || activeOAuthLoginImport || activeXAIImportFlow ||
+      if (activeCodexOAuthFlow || activeOAuthLoginImport || activeXAIImportFlow ||
         activeZAIKeyFlow || activeCursorImportFlow || activeCodeBuddyFileFlow || activeVertexImportFlow || activeQoderImportFlow || activeAccioImportFlow) return;
       const method = oauthCredentialMethod(providerSelect.value);
       if (OAUTH_LOGIN_PASTE_DESCRIPTIONS[method?.value]) {
         return importOAuthLoginCredentials(providerSelect, method, authorizeButton);
+      }
+      const count = document.getElementById('oauthLinkCount');
+      if (providerSelect.value === 'gemini' || (count && !count.disabled && Number(count.value) > 1)) {
+        return startOAuthImportLinks(providerSelect, method || xaiMethod, authorizeButton, Number(count?.value) || 1);
       }
       providerSelect.disabled = true;
       const codebuddyProvider = providerSelect.value === 'codebuddy' || providerSelect.value === 'codebuddy-international';
@@ -3692,45 +3832,6 @@ function setupOAuthActions() {
             providerSelect.disabled = false;
           }
         }
-      } else if (providerSelect.value === 'codex' && codexMethod?.value === 'personalAccessToken') {
-        const controller = typeof AbortController === 'function' ? new AbortController() : null;
-        const flow = {
-          button: authorizeButton, input: codexPersonalAccessToken, cancelling: false, controller
-        };
-        activeCodexPersonalAccessTokenFlow = flow;
-        codexMethod.disabled = true;
-        authorizeButton.disabled = true;
-        authorizeButton.setAttribute?.('aria-busy', 'true');
-        try {
-          setCodexOAuthDialogStatus(window.t('channels.codex.personalAccessTokenValidating'));
-          await submitCodexPersonalAccessToken(
-            codexPersonalAccessToken, fetchDataWithAuth, controller?.signal, oauthProxyURLValue()
-          );
-          if (flow.cancelling || activeCodexPersonalAccessTokenFlow !== flow) return;
-          closeOAuthLoginDialogElement();
-          setCodexAuthStatus(window.t('channels.codex.personalAccessTokenComplete'), 'success');
-          if (window.showSuccess) window.showSuccess(window.t('channels.codex.personalAccessTokenComplete'));
-          try {
-            await reloadChannelsList({ throwOnError: true });
-          } catch {
-            if (flow.cancelling || activeCodexPersonalAccessTokenFlow !== flow) return;
-            const message = window.t('channels.codex.personalAccessTokenReloadFailed');
-            setCodexAuthStatus(message, 'error');
-            if (window.showError) window.showError(message);
-          }
-        } catch (error) {
-          if (flow.cancelling || activeCodexPersonalAccessTokenFlow !== flow) return;
-          codexPersonalAccessToken?.setAttribute?.('aria-invalid', 'true');
-          codexPersonalAccessToken?.focus?.();
-          const message = error?.message || window.t('channels.codex.personalAccessTokenFailed');
-          setCodexOAuthDialogStatus(message, 'error');
-          if (window.showError) window.showError(message);
-        } finally {
-          if (activeCodexPersonalAccessTokenFlow === flow) activeCodexPersonalAccessTokenFlow = null;
-          codexMethod.disabled = false;
-          authorizeButton.disabled = false;
-          authorizeButton.removeAttribute?.('aria-busy');
-        }
       } else if (providerSelect.value === 'xai') {
         const method = xaiMethod?.value || 'manual';
         if (method === 'manual') {
@@ -3754,7 +3855,8 @@ function setupOAuthActions() {
             if (result.created > 0) await reloadChannelsList();
           } catch (error) {
             if (flow.cancelling || activeXAIImportFlow !== flow) return;
-            const message = error?.message || window.t('channels.xai.importFailed');
+            const required = window.t('channels.xai.secretRequired');
+            const message = error?.message === required ? required : window.t('channels.xai.importFailed');
             setCodexOAuthDialogStatus(message, 'error');
             if (window.showError) window.showError(message);
           } finally {
@@ -3874,7 +3976,9 @@ function setupOAuthActions() {
     button.dataset.bound = '1';
   }
   if (restartButton && !restartButton.dataset.bound) {
-    restartButton.addEventListener('click', () => restartOAuth(
+    restartButton.addEventListener('click', () => oauthImportLinks
+      ? startOAuthImportLinks(providerSelect, oauthCredentialMethod(providerSelect.value) || xaiMethod, restartButton, oauthImportLinks.length)
+      : restartOAuth(
       activeCodexOAuthFlow?.provider || selectedOAuthProvider(providerSelect?.value),
       restartButton
     ));
@@ -3894,11 +3998,43 @@ function setupOAuthActions() {
         return;
       }
       callbackURL.removeAttribute('aria-invalid');
+      if (oauthImportLinks) {
+        if (activeOAuthLoginImport) return;
+        const links = oauthImportLinks;
+        const files = oauthCallbackFiles(value, links);
+        if (!files) {
+          callbackURL.setAttribute('aria-invalid', 'true');
+          callbackURL.focus();
+          setCodexOAuthDialogStatus(window.t('channels.oauth.invalidCallbackBatch'), 'error');
+          return;
+        }
+        restartButton.disabled = true;
+        try {
+          await importOAuthLoginCredentials(providerSelect, oauthCredentialMethod(provider) || xaiMethod,
+            callbackButton, callbackURL, files);
+        } finally {
+          if (oauthImportLinks === links) {
+            restartButton.disabled = false;
+            callbackButton.disabled = true;
+            providerSelect.disabled = true;
+            const method = oauthCredentialMethod(provider) || xaiMethod;
+            if (method) method.disabled = true;
+          }
+        }
+        return;
+      }
+      if (/\r|\n/.test(value)) {
+        callbackURL.setAttribute('aria-invalid', 'true');
+        callbackURL.focus();
+        setCodexOAuthDialogStatus(window.t('channels.oauth.invalidCallbackBatch'), 'error');
+        return;
+      }
       try {
         if (callbackButton) callbackButton.disabled = true;
         setCodexOAuthDialogStatus(window.t(providerConfig.authorizationCode
           ? 'channels.anthropic.authorizationCodeSubmitting' : 'channels.oauth.callbackSubmitting'));
         await submitOAuthCallback(provider, value, fetchDataWithAuth, activeCodexOAuthFlow?.state || '');
+        clearOAuthCredentialInput(callbackURL);
         setCodexOAuthDialogStatus(window.t(providerConfig.authorizationCode
           ? 'channels.anthropic.authorizationCodeAccepted' : 'channels.oauth.callbackAccepted'), 'success');
       } catch (error) {
@@ -4247,7 +4383,6 @@ if (typeof module !== 'undefined' && module.exports) {
     setOAuthCredentialView,
     setupOAuthActions,
     showOAuthSession,
-    submitCodexPersonalAccessToken,
     submitOAuthCallback,
     submitCursorCredential,
     looksLikeCursorCLISessionSecret,

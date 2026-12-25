@@ -43,6 +43,7 @@ import (
 	"ccLoad/internal/zaiauth"
 
 	"github.com/gin-gonic/gin"
+	"golang.org/x/sync/singleflight"
 )
 
 /**
@@ -213,6 +214,7 @@ type Server struct {
 	modelCatalogSyncStarted atomic.Bool
 	wg                      sync.WaitGroup // 等待所有后台goroutine结束
 
+	geminiRefreshes              singleflight.Group ///< 同一渠道的 Google 个人令牌刷新共享一次兑换。
 	oauthCredentialImportRunMu   sync.Mutex
 	oauthCredentialImportJobsMu  sync.Mutex
 	oauthCredentialImportJobs    *oauthCredentialImportJobManager
@@ -1967,6 +1969,7 @@ func (s *Server) setupWebRoutes(r *gin.Engine) {
 		admin.GET("/channels/filter-options", s.HandleChannelsFilterOptions)
 		admin.GET("/channels/export", s.HandleExportChannelsCSV)
 		admin.POST("/channels/import", s.HandleImportChannelsCSV)
+		admin.POST("/oauth/credentials/authorize", s.HandleOAuthImportAuthorization)
 		admin.POST("/oauth/credentials/import/jobs", s.HandleStartOAuthCredentialImportJob)
 		admin.GET("/oauth/credentials/import/jobs/:id", s.HandleOAuthCredentialImportJob)
 		admin.GET("/oauth/credentials/cleanup/options", s.HandleOAuthCredentialCleanupOptions)

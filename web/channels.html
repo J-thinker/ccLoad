@@ -83,27 +83,35 @@
                       </span>
                     </button>
                     <button type="button" class="channel-page-menu__item" role="menuitem" data-oauth-provider="codex"
-                      data-i18n-title="channels.oauth.providerCodexDesc" title="浏览器 OAuth、PAT、手动 RT、Mobile RT 或 auth.json">
+                      data-i18n-title="channels.oauth.providerCodexDesc" title="浏览器 OAuth、PAT、手动 RT、Mobile RT 或 auth.json（支持批量）">
                       <span class="channel-page-menu__icon channel-provider-avatar" data-auth-type="codex_oauth" data-provider-icon aria-hidden="true"></span>
                       <span class="channel-page-menu__text">
                         <span class="channel-page-menu__title" data-i18n="channels.oauth.providerCodex">Codex</span>
-                        <span class="channel-page-menu__desc" data-i18n="channels.oauth.providerCodexDesc">浏览器 OAuth、PAT、手动 RT、Mobile RT 或 auth.json</span>
+                        <span class="channel-page-menu__desc" data-i18n="channels.oauth.providerCodexDesc">浏览器 OAuth、PAT、手动 RT、Mobile RT 或 auth.json（支持批量）</span>
                       </span>
                     </button>
                     <button type="button" class="channel-page-menu__item" role="menuitem" data-oauth-provider="anthropic"
-                      data-i18n-title="channels.oauth.providerAnthropicDesc" title="浏览器登录后粘贴授权码">
+                      data-i18n-title="channels.oauth.providerAnthropicDesc" title="浏览器或 Cookie 授权、setup-token、RT 或凭据 JSON（支持批量）">
                       <span class="channel-page-menu__icon channel-provider-avatar" data-auth-type="anthropic_oauth" data-provider-icon aria-hidden="true"></span>
                       <span class="channel-page-menu__text">
                         <span class="channel-page-menu__title" data-i18n="channels.oauth.providerAnthropic">Anthropic</span>
-                        <span class="channel-page-menu__desc" data-i18n="channels.oauth.providerAnthropicDesc">浏览器登录后粘贴授权码</span>
+                        <span class="channel-page-menu__desc" data-i18n="channels.oauth.providerAnthropicDesc">浏览器或 Cookie 授权、setup-token、RT 或凭据 JSON（支持批量）</span>
                       </span>
                     </button>
                     <button type="button" class="channel-page-menu__item" role="menuitem" data-oauth-provider="antigravity"
-                      data-i18n-title="channels.oauth.providerAntigravityDesc" title="浏览器 OAuth 或手动 RT">
+                      data-i18n-title="channels.oauth.providerAntigravityDesc" title="浏览器 OAuth 或手动 RT（支持批量）">
                       <span class="channel-page-menu__icon channel-provider-avatar" data-auth-type="antigravity_oauth" data-provider-icon aria-hidden="true"></span>
                       <span class="channel-page-menu__text">
                         <span class="channel-page-menu__title" data-i18n="channels.oauth.providerAntigravity">Antigravity</span>
-                        <span class="channel-page-menu__desc" data-i18n="channels.oauth.providerAntigravityDesc">浏览器 OAuth 或手动 RT</span>
+                        <span class="channel-page-menu__desc" data-i18n="channels.oauth.providerAntigravityDesc">浏览器 OAuth 或手动 RT（支持批量）</span>
+                      </span>
+                    </button>
+                    <button type="button" class="channel-page-menu__item" role="menuitem" data-oauth-provider="gemini"
+                      data-i18n-title="channels.oauth.providerGeminiDesc" title="个人 OAuth：Google One、Code Assist 或 AI Studio（支持批量）">
+                      <span class="channel-page-menu__icon channel-provider-avatar" data-auth-type="gemini_oauth" data-provider-icon aria-hidden="true"></span>
+                      <span class="channel-page-menu__text">
+                        <span class="channel-page-menu__title" data-i18n="channels.oauth.providerGemini">Gemini</span>
+                        <span class="channel-page-menu__desc" data-i18n="channels.oauth.providerGeminiDesc">个人 OAuth：Google One、Code Assist 或 AI Studio（支持批量）</span>
                       </span>
                     </button>
                     <button type="button" class="channel-page-menu__item" role="menuitem" data-oauth-provider="codebuddy"
@@ -129,11 +137,11 @@
                       </span>
                     </button>
                     <button type="button" class="channel-page-menu__item" role="menuitem" data-oauth-provider="xai"
-                      data-i18n-title="channels.oauth.providerXAIDesc" title="刷新令牌、SSO Cookie 或手动授权">
+                      data-i18n-title="channels.oauth.providerXAIDesc" title="手动授权、刷新令牌或 SSO Cookie（支持批量）">
                       <span class="channel-page-menu__icon channel-provider-avatar" data-auth-type="xai_oauth" data-provider-icon aria-hidden="true"></span>
                       <span class="channel-page-menu__text">
-                        <span class="channel-page-menu__title" data-i18n="channels.oauth.providerXAI">xAI</span>
-                        <span class="channel-page-menu__desc" data-i18n="channels.oauth.providerXAIDesc">刷新令牌、SSO Cookie 或手动授权</span>
+                        <span class="channel-page-menu__title" data-i18n="channels.oauth.providerXAI">xAI (Grok)</span>
+                        <span class="channel-page-menu__desc" data-i18n="channels.oauth.providerXAIDesc">手动授权、刷新令牌或 SSO Cookie（支持批量）</span>
                       </span>
                     </button>
                     <button type="button" class="channel-page-menu__item" role="menuitem" data-oauth-provider="cursor"
@@ -370,17 +378,19 @@
                 <label for="oauthProviderSelect" data-i18n="channels.oauth.credentialType">认证类型</label>
                 <select id="oauthProviderSelect" name="oauth_provider" class="form-input">
                   <option value="codex" data-i18n="channels.oauth.providerCodex" data-icon-auth-type="codex_oauth"
-                    data-i18n-description="channels.oauth.providerCodexDesc" data-description="浏览器 OAuth、PAT、手动 RT、Mobile RT 或 auth.json">Codex</option>
+                    data-i18n-description="channels.oauth.providerCodexDesc" data-description="浏览器 OAuth、PAT、手动 RT、Mobile RT 或 auth.json（支持批量）">Codex</option>
                   <option value="anthropic" data-i18n="channels.oauth.providerAnthropic" data-icon-auth-type="anthropic_oauth"
-                    data-i18n-description="channels.oauth.providerAnthropicDesc" data-description="浏览器登录后粘贴授权码">Anthropic</option>
+                    data-i18n-description="channels.oauth.providerAnthropicDesc" data-description="浏览器或 Cookie 授权、setup-token、RT 或凭据 JSON（支持批量）">Anthropic</option>
                   <option value="antigravity" data-i18n="channels.oauth.providerAntigravity" data-icon-auth-type="antigravity_oauth"
-                    data-i18n-description="channels.oauth.providerAntigravityDesc" data-description="浏览器 OAuth 或手动 RT">Antigravity</option>
+                    data-i18n-description="channels.oauth.providerAntigravityDesc" data-description="浏览器 OAuth 或手动 RT（支持批量）">Antigravity</option>
+                  <option value="gemini" data-i18n="channels.oauth.providerGemini" data-icon-auth-type="gemini_oauth"
+                    data-i18n-description="channels.oauth.providerGeminiDesc" data-description="个人 OAuth：Google One、Code Assist 或 AI Studio（支持批量）">Gemini</option>
                   <option value="codebuddy" data-i18n="channels.oauth.providerCodeBuddy" data-icon-auth-type="codebuddy_oauth"
                     data-i18n-description="channels.oauth.providerCodeBuddyDesc" data-description="国内版 / 国际版，浏览器 OAuth 或认证文件">CodeBuddy</option>
                   <option value="accio" data-icon-auth-type="accio_oauth" data-i18n-description="channels.accio.description">Accio</option>
                   <option value="qoder" data-icon-auth-type="qoder_oauth" data-i18n-description="channels.qoder.description" data-description="国内版 / 国际版，浏览器登录、PAT 或凭证 JSON">Qoder</option>
                   <option value="xai" data-i18n="channels.oauth.providerXAI" data-icon-auth-type="xai_oauth"
-                    data-i18n-description="channels.oauth.providerXAIDesc" data-description="刷新令牌、SSO Cookie 或手动授权">xAI</option>
+                    data-i18n-description="channels.oauth.providerXAIDesc" data-description="手动授权、刷新令牌或 SSO Cookie（支持批量）">xAI (Grok)</option>
                   <option value="cursor" data-i18n="channels.oauth.providerCursor" data-icon-auth-type="cursor_oauth"
                     data-i18n-description="channels.oauth.providerCursorDesc" data-description="粘贴 Cursor User API Key">Cursor</option>
                   <option value="zai" data-i18n="channels.oauth.providerZAI" data-icon-auth-type="zai_oauth"
@@ -400,14 +410,33 @@
                     <option value="json" data-i18n="channels.codex.methodAuthJSON">auth.json 粘贴</option>
                   </select>
                 </div>
-                <div id="codexPersonalAccessTokenField" class="oauth-field" hidden>
-                  <label for="codexPersonalAccessToken" data-i18n="channels.codex.personalAccessTokenLabel">Codex Personal Access Token</label>
-                  <input id="codexPersonalAccessToken" name="codex_personal_access_token" type="text"
-                    class="form-input" autocomplete="off" autocapitalize="none" spellcheck="false"
-                    placeholder="at-..."
-                    aria-describedby="codexPersonalAccessTokenHint oauthLoginDialogStatus">
-                  <p id="codexPersonalAccessTokenHint" class="oauth-field-hint"
-                    data-i18n="channels.codex.personalAccessTokenHint">输入以 at- 开头的令牌。提交后输入会立即清除；令牌到期或被撤销后需要重新授权。</p>
+              </div>
+              <div id="anthropicOAuthControls" class="oauth-provider-controls" hidden>
+                <div class="oauth-field">
+                  <label for="anthropicOAuthMethod" data-i18n="channels.anthropic.methodLabel">Anthropic 授权方式</label>
+                  <select id="anthropicOAuthMethod" class="form-input">
+                    <option value="oauth" data-i18n="channels.anthropic.methodOAuth">浏览器 OAuth（粘贴授权码）</option>
+                    <option value="setup-token" data-i18n="channels.anthropic.methodSetup">浏览器 setup-token</option>
+                    <option value="anthropic-cookie" data-i18n="channels.anthropic.methodCookie">Cookie 自动授权（OAuth）</option>
+                    <option value="anthropic-setup-cookie" data-i18n="channels.anthropic.methodSetupCookie">Cookie 自动授权（setup-token）</option>
+                    <option value="anthropic-setup" data-i18n="channels.anthropic.methodPasteSetup">setup-token 粘贴</option>
+                    <option value="anthropic" data-i18n="channels.oauth.methodRT">手动 RT</option>
+                    <option value="anthropic-json" data-i18n="channels.anthropic.methodJSON">凭据 JSON 粘贴</option>
+                  </select>
+                </div>
+              </div>
+              <div id="geminiOAuthControls" class="oauth-provider-controls" hidden>
+                <div class="oauth-field">
+                  <label for="geminiOAuthMethod" data-i18n="channels.gemini.methodLabel">Gemini 授权方式</label>
+                  <select id="geminiOAuthMethod" class="form-input">
+                    <option value="google_one" data-i18n="channels.gemini.googleOne">Google One</option>
+                    <option value="code_assist" data-i18n="channels.gemini.codeAssist">Code Assist</option>
+                    <option value="ai_studio" data-i18n="channels.gemini.aiStudio">AI Studio</option>
+                  </select>
+                </div>
+                <div id="geminiProjectField" class="oauth-field" hidden>
+                  <label for="geminiProjectID" data-i18n="channels.gemini.projectID">Google Cloud 项目 ID（可选，留空自动发现）</label>
+                  <input id="geminiProjectID" class="form-input" autocomplete="off" spellcheck="false">
                 </div>
               </div>
               <div id="antigravityOAuthControls" class="oauth-provider-controls" hidden>
@@ -585,6 +614,10 @@
                     data-i18n="channels.vertex.locationHint">填写 global 或区域（如 us-central1），默认 global。仅用于新建渠道的上游 URL。</p>
                 </div>
               </div>
+              <div id="oauthLinkCountField" class="oauth-field" hidden>
+                <label for="oauthLinkCount" data-i18n="channels.oauth.linkCount">浏览器授权账号数（每个账号生成独立链接）</label>
+                <input id="oauthLinkCount" type="number" min="1" max="10000" value="1" class="form-input">
+              </div>
               <div id="oauthProxyControls" class="oauth-field">
                 <label for="oauthProxyURL" data-i18n="channels.oauth.proxyURLLabel">代理（可选）</label>
                 <input id="oauthProxyURL" name="oauth_proxy_url" type="text"
@@ -617,7 +650,7 @@
                 <div id="oauthLoginDialogErrors" class="oauth-import-errors" role="status" aria-live="polite"
                   aria-labelledby="oauthLoginDialogErrorsTitle" hidden>
                   <strong id="oauthLoginDialogErrorsTitle"
-                    data-i18n="channels.oauth.progressErrorsTitle">未导入详情</strong>
+                    data-i18n="channels.oauth.progressResultsTitle">逐项结果</strong>
                   <ul id="oauthLoginDialogErrorList"></ul>
                 </div>
               </div>
@@ -688,7 +721,7 @@
                 <option value="codebuddy" data-i18n="channels.oauth.providerCodeBuddy">CodeBuddy</option>
                 <option value="codex" data-i18n="channels.oauth.providerCodex">Codex</option>
                 <option value="antigravity" data-i18n="channels.oauth.providerAntigravity">Antigravity</option>
-                <option value="xai" data-i18n="channels.oauth.providerXAI">xAI</option>
+                <option value="xai" data-i18n="channels.oauth.providerXAI">xAI (Grok)</option>
                 <option value="anthropic" data-i18n="channels.oauth.providerAnthropic">Anthropic</option>
                 <option value="vertex" data-i18n="channels.oauth.providerVertex">Vertex</option>
               </select>

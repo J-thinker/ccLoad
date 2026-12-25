@@ -3,6 +3,7 @@ package app
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -1184,6 +1185,12 @@ func oauthSyntheticKeyFields(cfg *model.Config) (accessToken, note string, err e
 			return "", "", err
 		}
 		return credential.AccessToken, "Cursor session", nil
+	case cfg.UsesGeminiOAuth():
+		var credential geminiCredential
+		if err := json.Unmarshal([]byte(cfg.OAuthCredential), &credential); err != nil {
+			return "", "", err
+		}
+		return credential.AccessToken, "Gemini OAuth AT", nil
 	case cfg.UsesVertexOAuth():
 		credential, err := vertexauth.ParseCredential([]byte(cfg.OAuthCredential))
 		if err != nil {

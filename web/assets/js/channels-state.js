@@ -66,6 +66,7 @@ function getChannelAuthTypeOptions() {
     { value: 'xai_oauth', label: window.t('channels.authTypeXAI') },
     { value: 'cursor_oauth', label: window.t('channels.authTypeCursor') },
     { value: 'zai_oauth', label: window.t('channels.authTypeZAI') },
+    { value: 'gemini_oauth', label: window.t('channels.authTypeGemini') },
     { value: 'vertex_oauth', label: window.t('channels.authTypeVertex') },
     { value: 'system_one', label: window.t('channels.authTypeSystemOne') }
   ];

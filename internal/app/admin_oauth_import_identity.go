@@ -3,8 +3,11 @@ package app
 import (
 	"encoding/json"
 
+	"ccLoad/internal/anthropicauth"
+	"ccLoad/internal/antigravityauth"
 	"ccLoad/internal/codexauth"
 	"ccLoad/internal/model"
+	"ccLoad/internal/xaiauth"
 )
 
 /**
@@ -72,16 +75,22 @@ func duplicateRefreshImports(configs []*model.Config, batch *oauthCredentialImpo
 	seen := map[string]bool{}
 	duplicates := map[int]string{}
 	for _, cfg := range configs {
-		if !cfg.UsesCodexOAuth() && !cfg.UsesAntigravityOAuth() {
+		if !cfg.UsesCodexOAuth() && !cfg.UsesAntigravityOAuth() && !cfg.UsesAnthropicOAuth() {
 			continue
 		}
 		var c struct {
 			Type         string `json:"type"`
 			ClientID     string `json:"client_id"`
 			RefreshToken string `json:"refresh_token"`
+			AccessToken  string `json:"access_token"`
 		}
-		if json.Unmarshal([]byte(cfg.OAuthCredential), &c) == nil && c.RefreshToken != "" {
-			seen[grantKey(c.Type, c.ClientID, c.RefreshToken)] = true
+		if json.Unmarshal([]byte(cfg.OAuthCredential), &c) == nil {
+			if c.RefreshToken != "" {
+				seen[grantKey(c.Type, c.ClientID, c.RefreshToken)] = true
+			}
+			if c.AccessToken != "" {
+				seen[grantKey(c.Type, "access", c.AccessToken)] = true
+			}
 		}
 	}
 	for i, file := range batch.Files {
@@ -92,15 +101,102 @@ func duplicateRefreshImports(configs []*model.Config, batch *oauthCredentialImpo
 		if decodeOAuthAggregateJSON(file.Raw, &fields) != nil {
 			continue
 		}
-		provider, _ := fields["type"].(string)
-		if provider != "codex" && provider != "antigravity" || batch.Provider != "auto" && batch.Provider != provider || !isRefreshTokenImport(fields, provider) {
+		if fields["authorization_code"] != nil {
+			state := sub2APIFirstString(fields, []string{"state"})
+			if state != "" {
+				key := "state:" + state
+				if seen[key] {
+					duplicates[i] = "duplicate authorization callback"
+				}
+				seen[key] = true
+			}
 			continue
 		}
-		key := grantKey(provider, sub2APIFirstString(fields, []string{"client_id"}, []string{"clientId"}), sub2APIFirstString(fields, []string{"refresh_token"}))
+		provider, _ := fields["type"].(string)
+		if fields["tokens"] != nil && (batch.Provider == "auto" || batch.Provider == "codex") {
+			provider = "codex"
+		}
+		if provider == "claude" || batch.Provider == "anthropic" && (provider == "" || provider == "oauth") {
+			provider = "anthropic"
+		}
+		if provider != "codex" && provider != "antigravity" && provider != "anthropic" || batch.Provider != "auto" && batch.Provider != provider {
+			continue
+		}
+		objects := []map[string]any{sub2APIObjectAt(fields, "tokens"), fields}
+		rt := firstSub2APIMapString(objects, "refresh_token", "refreshToken")
+		key, reason := "", "duplicate refresh token"
+		switch {
+		case provider == "anthropic" && fields["session_key"] != nil:
+			cookie := anthropicauth.SessionKey(sub2APIFirstString(fields, []string{"session_key"}))
+			if cookie == "" {
+				continue
+			}
+			key, reason = grantKey(provider, "cookie", cookie), "duplicate Claude session"
+		case fields["setup_token"] == true || fields["auth_mode"] == codexauth.AuthModePersonalAccessToken:
+			at := sub2APIFirstString(fields, []string{"access_token"})
+			if at == "" {
+				continue
+			}
+			key, reason = grantKey(provider, "access", at), "duplicate credential"
+		case rt != "" && (isRefreshTokenImport(fields, provider) || provider == "anthropic" || fields["tokens"] != nil):
+			key = grantKey(provider, firstSub2APIMapString(objects, "client_id", "clientId"), rt)
+		default:
+			continue
+		}
 		if seen[key] {
-			duplicates[i] = "duplicate refresh token"
+			duplicates[i] = reason
 		}
 		seen[key] = true
 	}
 	return duplicates
+}
+
+/**
+ * @brief 注册账号的原始身份，渠道改名后仍可跳过相同账号。
+ * @param names 仅由导入提交线程更新的索引
+ * @param cfg 已落库的渠道
+ */
+func indexOAuthImportIdentity(names map[string]string, cfg *model.Config) {
+	var base string
+	switch {
+	case cfg.UsesAnthropicOAuth():
+		c, err := anthropicauth.ParseCredential([]byte(cfg.OAuthCredential))
+		if err != nil {
+			return
+		}
+		if c.EmailAddress != "" || c.AccountUUID != "" {
+			base = uniqueAnthropicChannelName(nil, c)
+		}
+		if c.AccountUUID != "" {
+			names["\x00anthropic:"+c.AccountUUID] = cfg.Name
+		}
+		if c.RefreshToken != "" {
+			names[anthropicRefreshAlias(c.RefreshToken)] = cfg.Name
+		}
+	case cfg.UsesGeminiOAuth():
+		var c geminiCredential
+		if json.Unmarshal([]byte(cfg.OAuthCredential), &c) == nil && c.Email != "" {
+			base = c.channelName()
+		}
+	case cfg.UsesAntigravityOAuth() && !usesOnlyAICodeURLs(cfg.URLs):
+		if c, err := antigravityauth.ParseCredential([]byte(cfg.OAuthCredential)); err == nil && c.Email != "" {
+			base = antigravityChannelBaseName(c)
+		}
+	case cfg.UsesXAIOAuth():
+		if c, err := xaiauth.ParseCredential([]byte(cfg.OAuthCredential)); err == nil {
+			base = xaiChannelBaseName(c)
+		}
+	}
+	if base != "" {
+		names[normalizeOAuthCredentialChannelName(base)] = cfg.Name
+	}
+}
+
+/**
+ * @brief 用摘要关联轮换回执和已落库的 RT，避免恢复旧导入时再次轮换在线渠道。
+ * @param token 已解析的非空 RT
+ * @return 仅供本次导入查重的索引键
+ */
+func anthropicRefreshAlias(token string) string {
+	return "\x00anthropic-rt:" + codexauth.RefreshGrantKey("", token)
 }

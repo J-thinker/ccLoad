@@ -26,7 +26,8 @@ const (
 type Credential struct {
 	Type         string `json:"type"`
 	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token"`
+	RefreshToken string `json:"refresh_token,omitempty"`
+	SetupToken   bool   `json:"setup_token,omitempty"` ///< 显式的仅推理静态令牌，不参与刷新。
 	TokenType    string `json:"token_type,omitempty"`
 	ExpiresIn    int64  `json:"expires_in,omitempty"`
 	ExpiresAt    any    `json:"expires_at,omitempty"`
@@ -98,6 +99,7 @@ func ParseCredential(raw []byte) (*Credential, error) {
 		Type           *string           `json:"type"`
 		AccessToken    *string           `json:"access_token"`
 		RefreshToken   *string           `json:"refresh_token"`
+		SetupToken     *bool             `json:"setup_token"`
 		TokenType      *string           `json:"token_type"`
 		Expired        *string           `json:"expired"`
 		LastRefresh    *string           `json:"last_refresh"`
@@ -115,7 +117,7 @@ func ParseCredential(raw []byte) (*Credential, error) {
 		QuotaCostUsage **oauthcost.Usage `json:"quota_cost_usage"`
 	}{
 		Type: &credential.Type, AccessToken: &credential.AccessToken,
-		RefreshToken: &credential.RefreshToken, TokenType: &credential.TokenType,
+		RefreshToken: &credential.RefreshToken, SetupToken: &credential.SetupToken, TokenType: &credential.TokenType,
 		Expired: &credential.Expired, LastRefresh: &credential.LastRefresh,
 		Scope: &credential.Scope, OrgUUID: &credential.OrgUUID,
 		AccountUUID: &credential.AccountUUID, EmailAddress: &credential.EmailAddress,
@@ -209,7 +211,16 @@ func (c *Credential) Normalize() error {
 	if c.AccessToken == "" {
 		return errors.New("anthropic credential is missing access_token")
 	}
-	if c.RefreshToken == "" {
+	if c.SetupToken {
+		if c.RefreshToken != "" {
+			return errors.New("anthropic setup-token cannot include a refresh token")
+		}
+		c.Scope = ScopeInference
+		// 手动粘贴的令牌不包含签发时间，不捏造有效期。
+		if c.Expired == "" && c.ExpiresAt == nil && c.ExpiresIn == 0 {
+			return nil
+		}
+	} else if c.RefreshToken == "" {
 		return errors.New("anthropic credential is missing refresh_token")
 	}
 	expires, err := c.resolveExpiry()
@@ -273,11 +284,26 @@ func (c *Credential) Expiry() (time.Time, error) {
 	return c.resolveExpiry()
 }
 
-// NeedsRefresh reports whether the credential expires inside lead.
+/**
+ * @brief 检查刷新窗口；静态 setup-token 不可刷新，只在已知过期时拒绝使用。
+ * @param now 当前时间
+ * @param lead 提前刷新量
+ * @return 仅可轮换令牌在刷新窗口内返回 true
+ * @return 到期时间非法或静态令牌已过期时返回错误
+ */
 func (c *Credential) NeedsRefresh(now time.Time, lead time.Duration) (bool, error) {
+	if c.SetupToken && c.Expired == "" {
+		return false, nil
+	}
 	expires, err := c.Expiry()
 	if err != nil {
 		return false, err
+	}
+	if c.SetupToken {
+		if !expires.After(now) {
+			return false, errors.New("anthropic setup-token expired; authorize again")
+		}
+		return false, nil
 	}
 	return !expires.After(now.Add(lead)), nil
 }
@@ -291,7 +317,9 @@ func (c *Credential) MergeRefresh(refreshed *Credential) (*Credential, error) {
 			*target = old
 		}
 	}
-	preserve(&merged.RefreshToken, c.RefreshToken)
+	if !merged.SetupToken {
+		preserve(&merged.RefreshToken, c.RefreshToken)
+	}
 	preserve(&merged.TokenType, c.TokenType)
 	preserve(&merged.Scope, c.Scope)
 	preserve(&merged.OrgUUID, c.OrgUUID)

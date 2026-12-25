@@ -59,6 +59,9 @@ func newAnthropicOAuthManager(
 			}
 			flowService := *service
 			flowService.Client = options.clientOr(flowService.Client)
+			if options.hint == "setup-token" {
+				flowService.Scope = anthropicauth.ScopeInference
+			}
 			authURL, err := flowService.AuthorizationLink(state, pkce)
 			if err != nil {
 				return "", "", nil, nil, err
@@ -118,6 +121,10 @@ func createOrUpdateAnthropicChannel(
 		existing, parseErr := anthropicauth.ParseCredential([]byte(cfg.OAuthCredential))
 		if parseErr != nil || !sameAnthropicIdentity(existing, credential) {
 			continue
+		}
+		// 仅推理授权不能降级已有的可续期 OAuth 渠道。
+		if credential.SetupToken && !existing.SetupToken {
+			return cfg, false, nil
 		}
 		for {
 			currentCfg, getErr := store.GetConfig(ctx, cfg.ID)
@@ -220,13 +227,24 @@ func uniqueAnthropicChannelName(configs []*model.Config, credential *anthropicau
 	}
 }
 
-// HandleStartAnthropicOAuth starts one hosted Anthropic PKCE login.
+/**
+ * @brief 启动普通或仅推理授权，权限在生成 PKCE 链接时固定。
+ * @param c 管理端请求
+ */
 func (s *Server) HandleStartAnthropicOAuth(c *gin.Context) {
-	var request oauthLoginStartRequest
+	var request struct {
+		oauthLoginStartRequest
+		Method string `json:"method"` ///< 空值沿用完整 OAuth
+	}
 	if !bindOAuthLoginStart(c, &request) {
 		return
 	}
-	options, err := s.oauthLoginOptions(request, false)
+	if request.Method != "" && request.Method != "oauth" && request.Method != "setup-token" {
+		RespondErrorMsg(c, http.StatusBadRequest, "invalid Anthropic authorization method")
+		return
+	}
+	options, err := s.oauthLoginOptions(request.oauthLoginStartRequest, false)
+	options.hint = request.Method
 	if err != nil {
 		RespondError(c, http.StatusBadRequest, err)
 		return

@@ -255,15 +255,16 @@ const CREDENTIAL_CHANNEL_AUTH_TYPES = [
   'cursor_oauth',
   'codebuddy_oauth',
   'vertex_oauth',
+  'gemini_oauth',
   'qoder_oauth',
   'accio_oauth'
 ];
 
 /**
  * @brief 从凭证类型中筛选支持额度查询的认证类型。
- * @details 排除没有额度接口的 Vertex，避免界面出现无法执行的刷新操作。
+ * @details 排除没有额度接口的 Vertex 和 Gemini 个人 OAuth，避免界面出现无法执行的刷新操作。
  */
-const OAUTH_USAGE_AUTH_TYPES = CREDENTIAL_CHANNEL_AUTH_TYPES.filter(authType => authType !== 'vertex_oauth');
+const OAUTH_USAGE_AUTH_TYPES = CREDENTIAL_CHANNEL_AUTH_TYPES.filter(authType => authType !== 'vertex_oauth' && authType !== 'gemini_oauth');
 
 // Mirrors the backend check on the saved URL. URL() is unsuitable: it drops
 // :443, resolves dot segments and hides empty userinfo before we can see them.

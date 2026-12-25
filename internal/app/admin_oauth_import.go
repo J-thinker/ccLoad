@@ -29,6 +29,7 @@ import (
 	"ccLoad/internal/xaiauth"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 const (
@@ -55,8 +56,13 @@ type oauthCredentialImportSummary struct {
 	Results []oauthCredentialImportResult `json:"results"`
 }
 
+/**
+ * @brief 在后台任务生命周期内持有一次导入的输入和提交状态。
+ */
 type oauthCredentialImportBatch struct {
+	Login                  bool ///< 登录框只返回脱敏结果，单独指定的登录代理同时用于校验。
 	Files                  []oauthCredentialImportFile
+	Owner                  string ///< 仅批量授权码交换需要管理员会话绑定。
 	Provider               string
 	PriorityIncrement      int
 	NextPriorityByProvider map[string]int
@@ -88,7 +94,7 @@ func normalizeOAuthCredentialProvider(provider string) (string, error) {
 	switch normalized := strings.ToLower(strings.TrimSpace(provider)); normalized {
 	case "", oauthCredentialProviderAuto:
 		return oauthCredentialProviderAuto, nil
-	case accioauth.ChannelType, qoderauth.ChannelType, codexauth.ChannelType, antigravityauth.ChannelType, xaiauth.ChannelType, anthropicauth.ChannelType, codebuddyauth.ChannelType, vertexauth.ChannelType:
+	case "gemini", accioauth.ChannelType, qoderauth.ChannelType, codexauth.ChannelType, antigravityauth.ChannelType, xaiauth.ChannelType, anthropicauth.ChannelType, codebuddyauth.ChannelType, vertexauth.ChannelType:
 		return normalized, nil
 	default:
 		return "", fmt.Errorf("unsupported credential provider %q", normalized)
@@ -295,6 +301,7 @@ func (s *Server) prepareOAuthCredentialImport(c *gin.Context) (*oauthCredentialI
 		xaiauth.ChannelType:         0,
 		anthropicauth.ChannelType:   0,
 		vertexauth.ChannelType:      0,
+		"gemini":                    0,
 	}
 	if priorityIncrement > 0 {
 		configs, listErr := s.store.ListConfigs(c.Request.Context())
@@ -320,6 +327,8 @@ func (s *Server) prepareOAuthCredentialImport(c *gin.Context) (*oauthCredentialI
 				nextPriorityByProvider[xaiauth.ChannelType] = cfg.Priority
 			case cfg.UsesAnthropicOAuth() && cfg.Priority > nextPriorityByProvider[anthropicauth.ChannelType]:
 				nextPriorityByProvider[anthropicauth.ChannelType] = cfg.Priority
+			case cfg.UsesGeminiOAuth() && cfg.Priority > nextPriorityByProvider["gemini"]:
+				nextPriorityByProvider["gemini"] = cfg.Priority
 			case cfg.UsesVertexOAuth() && cfg.Priority > nextPriorityByProvider[vertexauth.ChannelType]:
 				nextPriorityByProvider[vertexauth.ChannelType] = cfg.Priority
 			}
@@ -330,6 +339,7 @@ func (s *Server) prepareOAuthCredentialImport(c *gin.Context) (*oauthCredentialI
 	}
 	return &oauthCredentialImportBatch{
 		Files:                  credentialFiles,
+		Login:                  values["source"] == "login",
 		Provider:               provider,
 		PriorityIncrement:      priorityIncrement,
 		NextPriorityByProvider: nextPriorityByProvider,
@@ -446,6 +456,9 @@ func (s *Server) runOAuthCredentialImport(
 			}
 
 			result := s.commitPreparedOAuthCredentialImport(ctx, batch, current, committedNames, committedIDs)
+			if batch.Login && result.Status == "failed" {
+				result.Error = oauthLoginFailure(result.Error)
+			}
 			appendOAuthCredentialImportResult(&summary, result)
 			next++
 			if observer != nil {
@@ -516,8 +529,36 @@ func (s *Server) prepareOAuthCredentialImportFile(
 		credentialProvider = detectedProvider
 	}
 	prepared.Provider = credentialProvider
-
+	browser := gjson.GetBytes(file.Raw, "authorization_code").Exists()
+	if browser {
+		if err := s.exchangeImportCode(ctx, batch.Owner, credentialProvider, &file); err != nil {
+			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
+			return prepared
+		}
+		defer clear(file.Raw)
+	}
+	var login oauthLoginOptions
+	if file.ProxyURL != "" && (batch.Login || browser) {
+		var err error
+		login, err = s.oauthLoginOptions(oauthLoginStartRequest{ProxyURL: file.ProxyURL}, credentialProvider == antigravityauth.ChannelType)
+		if err != nil {
+			prepared.Result.Status, prepared.Result.Error = "failed", "invalid login proxy"
+			return prepared
+		}
+	}
 	switch credentialProvider {
+	case "gemini":
+		var credential geminiCredential
+		if !browser || json.Unmarshal(file.Raw, &credential) != nil {
+			prepared.Result.Status, prepared.Result.Error = "failed", "Gemini requires an authorization code"
+			return prepared
+		}
+		cfg, err := newGeminiChannel(&credential)
+		if err != nil {
+			prepared.Result.Status, prepared.Result.Error = "failed", "invalid Gemini credential"
+			return prepared
+		}
+		prepared.ChannelName, prepared.Config = cfg.Name, cfg
 	case accioauth.ChannelType:
 		credential, err := accioauth.ParseCredential(file.Raw)
 		if err != nil {
@@ -592,7 +633,10 @@ func (s *Server) prepareOAuthCredentialImportFile(
 		if service == nil && s.client != nil {
 			service = codexauth.NewService(s.client)
 		}
-		refreshOnly := credential.AccessToken == ""
+		if login.client != nil {
+			service = codexauth.NewService(login.client)
+		}
+		refreshOnly := credential.AccessToken == "" || credential.IsPersonalAccessToken()
 		credential, err = completeImportedCodexCredential(ctx, service, credential, s.store)
 		if err != nil {
 			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
@@ -610,6 +654,7 @@ func (s *Server) prepareOAuthCredentialImportFile(
 		prepared.Config = newCodexOAuthChannel(prepared.ChannelName, credentialJSON, credential.PlanType)
 	case antigravityauth.ChannelType:
 		service := *s.antigravityService
+		service.Client = login.clientOr(service.Client)
 		baseURL := service.DailyAPIBaseURL
 		if err := antigravityauth.ValidateAICodeURL(baseURL); err != nil {
 			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
@@ -623,14 +668,18 @@ func (s *Server) prepareOAuthCredentialImportFile(
 		var models []string
 		usingAICode := antigravityauth.IsAICodeURL(baseURL)
 		if usingAICode {
-			service.Client = s.antigravityClient
+			if !browser {
+				service.Client = s.antigravityClient
+			}
 			models, err = service.FetchAvailableModels(ctx, baseURL, credential)
 		} else {
 			if existingName, exists := existingNames[normalizeOAuthCredentialChannelName(antigravityChannelBaseName(credential))]; exists {
 				prepared.Result.Status, prepared.Result.ChannelName = "skipped", existingName
 				return prepared
 			}
-			credential, err = service.CompleteCredential(ctx, credential)
+			if !browser {
+				credential, err = service.CompleteCredential(ctx, credential)
+			}
 		}
 		if err != nil {
 			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
@@ -659,8 +708,9 @@ func (s *Server) prepareOAuthCredentialImportFile(
 			prepared.Result.Status, prepared.Result.ChannelName = "skipped", existingName
 			return prepared
 		}
+		client := login.clientOr(s.client)
 		credential, err = completeXAICredential(
-			ctx, xaiauth.NewService(s.client), s.client, credential, xaiauth.CLIBaseURL,
+			ctx, xaiauth.NewService(client), client, credential, xaiauth.CLIBaseURL,
 		)
 		if err != nil {
 			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
@@ -674,44 +724,10 @@ func (s *Server) prepareOAuthCredentialImportFile(
 		prepared.ChannelName = xaiChannelBaseName(credential)
 		prepared.Config = newXAIOAuthChannel(prepared.ChannelName, credentialJSON)
 	case anthropicauth.ChannelType:
-		credential, err := anthropicauth.ParseCredential(file.Raw)
-		if err != nil {
+		if err := s.prepareAnthropicImport(ctx, file, login, existingNames, &prepared); err != nil {
 			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
 			return prepared
 		}
-		baseName := uniqueAnthropicChannelName(nil, credential)
-		if existingName, exists := existingNames[normalizeOAuthCredentialChannelName(baseName)]; exists {
-			prepared.Result.Status, prepared.Result.ChannelName = "skipped", existingName
-			return prepared
-		}
-		needsRefresh, err := credential.NeedsRefresh(time.Now(), anthropicauth.CredentialRefreshLead)
-		if err != nil {
-			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
-			return prepared
-		}
-		if needsRefresh {
-			credential, err = refreshImportedAnthropicCredential(ctx, s.store, s.anthropicService, credential)
-			if err != nil {
-				prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
-				return prepared
-			}
-		}
-		credentialJSON, err := credential.JSON()
-		if err != nil {
-			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
-			return prepared
-		}
-		prepared.ChannelName = baseName
-		prepared.Config = newAnthropicOAuthChannel(prepared.ChannelName, credentialJSON)
-		prepared.Config.ProxyURL = file.ProxyURL
-		runtimeCfg := s.withOAuthBaseURLOverride(prepared.Config)
-		models, err := requestAnthropicModels(ctx, s.getClientForChannel(runtimeCfg), runtimeCfg.URLs[0].RuntimeURL(), credential.AccessToken)
-		if err != nil {
-			prepared.Config = nil
-			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
-			return prepared
-		}
-		prepared.Config.ModelEntries = models
 	case vertexauth.ChannelType:
 		credential, err := vertexauth.ParseCredential(file.Raw)
 		if err != nil {
@@ -750,11 +766,12 @@ func (s *Server) prepareOAuthCredentialImportFile(
  * @param store 权威刷新回执存储
  * @param service Anthropic 认证服务
  * @param credential 导入文件中的过期凭证
+ * @param names 导入开始时的渠道身份索引
  * @return 可用于后续模型查询的已刷新凭证
  * @return 刷新、回执读写失败或已提交但无回执时返回错误；不重放已提交的 refresh token
  * @note 回执按 OAuth client ID 和 refresh token 指纹隔离；成功轮换后即使导入取消也尝试保存回执。
  */
-func refreshImportedAnthropicCredential(ctx context.Context, store storage.Store, service *anthropicauth.Service, credential *anthropicauth.Credential) (*anthropicauth.Credential, error) {
+func refreshImportedAnthropicCredential(ctx context.Context, store storage.Store, service *anthropicauth.Service, credential *anthropicauth.Credential, names map[string]string) (*anthropicauth.Credential, error) {
 	seen := make(map[string]bool)
 	for {
 		key := codexauth.RefreshGrantKey(service.ClientID, credential.RefreshToken)
@@ -772,6 +789,9 @@ func refreshImportedAnthropicCredential(ctx context.Context, store storage.Store
 			recovered, err := anthropicauth.ParseCredential(receipt)
 			if err != nil {
 				return nil, fmt.Errorf("parse Anthropic import refresh receipt: %w", err)
+			}
+			if names[anthropicRefreshAlias(recovered.RefreshToken)] != "" {
+				return recovered, nil
 			}
 			needsRefresh, err := recovered.NeedsRefresh(time.Now(), anthropicauth.CredentialRefreshLead)
 			if err != nil || !needsRefresh {
@@ -883,6 +903,15 @@ func (s *Server) commitPreparedOAuthCredentialImport(
 		prepared.ChannelName = uniqueChannelName(configs, prepared.ChannelName)
 		prepared.Config.Name = prepared.ChannelName
 	}
+	if prepared.Config.UsesAnthropicOAuth() {
+		c, err := anthropicauth.ParseCredential([]byte(prepared.Config.OAuthCredential))
+		if err == nil && c.AccountUUID != "" {
+			if name := committedNames["\x00anthropic:"+c.AccountUUID]; name != "" {
+				prepared.Result.Status, prepared.Result.ChannelName = "skipped", name
+				return prepared.Result
+			}
+		}
+	}
 	normalizedName := normalizeOAuthCredentialChannelName(prepared.ChannelName)
 	if existingName, exists := committedNames[normalizedName]; exists {
 		prepared.Result.Status, prepared.Result.ChannelName = "skipped", existingName
@@ -897,6 +926,7 @@ func (s *Server) commitPreparedOAuthCredentialImport(
 	}
 	prepared.Result.Status, prepared.Result.ChannelName = "created", created.Name
 	committedNames[normalizedName] = created.Name
+	indexOAuthImportIdentity(committedNames, created)
 	committedIDs.add(created)
 	batch.NextPriorityByProvider[prepared.Provider] += batch.PriorityIncrement
 	return prepared.Result
@@ -929,6 +959,7 @@ func oauthCredentialChannelNames(configs []*model.Config) map[string]string {
 		}
 		name := strings.TrimSpace(cfg.Name)
 		names[normalizeOAuthCredentialChannelName(name)] = name
+		indexOAuthImportIdentity(names, cfg)
 	}
 	return names
 }

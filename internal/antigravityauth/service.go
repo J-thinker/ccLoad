@@ -150,6 +150,7 @@ type Service struct {
 	RedirectURI         string
 	Sleep               func(context.Context, time.Duration) error
 	OnboardPollAttempts int
+	GeminiCLIUserAgent  string ///< 仅 Gemini CLI 项目发现设置，留空沿用 Antigravity 请求身份。
 }
 
 type tokenEndpointError struct {
@@ -254,6 +255,22 @@ func (s *Service) AuthorizationLink(state, verifier string) (string, error) {
  * @return Code exchange or metadata discovery error.
  */
 func (s *Service) ExchangeCode(ctx context.Context, code, verifier string) (*Credential, error) {
+	credential, err := s.ExchangeGrant(ctx, code, verifier)
+	if err != nil {
+		return nil, err
+	}
+	return s.CompleteCredential(ctx, credential)
+}
+
+/**
+ * @brief 仅执行 Google 授权码交换，Antigravity 与 Gemini 个人授权分别完成后续身份和项目发现。
+ * @param ctx 登录上下文
+ * @param code 单次授权码
+ * @param verifier 创建链接时的 PKCE verifier
+ * @return 尚未补全身份的 Google 令牌对，失败为 nil
+ * @return 授权码为空、交换失败或缺 RT 时返回错误
+ */
+func (s *Service) ExchangeGrant(ctx context.Context, code, verifier string) (*Credential, error) {
 	code = strings.TrimSpace(code)
 	if code == "" {
 		return nil, errors.New("authorization code is required")
@@ -275,7 +292,7 @@ func (s *Service) ExchangeCode(ctx context.Context, code, verifier string) (*Cre
 	if credential.RefreshToken == "" {
 		return nil, errors.New("token: Antigravity response is missing refresh_token")
 	}
-	return s.CompleteCredential(ctx, credential)
+	return credential, nil
 }
 
 // Refresh exchanges a refresh token for a new access token.
@@ -378,10 +395,22 @@ func (s *Service) completeCredentialMetadata(ctx context.Context, credential *Cr
 	return nil
 }
 
+/**
+ * @brief 生成当前客户端对应的项目探测及开通参数。
+ * @return 各请求独立的 metadata 字段
+ */
+func (s *Service) codeAssistMetadata() map[string]string {
+	metadata := map[string]string{"ideType": "ANTIGRAVITY"}
+	if s.GeminiCLIUserAgent != "" {
+		metadata["platform"], metadata["pluginType"] = "PLATFORM_UNSPECIFIED", "GEMINI"
+	}
+	return metadata
+}
+
 // loadCodeAssist targets the daily endpoint for both project discovery and
 // subscription metadata, matching the Hub client.
 func (s *Service) loadCodeAssist(ctx context.Context, accessToken string) ([]byte, error) {
-	request := map[string]any{"metadata": map[string]string{"ideType": "ANTIGRAVITY"}}
+	request := map[string]any{"metadata": s.codeAssistMetadata()}
 	body, err := s.doJSON(ctx, http.MethodPost, s.cloudCodeBaseURL()+"/"+apiVersion+":loadCodeAssist", accessToken, request)
 	if err != nil {
 		return nil, fmt.Errorf("load Antigravity Code Assist: %w", err)
@@ -629,7 +658,7 @@ func (s *Service) onboardUser(ctx context.Context, accessToken, tierID string) (
 	defer cancel()
 	request := map[string]any{
 		"tierId":   tierID,
-		"metadata": map[string]string{"ideType": "ANTIGRAVITY"},
+		"metadata": s.codeAssistMetadata(),
 	}
 	base := s.cloudCodeBaseURL() + "/" + apiVersion
 	body, err := s.doJSON(ctx, http.MethodPost, base+":onboardUser", accessToken, request)
@@ -865,7 +894,11 @@ func (s *Service) doJSON(ctx context.Context, method, endpoint, accessToken stri
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	req.Header.Set("User-Agent", UserAgent)
+	ua := s.GeminiCLIUserAgent
+	if ua == "" {
+		ua = UserAgent
+	}
+	req.Header.Set("User-Agent", ua)
 	client := *s.Client
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)

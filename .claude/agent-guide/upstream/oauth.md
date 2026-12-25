@@ -7,7 +7,14 @@
 ## OAuth 登录代理
 
 - **会话代理**(`admin_codex_auth.go:oauthLoginOptions`,对齐上游 `27f3abfb` 的会话级代理):`codex`、`anthropic`、`antigravity`、`codebuddy`/`codebuddy-international`、`xai`、`zai` 的 `POST /admin/<provider>/oauth/start` 接受可选 JSON `{"proxy_url"}`(空 body 仍可用),校验同渠道编辑。非空时该会话的全部上游请求——起 flow 与轮询(CodeBuddy/Z.ai)、code/token 交换、账号/项目/模型发现、xAI 凭证补全——都经 `proxyHTTPClient`(与渠道代理共享 transport 缓存,Antigravity 用 HTTP/1.1 客户端);代理无法构建时 start 返回 400,不回退直连。新建渠道在 `CreateConfig` 时一并写入 `proxy_url`;重新授权命中已有渠道时,非空代理经 `BatchPatchConfigs` 替换渠道代理,留空保留原代理。本地 loopback 回调由浏览器直达 ccLoad,不受影响。
-- **单项导入代理**:登录对话框的导入方式同一规则——JSON 接口 `POST /admin/codex/personal-access-token`、`/admin/cursor/credentials/import`、`/admin/zai/credentials/import`、`/admin/xai/credentials/import/stream` 在 body 加 `proxy_url`;原始认证文件接口 `/admin/vertex/credentials/import`、`/admin/codebuddy[-international]/credentials/import` 用查询参数 `?proxy_url=`(与 Vertex `?location=` 并列)。代理非法返回 400;导入期间的校验、换 token、身份/模型发现都经代理(xAI SSO 另建该批次专用的 HTTP/1.1 代理客户端,批次结束关闭)。新建渠道写入代理;命中已有渠道时 Codex PAT/Cursor/Z.ai/Vertex/CodeBuddy 按会话代理规则替换或保留,xAI 批量导入照旧跳过同名渠道,不改写其代理。例外:Cursor 新渠道的模型目录由本地 SDK bridge 拉取,不经代理。
+- **单项导入代理**:原有单项接口同一规则——JSON 接口 `POST /admin/codex/personal-access-token`、`/admin/cursor/credentials/import`、`/admin/zai/credentials/import`、`/admin/xai/credentials/import/stream` 在 body 加 `proxy_url`;原始认证文件接口 `/admin/vertex/credentials/import`、`/admin/codebuddy[-international]/credentials/import` 用查询参数 `?proxy_url=`(与 Vertex `?location=` 并列)。代理非法返回 400;导入期间的校验、换 token、身份/模型发现都经代理(xAI SSO 另建该批次专用的 HTTP/1.1 代理客户端,批次结束关闭)。新建渠道写入代理;命中已有渠道时 Codex PAT/Cursor/Z.ai/Vertex/CodeBuddy 按会话代理规则替换或保留,xAI 批量导入照旧跳过同名渠道,不改写其代理。例外:Cursor 新渠道的模型目录由本地 SDK bridge 拉取,不经代理。
+
+## 登录框批量授权（对照 sub2api `7c874aca`）
+
+- **浏览器**：Codex、Anthropic、Antigravity 和 xAI 单账号保留原来的登录与重新授权。多账号以及 Gemini 个人 OAuth 用 `POST /admin/oauth/credentials/authorize`，每个账号独立生成授权链接和 state，30 分钟内只允许发起登录的管理员会话消费一次。每行一个回调 URL 或 `code#state`，裸码按链接顺序匹配。批量流程不争抢本机回调监听器。
+- **导入**：登录框调用 `/admin/oauth/credentials/import/jobs`（`source=login`），每条凭据或授权码一个独立记录。令牌、Cookie 按行，JSON 可用数组或多个对象。并发兑换前查重、按序建渠，已存在的账号跳过，不覆盖凭据、代理或优先级。Codex PAT 走同一任务，原单项接口仍可用。xAI RT、SSO 保留原来的流式接口。输入只在本次任务中使用，登录错误不返回上游正文。
+- **Anthropic**：普通 OAuth 与仅推理的 setup-token 均可用浏览器或 `sessionKey` 授权。Cookie 只发给 `claude.ai`，不会写入渠道。还可粘贴已有 setup-token、RT、Claude Code `claudeAiOauth` 或渠道凭据。无 RT 的 setup-token 不尝试刷新，也不推测粘贴令牌的有效期。
+- **Gemini**：`gemini_oauth` 和 Vertex 服务账号是不同认证类型。Google One 与 Code Assist 使用 Gemini CLI 公共客户端和 Cloud Code 项目封套，Code Assist 可手填项目 ID。AI Studio 需设置 `GEMINI_OAUTH_CLIENT_ID` 和 `GEMINI_OAUTH_CLIENT_SECRET`，注册 `http://localhost:1455/auth/callback`，推理使用原生 Gemini bearer。三种均使用独立的 Google 授权及刷新，不套用 Antigravity 上游覆盖。
 
 ## OAuth 认证文件批量导入
 

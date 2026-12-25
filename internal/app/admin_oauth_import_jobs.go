@@ -121,11 +121,12 @@ type oauthCredentialImportJobManager struct {
 	parentCtx  context.Context
 	maxRunning int
 
-	mu      sync.Mutex
-	jobs    map[string]*oauthCredentialImportJob
-	running int
-	closing bool
-	wg      sync.WaitGroup
+	mu             sync.Mutex
+	jobs           map[string]*oauthCredentialImportJob
+	authorizations map[string]oauthImportAuthorization ///< 待消费的浏览器授权，以独立 state 为键。
+	running        int
+	closing        bool
+	wg             sync.WaitGroup
 }
 
 type oauthCredentialImportJobRunner func(
@@ -141,9 +142,10 @@ func newOAuthCredentialImportJobManager(parentCtx context.Context, maxRunning in
 		maxRunning = oauthCredentialImportMaxRunningJobs
 	}
 	return &oauthCredentialImportJobManager{
-		parentCtx:  parentCtx,
-		maxRunning: maxRunning,
-		jobs:       make(map[string]*oauthCredentialImportJob),
+		parentCtx:      parentCtx,
+		maxRunning:     maxRunning,
+		jobs:           make(map[string]*oauthCredentialImportJob),
+		authorizations: make(map[string]oauthImportAuthorization),
 	}
 }
 
@@ -229,6 +231,7 @@ func (m *oauthCredentialImportJobManager) finishRunningJob() {
 func (m *oauthCredentialImportJobManager) Close(ctx context.Context) error {
 	m.mu.Lock()
 	m.closing = true
+	clear(m.authorizations)
 	cancels := make([]context.CancelFunc, 0, m.running)
 	for _, job := range m.jobs {
 		job.mu.Lock()
@@ -256,6 +259,11 @@ func (m *oauthCredentialImportJobManager) Close(ctx context.Context) error {
 }
 
 func (m *oauthCredentialImportJobManager) evictExpiredLocked(now time.Time) {
+	for state, link := range m.authorizations {
+		if !now.Before(link.expires) {
+			delete(m.authorizations, state)
+		}
+	}
 	for id, job := range m.jobs {
 		job.mu.Lock()
 		completedAt := job.completedAt
@@ -297,6 +305,7 @@ func (s *Server) startOAuthCredentialImportJob(c *gin.Context) (oauthCredentialI
 		RespondError(c, status, err)
 		return oauthCredentialImportJobStart{}, false
 	}
+	batch.Owner, _ = xaiAdminSessionHash(c)
 	started, err := s.ensureOAuthCredentialImportJobs().Start(s, batch)
 	if err != nil {
 		wipeOAuthCredentialImportBatch(batch)
