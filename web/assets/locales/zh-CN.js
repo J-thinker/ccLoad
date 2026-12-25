@@ -2350,7 +2350,14 @@ window.I18N_LOCALES['zh-CN'] = {
 
   // 渠道导入导出
   'channels.import.exportHttpFailed': '导出失败 (HTTP {status})',
-  'channels.import.summary': '导入完成：新增 {created}，更新 {updated}，跳过 {skipped}',
+  'channels.import.summary': '导入完成：新增 {created}，更新 {updated}，跳过 {skipped}，失败 {failed}',
+  'channels.import.saved': '已保存',
+  'channels.import.empty': '空记录，已跳过',
+  'channels.import.requiresKey': '仅支持包含 Key 的 API Key 渠道',
+  'channels.import.singleKey': '每行仅限一个 Key，不能包含空白字符',
+  'channels.import.duplicateName': '同名渠道已存在',
+  'channels.import.duplicateKey': '该地址已配置相同 Key',
+  'channels.import.notCommitted': '批次未提交，见上方错误',
   'channels.import.moreErrors': ' 等{count}条记录',
   'channels.import.partialFailed': '部分记录导入失败：{preview}{extra}',
 

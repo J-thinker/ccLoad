@@ -828,7 +828,7 @@ func TestCSVChannelPaste(t *testing.T) {
 	const fields = `,"[{""url"":""https://api.example.com""}]",gpt-4o`
 	rows := header + "demo-1,sk-one" + fields + "\n\ndemo-3,bad key" + fields + "\ndemo-4,sk-two" + fields + "\ndemo-5,sk-one" + fields
 	got := paste("keys", rows)
-	want := []channelImportRow{{Line: 1, Status: "created"}, {Line: 3, Status: "invalidKey"}, {Line: 4, Status: "created"}, {Line: 5, Status: "duplicate"}}
+	want := []channelImportRow{{Line: 1, Status: "created"}, {Line: 3, Status: "invalidKey", Reason: "singleKey"}, {Line: 4, Status: "created"}, {Line: 5, Status: "duplicate", Reason: "duplicateKey"}}
 	if got.Created != 2 || got.Skipped != 2 || !slices.Equal(got.Rows, want) {
 		t.Fatalf("paste: %+v", got)
 	}
@@ -836,7 +836,7 @@ func TestCSVChannelPaste(t *testing.T) {
 		t.Fatalf("retry: %+v", retry)
 	}
 	got = paste("csv", "name,api_key,urls,models,group_name\ndemo-1,sk-replacement"+fields+",other\nbad,row\nDemo,sk-demo"+fields+",Team")
-	if got.Created != 1 || got.Skipped != 2 || got.Rows[0].Status != "duplicate" || got.Rows[1].Error == "" || got.Rows[2].Status != "created" {
+	if got.Created != 1 || got.Skipped != 2 || got.Rows[0].Status != "duplicate" || got.Rows[0].Reason != "duplicateName" || got.Rows[1].Error == "" || got.Rows[2].Status != "created" {
 		t.Fatalf("CSV: %+v", got)
 	}
 	groups, err := s.store.ListChannelGroups(t.Context())

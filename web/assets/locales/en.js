@@ -2350,7 +2350,14 @@ window.I18N_LOCALES['en'] = {
 
   // Channel import/export
   'channels.import.exportHttpFailed': 'Export failed (HTTP {status})',
-  'channels.import.summary': 'Import complete: {created} created, {updated} updated, {skipped} skipped',
+  'channels.import.summary': 'Import complete: {created} created, {updated} updated, {skipped} skipped, {failed} failed',
+  'channels.import.saved': 'Saved',
+  'channels.import.empty': 'Empty row, skipped',
+  'channels.import.requiresKey': 'An API key channel with a key is required',
+  'channels.import.singleKey': 'One key per line, without whitespace',
+  'channels.import.duplicateName': 'A channel with this name already exists',
+  'channels.import.duplicateKey': 'This URL already has the same key',
+  'channels.import.notCommitted': 'Batch not committed; see error above',
   'channels.import.moreErrors': ' and {count} more records',
   'channels.import.partialFailed': 'Some records failed: {preview}{extra}',
 

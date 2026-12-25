@@ -91,7 +91,7 @@ test('paste switches examples, submits one virtual CSV and renders every row inc
     fetchAPIWithAuth: async (url, { body }) => {
       uploads.push([url, await body.get('file').text()]);
       return { success: true, data: { created: 2, skipped: 1, rows: [
-        { line: 1, status: 'created' }, { line: 2, status: 'invalidKey' }, { line: 3, status: 'created' }
+        { line: 1, status: 'created' }, { line: 2, status: 'invalidKey', reason: 'singleKey' }, { line: 3, status: 'created' }
       ] } };
     }
   }, async ({ setupChannelPaste }) => {
@@ -103,7 +103,7 @@ test('paste switches examples, submits one virtual CSV and renders every row inc
     await form.submit({ preventDefault() {} });
     assert.deepEqual(uploads[0], ['/admin/channels/import?paste=keys', 'name,api_key,urls,models\n' +
       ['sk-one', 'bad key', 'sk-two'].map((key, i) => `"A,""B""-${i + 1}","${key}","[{""url"":""https://api.example.com""}]","a,b"`).join('\n')]);
-    assert.equal(node('pasteChannelsResults').textContent, 'channels.import.summary\nchannels.import.created\nchannels.import.invalidKey\nchannels.import.created');
+    assert.equal(node('pasteChannelsResults').textContent, 'channels.import.summary\nchannels.import.created\nchannels.import.invalidKey · channels.import.singleKey\nchannels.import.created');
     mode.value = 'csv';
     mode.change();
     assert.equal(node('prefix').disabled, true);
@@ -114,5 +114,20 @@ test('paste switches examples, submits one virtual CSV and renders every row inc
     input.value = input.placeholder;
     await form.submit({ preventDefault() {} });
     assert.deepEqual(uploads[1], ['/admin/channels/import?paste=csv', input.placeholder]);
+  });
+});
+
+
+test('CSV file keeps individual errors and uncommitted rows on batch failure', async () => {
+  const output = {};
+  await withGlobals({
+    document: { getElementById: id => id === 'csvImportResults' ? output : null },
+    window: { t: (key, args) => args ? `${args.line}:${args.status}` : key },
+    fetchAPIWithAuth: async () => ({ success: false, error: 'validation failed', data: { rows: [
+      { line: 2, status: 'failed', reason: 'notCommitted' }, { line: 4, status: 'failed', error: 'missing models' }
+    ] } })
+  }, async ({ handleImportCSV }) => {
+    await handleImportCSV({ target: { files: [new File([''], 'test.csv')] } });
+    assert.equal(output.textContent, 'validation failed\n2:channels.import.failed · channels.import.notCommitted\n4:channels.import.failed · missing models');
   });
 });

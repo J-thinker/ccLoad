@@ -828,16 +828,18 @@ type ChannelWithCooldown struct {
  * @brief 粘贴导入按原始行号返回结果，不回显凭证。
  */
 type channelImportRow struct {
-	Line   int    `json:"line"`            ///< 文本行号。
-	Status string `json:"status"`          ///< created、duplicate、invalidKey 或 failed。
-	Error  string `json:"error,omitempty"` ///< 行校验错误。
+	Line      int    `json:"line"`                 ///< 文本行号。
+	Status    string `json:"status"`               ///< 创建、保存、重复、格式错误或失败。
+	Reason    string `json:"reason,omitempty"`     ///< 固定原因键，避免回显凭证。
+	ExpiresAt string `json:"expires_at,omitempty"` ///< OAuth 访问令牌到期时间。
+	Error     string `json:"error,omitempty"`      ///< 行校验错误。
 }
 
 /**
  * @brief CSV 导入结果统计。
  */
 type ChannelImportSummary struct {
-	Rows      []channelImportRow `json:"rows,omitempty"` ///< 仅粘贴模式逐条返回。
+	Rows      []channelImportRow `json:"rows,omitempty"` ///< 按原始记录顺序逐条返回。
 	Created   int                `json:"created"`
 	Updated   int                `json:"updated"`
 	Skipped   int                `json:"skipped"`

@@ -406,6 +406,7 @@ func (s *Server) HandleImportChannelsCSV(c *gin.Context) {
 		}
 	}
 	summary := ChannelImportSummary{}
+	var validRows []int
 	lineNo := 1
 
 	// 批量收集有效记录,最后一次性导入(减少数据库往返)
@@ -417,24 +418,19 @@ func (s *Server) HandleImportChannelsCSV(c *gin.Context) {
 			break
 		}
 		lineNo++
-		var result *channelImportRow
-		if paste {
-			if parseErr, ok := err.(*csv.ParseError); ok {
-				lineNo = parseErr.StartLine
-			} else if len(record) > 0 {
-				lineNo, _ = reader.FieldPos(0)
-			}
-			if format == "keys" {
-				lineNo-- // 虚拟文件比粘贴文本多一行表头。
-			}
-			summary.Rows = append(summary.Rows, channelImportRow{Line: lineNo, Status: "failed"})
-			result = &summary.Rows[len(summary.Rows)-1]
+		if parseErr, ok := err.(*csv.ParseError); ok {
+			lineNo = parseErr.StartLine
+		} else if len(record) > 0 {
+			lineNo, _ = reader.FieldPos(0)
 		}
-
+		if format == "keys" {
+			lineNo--
+		} // 虚拟 CSV 多一行表头。
+		summary.Rows = append(summary.Rows, channelImportRow{Line: lineNo, Status: "failed"})
+		result := &summary.Rows[len(summary.Rows)-1]
 		if err != nil {
-			if paste {
-				result.Error = err.Error()
-			} else {
+			result.Error = err.Error()
+			if !paste {
 				summary.Errors = append(summary.Errors, fmt.Sprintf("第%d行读取失败: %v", lineNo, err))
 			}
 			summary.Skipped++
@@ -467,10 +463,14 @@ func (s *Server) HandleImportChannelsCSV(c *gin.Context) {
 			existingModelEntriesByName,
 		)
 		if skip {
-			if paste {
-				result.Error = strings.TrimPrefix(errMsg, fmt.Sprintf("第%d行", lineNo))
-			} else if errMsg != "" {
-				summary.Errors = append(summary.Errors, errMsg)
+			if errMsg == "" {
+				result.Status = "empty"
+			} else {
+				errMsg = safeCSVImportError(errMsg, record, columnIndex)
+				result.Error = strings.TrimSpace(strings.TrimPrefix(errMsg, fmt.Sprintf("第%d行", lineNo)))
+				if !paste {
+					summary.Errors = append(summary.Errors, errMsg)
+				}
 			}
 			summary.Skipped++
 			continue
@@ -478,6 +478,9 @@ func (s *Server) HandleImportChannelsCSV(c *gin.Context) {
 
 		if paste {
 			s.createPastedChannel(c.Request.Context(), channel, result, existingSchedulesByName, seenKeys, format == "keys")
+			if result.Error != "" {
+				result.Error = safeCSVImportError(result.Error, record, columnIndex)
+			}
 			if result.Status == "created" {
 				summary.Created++
 			} else {
@@ -485,31 +488,44 @@ func (s *Server) HandleImportChannelsCSV(c *gin.Context) {
 			}
 			continue
 		}
-		// 收集有效记录
+		// 事务成功前不得把待提交的行标为成功。
+		result.Reason = "notCommitted"
+		validRows = append(validRows, len(summary.Rows)-1)
 		validChannels = append(validChannels, channel)
 	}
 
 	// 批量导入所有有效记录(单事务 + 预编译语句)
 	if len(validChannels) > 0 {
 		if err := s.prepareCSVImportOAuthCredentials(c.Request.Context(), validChannels); err != nil {
-			summary.Errors = append(summary.Errors, fmt.Sprintf("批量导入失败: %v", err))
-			RespondErrorWithData(c, http.StatusBadRequest, err.Error(), summary)
+			message := safeCSVBatchError(err, validChannels)
+			summary.Errors = append(summary.Errors, "批量导入失败: "+message)
+			RespondErrorWithData(c, http.StatusBadRequest, message, summary)
 			return
 		}
 		created, updated, err := s.persistCSVImport(c.Request.Context(), validChannels)
 		if err != nil {
-			summary.Errors = append(summary.Errors, fmt.Sprintf("批量导入失败: %v", err))
-			RespondErrorWithData(c, http.StatusInternalServerError, err.Error(), summary)
+			message := safeCSVBatchError(err, validChannels)
+			summary.Errors = append(summary.Errors, "批量导入失败: "+message)
+			RespondErrorWithData(c, http.StatusInternalServerError, message, summary)
 			return
 		}
 		summary.Created = created
 		summary.Updated = updated
-		for _, channel := range validChannels {
-			if channel == nil || channel.Config == nil || !channel.ChannelManagementCheckinSet {
+		for i, channel := range validChannels {
+			row := &summary.Rows[validRows[i]]
+			row.Status, row.Reason = "saved", ""
+			if channel == nil || channel.Config == nil {
+				continue
+			}
+			if channel.Config.UsesOAuth() {
+				row.ExpiresAt = oauthAccessExpiry(channel.Config.OAuthCredential)
+			}
+			if !channel.ChannelManagementCheckinSet {
 				continue
 			}
 			if err := s.applyImportedChannelManagementCheckin(c.Request.Context(), channel); err != nil {
-				summary.Errors = append(summary.Errors, fmt.Sprintf("渠道 %s 签到设置导入失败: %v", channel.Config.Name, err))
+				row.Error = "签到设置导入失败: " + safeCSVBatchError(err, []*model.ChannelWithKeys{channel})
+				summary.Errors = append(summary.Errors, fmt.Sprintf("第%d行%s", row.Line, row.Error))
 			}
 		}
 
@@ -556,6 +572,49 @@ func (s *Server) HandleImportChannelsCSV(c *gin.Context) {
 }
 
 /**
+ * @brief 清除 CSV 校验错误中的本行密钥及 OAuth 字段。
+ * @param message 解析器返回的错误
+ * @param record 当前行
+ * @param columns 规范列索引
+ * @return 不携带凭证的错误提示
+ */
+func safeCSVImportError(message string, record []string, columns map[string]int) string {
+	var raw []byte
+	if i, ok := columns["oauth_credential"]; ok && i < len(record) {
+		raw = []byte(record[i])
+	}
+	if i, ok := columns["api_key"]; ok && i < len(record) {
+		for _, key := range util.ParseAPIKeys(record[i]) {
+			if key != "" {
+				message = strings.ReplaceAll(message, key, "[redacted]")
+			}
+		}
+	}
+	result := oauthCredentialImportResult{Error: message}
+	sanitizeImportResult(&result, raw)
+	return result.Error
+}
+
+/**
+ * @brief 整批失败时上游或存储错误可能包含任意一行的凭证。
+ * @param err 事务或预检错误
+ * @param channels 本次提交的渠道
+ * @return 脱敏后的批次错误
+ */
+func safeCSVBatchError(err error, channels []*model.ChannelWithKeys) string {
+	result := oauthCredentialImportResult{Error: err.Error()}
+	for _, channel := range channels {
+		for _, key := range channel.APIKeys {
+			if key.APIKey != "" {
+				result.Error = strings.ReplaceAll(result.Error, key.APIKey, "[redacted]")
+			}
+		}
+		sanitizeImportResult(&result, []byte(channel.Config.OAuthCredential))
+	}
+	return result.Error
+}
+
+/**
  * @brief 逐条新建粘贴的 API Key 渠道；同名渠道及同地址重复单 Key 不覆盖。
  * @param ctx 导入请求上下文。
  * @param channel 已由 CSV 解析器校验的记录。
@@ -567,23 +626,27 @@ func (s *Server) HandleImportChannelsCSV(c *gin.Context) {
 func (s *Server) createPastedChannel(ctx context.Context, channel *model.ChannelWithKeys, result *channelImportRow, existing map[string]*model.Config, seenKeys map[[2]string]bool, singleKey bool) {
 	cfg := channel.Config
 	if cfg.GetAuthType() != model.AuthTypeAPIKey || len(channel.APIKeys) == 0 {
-		result.Status = "invalidKey"
+		result.Status, result.Reason = "invalidKey", "requiresKey"
 		return
 	}
 	var pair [2]string
 	if singleKey {
 		if len(channel.APIKeys) != 1 || len(cfg.URLs) != 1 || strings.ContainsAny(channel.APIKeys[0].APIKey, " \r\n\t") {
-			result.Status = "invalidKey"
+			result.Status, result.Reason = "invalidKey", "singleKey"
 			return
 		}
 		pair = [2]string{cfg.URLs[0].RuntimeURL(), channel.APIKeys[0].APIKey}
 	}
 	if existing[cfg.Name] != nil || seenKeys[pair] {
-		result.Status = "duplicate"
+		result.Status, result.Reason = "duplicate", "duplicateName"
+		if seenKeys[pair] {
+			result.Reason = "duplicateKey"
+		}
 		return
 	}
 	channel.CreateOnly = true
 	if _, _, err := s.persistCSVImport(ctx, []*model.ChannelWithKeys{channel}); err != nil {
+		result.Error = err.Error()
 		return
 	}
 	result.Status = "created"

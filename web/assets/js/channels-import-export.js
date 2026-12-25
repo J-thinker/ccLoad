@@ -175,7 +175,11 @@ async function importChannelsCSV(file, importBtn, mode = '', results = null) {
   formData.append('file', file);
 
   if (importBtn) importBtn.disabled = true;
-  updateCSVImportProgress('pending', file.name);
+  const output = results || document.getElementById('csvImportResults');
+  if (!results) {
+    if (output) output.textContent = '';
+    updateCSVImportProgress('pending', file.name);
+  }
 
   try {
     const resp = await fetchAPIWithAuth('/admin/channels/import' + (mode ? `?paste=${mode}` : ''), {
@@ -183,41 +187,34 @@ async function importChannelsCSV(file, importBtn, mode = '', results = null) {
       body: formData
     });
 
-    const summary = resp.data;
-    if (!resp.success) {
-      throw new Error(resp.error || window.t('channels.msg.importFailed'));
-    }
-    if (summary) {
-      const msg = window.t('channels.import.summary', {
-        created: summary.created || 0,
-        updated: summary.updated || 0,
-        skipped: summary.skipped || 0
+    const summary = resp.data || {};
+    const rows = summary.rows || [];
+    const failed = rows.filter(row => row.status === 'failed' || row.status === 'invalidKey').length;
+    const skipped = rows.length ? rows.filter(row => row.status === 'duplicate' || row.status === 'empty').length : summary.skipped || 0;
+    const message = resp.success ? window.t('channels.import.summary', {
+      created: summary.created || 0, updated: summary.updated || 0, skipped, failed
+    }) : resp.error || window.t('channels.msg.importFailed');
+    if (output) {
+      const lines = rows.map(row => {
+        const status = window.t(`channels.import.${row.status}`);
+        const reason = row.reason ? window.t(`channels.import.${row.reason}`) : '';
+        const expiry = row.expires_at && oauthExpiryLabel(row.expires_at);
+        return [window.t('channels.import.line', { line: row.line, status }), reason, row.error, expiry?.text].filter(Boolean).join(' · ');
       });
-
-      if (results) {
-        const lines = (summary.rows || []).map(row => {
-          const status = window.t(`channels.import.${row.status}`);
-          return window.t('channels.import.line', { line: row.line, status }) + (row.error ? `: ${row.error}` : '');
-        });
-        results.textContent = [msg, ...lines].join('\n');
-      } else if (window.showSuccess) window.showSuccess(msg);
-
-      if (summary.errors && summary.errors.length) {
-        const preview = summary.errors.slice(0, 3).join('；');
-        const extra = summary.errors.length > 3 ? window.t('channels.import.moreErrors', { count: summary.errors.length }) : '';
-        if (window.showError) window.showError(window.t('channels.import.partialFailed', { preview, extra }));
-      }
-    } else if (window.showSuccess) {
-      window.showSuccess(window.t('channels.msg.importSuccess'));
+      output.textContent = [message, ...lines].join('\n');
     }
-
-    updateCSVImportProgress('success');
+    if (!results) updateCSVImportProgress(resp.success ? 'success' : 'error');
+    if (!resp.success) {
+      window.showError?.(message);
+      return;
+    }
+    if (failed || summary.errors?.length) window.showWarning?.(message);
+    else if (!results) window.showSuccess?.(message);
     if (typeof loadChannelGroups === 'function') await loadChannelGroups();
     await reloadChannelsList();
   } catch (err) {
-    console.error('Import CSV failed', err);
-    updateCSVImportProgress('error');
-    if (results) results.textContent = err.message || window.t('channels.msg.importFailed');
+    if (!results) updateCSVImportProgress('error');
+    if (output) output.textContent = err.message || window.t('channels.msg.importFailed');
     if (window.showError) window.showError(err.message || window.t('channels.msg.importFailed'));
   } finally {
     if (importBtn) importBtn.disabled = false;

@@ -908,6 +908,13 @@
       color: var(--neutral-700);
     }
 
+    #pasteChannelsResults, #csvImportResults {
+      max-height: 14rem;
+      overflow: auto;
+      font-size: 0.8125rem;
+      line-height: 1.7;
+    }
+
     .csv-import-progress[hidden] {
       display: none;
     }
