@@ -2012,6 +2012,12 @@ test('OAuth credential dialog submits files and pasted JSON through the same imp
     text.value = single;
     await form.listeners.submit({ preventDefault() {} });
     assert.deepEqual(uploads.at(-1).map(file => file.name), ['one.json', 'paste-1.json']);
+    input.files = [];
+    elements.set('oauthCredentialPasteMode', { value: 'codex' });
+    text.value = '\n first \r\n\nsecond';
+    await form.listeners.submit({ preventDefault() {} });
+    assert.deepEqual(uploads.at(-1).map(file => file.name), ['line-00002.json', 'line-00004.json']);
+    assert.deepEqual(JSON.parse(await uploads.at(-1)[0].text()), { type: 'codex', refresh_token: 'first' });
     dialog.listeners.cancel({ preventDefault() {} });
     assert.equal(text.value, '');
   } finally {

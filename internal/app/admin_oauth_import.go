@@ -571,7 +571,7 @@ func (s *Server) prepareOAuthCredentialImportFile(
 			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
 			return prepared
 		}
-		if !credential.IsPersonalAccessToken() {
+		if !credential.IsPersonalAccessToken() && (credential.Email != "" || credential.AccountID != "") {
 			if existingName, exists := existingNames[normalizeOAuthCredentialChannelName(codexChannelBaseName(credential))]; exists {
 				prepared.Result.Status, prepared.Result.ChannelName = "skipped", existingName
 				return prepared
@@ -581,9 +581,13 @@ func (s *Server) prepareOAuthCredentialImportFile(
 		if service == nil && s.client != nil {
 			service = codexauth.NewService(s.client)
 		}
+		refreshOnly := credential.AccessToken == ""
 		credential, err = completeImportedCodexCredential(ctx, service, credential, s.store)
 		if err != nil {
 			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
+			if refreshOnly {
+				prepared.Result.Error = "Codex refresh or access token validation failed"
+			}
 			return prepared
 		}
 		if existingName, exists := existingNames[normalizeOAuthCredentialChannelName(codexChannelBaseName(credential))]; exists {

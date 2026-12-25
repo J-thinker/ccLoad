@@ -1906,6 +1906,22 @@ function pastedOAuthCredentialFiles(text) {
   return files.length && !source.slice(end).trim() ? files : null;
 }
 
+/**
+ * @brief 裸令牌只交给显式选择的提供商，空行不改变后续行号。
+ * @param text 粘贴的原文
+ * @param mode 输入方式
+ * @return 每个非空行对应一个独立的导入文件
+ */
+function pastedRefreshTokenFiles(text, mode) {
+  return text.split(/\r?\n/).flatMap((line, index) => {
+    const token = line.trim();
+    if (!token) return [];
+    const credential = { type: mode, refresh_token: token };
+    const name = `line-${String(index + 1).padStart(5, '0')}.json`;
+    return [new File([JSON.stringify(credential)], name, { type: 'application/json' })];
+  });
+}
+
 async function importOAuthCredentials(
   files,
   button,
@@ -3878,8 +3894,10 @@ function setupOAuthActions() {
   if (importForm && importProviderSelect && importPriorityIncrementSelect && importInput && importSubmitButton && !importForm.dataset.bound) {
     importForm.addEventListener('submit', async event => {
       event.preventDefault();
-      const text = importText?.value.trim();
-      const pasted = text ? pastedOAuthCredentialFiles(text) : [];
+      const mode = document.getElementById('oauthCredentialPasteMode')?.value || 'json';
+      const text = importText?.value || '';
+      const pasted = mode !== 'json' ? pastedRefreshTokenFiles(text, mode)
+        : text.trim() ? pastedOAuthCredentialFiles(text.trim()) : [];
       if (!pasted || (!pasted.length && !importInput.files.length)) {
         resetOAuthCredentialImportProgress();
         setOAuthCredentialImportStatus(window.t(pasted
@@ -3894,7 +3912,7 @@ function setupOAuthActions() {
         [...importInput.files, ...pasted],
         importSubmitButton,
         fetchWithAuth,
-        importProviderSelect.value,
+        pasted.length && mode !== 'json' ? 'auto' : importProviderSelect.value,
         Number(importPriorityIncrementSelect.value)
       );
       importProviderSelect.disabled = false;

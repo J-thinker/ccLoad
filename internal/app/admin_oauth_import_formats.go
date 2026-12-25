@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"strings"
 	"time"
 
 	"ccLoad/internal/codexauth"
@@ -15,7 +16,10 @@ import (
  */
 func parseImportedCodexCredential(raw []byte) (*codexauth.Credential, error) {
 	var root map[string]any
-	if decodeOAuthAggregateJSON(raw, &root) != nil || root["tokens"] == nil {
+	if decodeOAuthAggregateJSON(raw, &root) != nil {
+		return nil, errors.New("invalid Codex credential JSON")
+	}
+	if root["tokens"] == nil && !isRefreshTokenImport(root, codexauth.ChannelType) {
 		return codexauth.ParseCredential(raw)
 	}
 	tokens := sub2APIObjectAt(root, "tokens")
@@ -46,4 +50,14 @@ func parseImportedCodexCredential(raw []byte) (*codexauth.Credential, error) {
 	}
 	c.Expired = expiry.UTC().Format(time.RFC3339)
 	return c, c.Normalize()
+}
+
+/**
+ * @brief 裸 RT 必须由输入方式指定提供商，不能靠令牌内容猜测。
+ * @param fields 导入记录
+ * @param provider 当前分支的提供商
+ * @return 仅明确指定提供商且不带 AT 的刷新记录返回 true
+ */
+func isRefreshTokenImport(fields map[string]any, provider string) bool {
+	return fields["type"] == provider && fields["auth_mode"] == nil && fields["access_token"] == nil && strings.TrimSpace(sub2APIFirstString(fields, []string{"refresh_token"})) != ""
 }
