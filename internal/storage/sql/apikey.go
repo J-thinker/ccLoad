@@ -347,9 +347,18 @@ func (s *SQLStore) ImportChannelBatch(ctx context.Context, channels []*model.Cha
 	}
 
 	// 预加载现有渠道名称集合（用于区分创建/更新）
-	existingConfigs, err := s.ListConfigs(ctx)
-	if err != nil {
-		return 0, 0, fmt.Errorf("query existing channels: %w", err)
+	createOnly := channels[0] != nil && channels[0].CreateOnly
+	for _, row := range channels {
+		if row != nil && (row.CreateOnly != createOnly || (createOnly && row.Config != nil && row.Config.ID != 0)) {
+			return 0, 0, errors.New("create-only import requires new channels without IDs")
+		}
+	}
+	var existingConfigs []*model.Config
+	if !createOnly {
+		existingConfigs, err = s.ListConfigs(ctx)
+		if err != nil {
+			return 0, 0, fmt.Errorf("query existing channels: %w", err)
+		}
 	}
 	existingNames := make(map[string]struct{}, len(existingConfigs))
 	existingIDs := make(map[int64]struct{}, len(existingConfigs))
@@ -385,6 +394,9 @@ func (s *SQLStore) ImportChannelBatch(ctx context.Context, channels []*model.Cha
 		// 预编译渠道插入语句（复用，减少解析开销）
 		// 注意：models 和 model_redirects 已移至 channel_models 表
 		var channelUpsertWithIDSQL string
+		const insertByNameSQL = `
+				INSERT INTO channels(name, url, priority, rpm_limit, max_concurrency, group_id, auth_type, oauth_credential, websockets, oauth_quota_passthrough, protocol_transform_mode, enabled, scheduled_check_enabled, scheduled_check_interval_minutes, scheduled_check_start_time, scheduled_check_model, reachability_enabled, reachability_interval_minutes, cooldown_detection_rules, retry_other_keys_on_failure, same_channel_retries, weight, created_at, updated_at)
+				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 		var channelUpsertByNameSQL string
 		if s.supportsONConflict() {
 			channelUpsertWithIDSQL = `
@@ -415,9 +427,7 @@ func (s *SQLStore) ImportChannelBatch(ctx context.Context, channels []*model.Cha
 					same_channel_retries = excluded.same_channel_retries,
 					weight = excluded.weight,
 					updated_at = excluded.updated_at`
-			channelUpsertByNameSQL = `
-				INSERT INTO channels(name, url, priority, rpm_limit, max_concurrency, group_id, auth_type, oauth_credential, websockets, oauth_quota_passthrough, protocol_transform_mode, enabled, scheduled_check_enabled, scheduled_check_interval_minutes, scheduled_check_start_time, scheduled_check_model, reachability_enabled, reachability_interval_minutes, cooldown_detection_rules, retry_other_keys_on_failure, same_channel_retries, weight, created_at, updated_at)
-				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			channelUpsertByNameSQL = insertByNameSQL + `
 				ON CONFLICT(name) DO UPDATE SET
 					url = excluded.url,
 					priority = excluded.priority,
@@ -468,9 +478,7 @@ func (s *SQLStore) ImportChannelBatch(ctx context.Context, channels []*model.Cha
 					same_channel_retries = VALUES(same_channel_retries),
 					weight = VALUES(weight),
 					updated_at = VALUES(updated_at)`
-			channelUpsertByNameSQL = `
-				INSERT INTO channels(name, url, priority, rpm_limit, max_concurrency, group_id, auth_type, oauth_credential, websockets, oauth_quota_passthrough, protocol_transform_mode, enabled, scheduled_check_enabled, scheduled_check_interval_minutes, scheduled_check_start_time, scheduled_check_model, reachability_enabled, reachability_interval_minutes, cooldown_detection_rules, retry_other_keys_on_failure, same_channel_retries, weight, created_at, updated_at)
-				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			channelUpsertByNameSQL = insertByNameSQL + `
 				ON DUPLICATE KEY UPDATE
 					url = VALUES(url),
 					priority = VALUES(priority),
@@ -500,6 +508,9 @@ func (s *SQLStore) ImportChannelBatch(ctx context.Context, channels []*model.Cha
 		}
 		defer func() { _ = channelStmtWithID.Close() }()
 
+		if createOnly {
+			channelUpsertByNameSQL = insertByNameSQL
+		}
 		channelStmtByName, err := s.prepareTx(ctx, tx, channelUpsertByNameSQL)
 		if err != nil {
 			return fmt.Errorf("prepare channel statement by name: %w", err)

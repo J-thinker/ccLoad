@@ -285,6 +285,7 @@ func (s *Server) HandleExportChannelsCSV(c *gin.Context) {
 /**
  * @brief 通过 POST /admin/channels/import 校验并批量导入渠道 CSV。
  * @param c 包含 file 表单文件的 HTTP 上下文；返回导入统计或验证、存储错误。
+ * @details paste=keys/csv 只新建 API Key 渠道，每条独立提交；普通文件继续整批更新。
  * @note 成功后失效渠道相关缓存；ZAI JWT 的落库与授权恢复串行发布。
  */
 func (s *Server) HandleImportChannelsCSV(c *gin.Context) {
@@ -314,6 +315,8 @@ func (s *Server) HandleImportChannelsCSV(c *gin.Context) {
 		return
 	}
 
+	format := c.Query("paste")
+	paste := format == "keys" || format == "csv"
 	columnIndex := buildCSVColumnIndex(headerRow)
 	required := []string{"name", "urls"}
 	for _, key := range required {
@@ -364,7 +367,7 @@ func (s *Server) HandleImportChannelsCSV(c *gin.Context) {
 	existingOAuthQuotaPassthroughByName := make(map[string]bool)
 	existingAPIKeysByName := make(map[string][]*model.APIKey)
 	existingModelEntriesByName := make(map[string][]model.ModelEntry)
-	if !hasInterval || !hasStart || !hasSameChannelRetries || !hasWeightColumn || !hasAPIKeyWeightsColumn || !hasScheduledCheckColumn || !hasScheduledCheckModelColumn || !hasCooldownDetectionRulesColumn || !hasRetryOtherKeysOnFailureColumn || !hasWebsocketsColumn || !hasOAuthQuotaPassthroughColumn || !hasAPIKeyAllowedModelsColumn || !hasAPIKeyDetectedModelsColumn || !hasAPIKeyCostMultipliersColumn || !hasAPIKeyPrioritiesColumn || !hasAPIKeyModelScopeEmptyColumn || !hasAPIKeyModelScopeAutoColumn || !hasModelPricingColumn || !hasReachabilityEnabled || !hasReachabilityInterval {
+	if paste || !hasInterval || !hasStart || !hasSameChannelRetries || !hasWeightColumn || !hasAPIKeyWeightsColumn || !hasScheduledCheckColumn || !hasScheduledCheckModelColumn || !hasCooldownDetectionRulesColumn || !hasRetryOtherKeysOnFailureColumn || !hasWebsocketsColumn || !hasOAuthQuotaPassthroughColumn || !hasAPIKeyAllowedModelsColumn || !hasAPIKeyDetectedModelsColumn || !hasAPIKeyCostMultipliersColumn || !hasAPIKeyPrioritiesColumn || !hasAPIKeyModelScopeEmptyColumn || !hasAPIKeyModelScopeAutoColumn || !hasModelPricingColumn || !hasReachabilityEnabled || !hasReachabilityInterval {
 		existingConfigs, err := s.store.ListConfigs(c.Request.Context())
 		if err != nil {
 			RespondError(c, http.StatusInternalServerError, err)
@@ -380,7 +383,7 @@ func (s *Server) HandleImportChannelsCSV(c *gin.Context) {
 			existingOAuthQuotaPassthroughByName[cfg.Name] = cfg.OAuthQuotaPassthrough
 			existingModelEntriesByName[cfg.Name] = cfg.ModelEntries
 		}
-		if !hasAPIKeyAllowedModelsColumn || !hasAPIKeyDetectedModelsColumn || !hasAPIKeyCostMultipliersColumn || !hasAPIKeyPrioritiesColumn || !hasAPIKeyWeightsColumn || !hasAPIKeyModelScopeEmptyColumn || !hasAPIKeyModelScopeAutoColumn {
+		if format == "keys" || !hasAPIKeyAllowedModelsColumn || !hasAPIKeyDetectedModelsColumn || !hasAPIKeyCostMultipliersColumn || !hasAPIKeyPrioritiesColumn || !hasAPIKeyWeightsColumn || !hasAPIKeyModelScopeEmptyColumn || !hasAPIKeyModelScopeAutoColumn {
 			allAPIKeys, err := s.store.GetAllAPIKeys(c.Request.Context())
 			if err != nil {
 				RespondError(c, http.StatusInternalServerError, err)
@@ -392,6 +395,16 @@ func (s *Server) HandleImportChannelsCSV(c *gin.Context) {
 		}
 	}
 
+	seenKeys := make(map[[2]string]bool)
+	if format == "keys" {
+		for name, keys := range existingAPIKeysByName {
+			for _, url := range existingSchedulesByName[name].GetURLs() {
+				for _, key := range keys {
+					seenKeys[[2]string{url, key.APIKey}] = true
+				}
+			}
+		}
+	}
 	summary := ChannelImportSummary{}
 	lineNo := 1
 
@@ -404,9 +417,26 @@ func (s *Server) HandleImportChannelsCSV(c *gin.Context) {
 			break
 		}
 		lineNo++
+		var result *channelImportRow
+		if paste {
+			if parseErr, ok := err.(*csv.ParseError); ok {
+				lineNo = parseErr.StartLine
+			} else if len(record) > 0 {
+				lineNo, _ = reader.FieldPos(0)
+			}
+			if format == "keys" {
+				lineNo-- // 虚拟文件比粘贴文本多一行表头。
+			}
+			summary.Rows = append(summary.Rows, channelImportRow{Line: lineNo, Status: "failed"})
+			result = &summary.Rows[len(summary.Rows)-1]
+		}
 
 		if err != nil {
-			summary.Errors = append(summary.Errors, fmt.Sprintf("第%d行读取失败: %v", lineNo, err))
+			if paste {
+				result.Error = err.Error()
+			} else {
+				summary.Errors = append(summary.Errors, fmt.Sprintf("第%d行读取失败: %v", lineNo, err))
+			}
 			summary.Skipped++
 			continue
 		}
@@ -437,13 +467,24 @@ func (s *Server) HandleImportChannelsCSV(c *gin.Context) {
 			existingModelEntriesByName,
 		)
 		if skip {
-			if errMsg != "" {
+			if paste {
+				result.Error = strings.TrimPrefix(errMsg, fmt.Sprintf("第%d行", lineNo))
+			} else if errMsg != "" {
 				summary.Errors = append(summary.Errors, errMsg)
 			}
 			summary.Skipped++
 			continue
 		}
 
+		if paste {
+			s.createPastedChannel(c.Request.Context(), channel, result, existingSchedulesByName, seenKeys, format == "keys")
+			if result.Status == "created" {
+				summary.Created++
+			} else {
+				summary.Skipped++
+			}
+			continue
+		}
 		// 收集有效记录
 		validChannels = append(validChannels, channel)
 	}
@@ -505,13 +546,56 @@ func (s *Server) HandleImportChannelsCSV(c *gin.Context) {
 
 	summary.Processed = summary.Created + summary.Updated + summary.Skipped
 
-	if len(validChannels) > 0 {
+	if summary.Created+summary.Updated > 0 {
 		s.InvalidateChannelListCache()
 		s.InvalidateAllAPIKeysCache()
 		s.invalidateCooldownCache()
 	}
 
 	RespondJSON(c, http.StatusOK, summary)
+}
+
+/**
+ * @brief 逐条新建粘贴的 API Key 渠道；同名渠道及同地址重复单 Key 不覆盖。
+ * @param ctx 导入请求上下文。
+ * @param channel 已由 CSV 解析器校验的记录。
+ * @param result 初始状态为失败的行结果。
+ * @param existing 同名渠道索引，成功后登记。
+ * @param seenKeys 单 Key 模式下已导入的地址和 Key。
+ * @param singleKey 是否为每行一个 Key 的粘贴模式。
+ */
+func (s *Server) createPastedChannel(ctx context.Context, channel *model.ChannelWithKeys, result *channelImportRow, existing map[string]*model.Config, seenKeys map[[2]string]bool, singleKey bool) {
+	cfg := channel.Config
+	if cfg.GetAuthType() != model.AuthTypeAPIKey || len(channel.APIKeys) == 0 {
+		result.Status = "invalidKey"
+		return
+	}
+	var pair [2]string
+	if singleKey {
+		if len(channel.APIKeys) != 1 || len(cfg.URLs) != 1 || strings.ContainsAny(channel.APIKeys[0].APIKey, " \r\n\t") {
+			result.Status = "invalidKey"
+			return
+		}
+		pair = [2]string{cfg.URLs[0].RuntimeURL(), channel.APIKeys[0].APIKey}
+	}
+	if existing[cfg.Name] != nil || seenKeys[pair] {
+		result.Status = "duplicate"
+		return
+	}
+	channel.CreateOnly = true
+	if _, _, err := s.persistCSVImport(ctx, []*model.ChannelWithKeys{channel}); err != nil {
+		return
+	}
+	result.Status = "created"
+	existing[cfg.Name] = cfg
+	if singleKey {
+		seenKeys[pair] = true
+	}
+	if channel.ChannelManagementCheckinSet {
+		if err := s.applyImportedChannelManagementCheckin(ctx, channel); err != nil {
+			result.Error = err.Error()
+		}
+	}
 }
 
 /**

@@ -797,3 +797,59 @@ func TestCSVChannelGroups(t *testing.T) {
 		t.Fatalf("groups=%+v err=%v", groups, err)
 	}
 }
+
+/**
+ * @brief 验证虚拟 CSV 逐行新建、失败恢复、分组及重试不覆盖旧 Key。
+ * @param t 测试上下文。
+ */
+func TestCSVChannelPaste(t *testing.T) {
+	s := newCSVTestServer(t)
+	paste := func(format, rows string) ChannelImportSummary {
+		t.Helper()
+		var body bytes.Buffer
+		w := multipart.NewWriter(&body)
+		f, err := w.CreateFormFile("file", "paste.csv")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(f, rows); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		req := newRequest(http.MethodPost, "/admin/channels/import?paste="+format, &body)
+		req.Header.Set("Content-Type", w.FormDataContentType())
+		c, resp := newTestContext(t, req)
+		s.HandleImportChannelsCSV(c)
+		return mustParseAPIResponse[ChannelImportSummary](t, resp.Body.Bytes()).Data
+	}
+	const header = "name,api_key,urls,models\n"
+	const fields = `,"[{""url"":""https://api.example.com""}]",gpt-4o`
+	rows := header + "demo-1,sk-one" + fields + "\n\ndemo-3,bad key" + fields + "\ndemo-4,sk-two" + fields + "\ndemo-5,sk-one" + fields
+	got := paste("keys", rows)
+	want := []channelImportRow{{Line: 1, Status: "created"}, {Line: 3, Status: "invalidKey"}, {Line: 4, Status: "created"}, {Line: 5, Status: "duplicate"}}
+	if got.Created != 2 || got.Skipped != 2 || !slices.Equal(got.Rows, want) {
+		t.Fatalf("paste: %+v", got)
+	}
+	if retry := paste("keys", rows); retry.Created != 0 || retry.Skipped != 4 {
+		t.Fatalf("retry: %+v", retry)
+	}
+	got = paste("csv", "name,api_key,urls,models,group_name\ndemo-1,sk-replacement"+fields+",other\nbad,row\nDemo,sk-demo"+fields+",Team")
+	if got.Created != 1 || got.Skipped != 2 || got.Rows[0].Status != "duplicate" || got.Rows[1].Error == "" || got.Rows[2].Status != "created" {
+		t.Fatalf("CSV: %+v", got)
+	}
+	groups, err := s.store.ListChannelGroups(t.Context())
+	if err != nil || len(groups) != 1 || groups[0].Name != "Team" {
+		t.Fatalf("groups=%+v err=%v", groups, err)
+	}
+	keys, err := s.store.GetAllAPIKeys(t.Context())
+	if err != nil || len(keys) != 3 {
+		t.Fatalf("keys: %d err=%v", len(keys), err)
+	}
+	for _, list := range keys {
+		if list[0].APIKey == "sk-replacement" {
+			t.Fatal("overwrote existing key")
+		}
+	}
+}

@@ -209,6 +209,13 @@
                         <span class="channel-page-menu__desc" data-i18n="channels.menu.importCsvDesc">批量导入渠道配置，格式与「导出 CSV」一致</span>
                       </span>
                     </button>
+                    <button id="pasteChannelsBtn" type="button" class="channel-page-menu__item" role="menuitem">
+                      <span class="channel-page-menu__icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="5" width="14" height="16" rx="2"/><rect x="9" y="2" width="6" height="4" rx="1"/><path d="M8 11h8M8 15h6"/></svg></span>
+                      <span class="channel-page-menu__text">
+                        <span class="channel-page-menu__title" data-i18n="channels.import.paste">粘贴 API Key / CSV</span>
+                        <span class="channel-page-menu__desc" data-i18n="channels.import.createOnly">逐条新建 API Key 渠道，跳过同名渠道</span>
+                      </span>
+                    </button>
                     <button id="oauthCredentialImportBtn" type="button" class="channel-page-menu__item" role="menuitem">
                       <span class="channel-page-menu__icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg></span>
                       <span class="channel-page-menu__text">
@@ -696,6 +703,42 @@
             <p id="oauthLoginDialogStatus" class="oauth-dialog-status" role="status"
               aria-live="polite" hidden></p>
           </div>
+        </dialog>
+
+        <dialog id="pasteChannelsDialog" class="oauth-dialog" aria-labelledby="pasteChannelsTitle">
+          <div class="oauth-dialog-header">
+            <h2 id="pasteChannelsTitle" data-i18n="channels.import.paste">粘贴 API Key / CSV</h2>
+            <button type="button" class="close-btn" data-i18n-aria-label="common.close" aria-label="关闭">&times;</button>
+          </div>
+          <form id="pasteChannelsForm" class="oauth-dialog-body">
+            <label class="oauth-field"><span data-i18n="channels.oauth.pasteMode">粘贴格式</span>
+              <select id="pasteChannelsMode" class="form-input">
+                <option value="keys" data-i18n="channels.import.keys">多行 API Key</option>
+                <option value="csv">CSV</option>
+              </select>
+            </label>
+            <div id="pasteChannelsDefaults" class="oauth-provider-controls">
+              <label class="oauth-field"><span data-i18n="channels.import.prefix">渠道名称前缀 *</span>
+                <input name="prefix" class="form-input" placeholder="Demo" required pattern=".*\S.*">
+              </label>
+              <label class="oauth-field"><span data-i18n="channels.apiUrl">API URL *</span>
+                <input name="url" type="url" class="form-input" placeholder="https://api.example.com" required>
+              </label>
+              <label class="oauth-field"><span data-i18n="channels.import.models">模型（英文逗号分隔）*</span>
+                <input name="models" class="form-input" placeholder="gpt-4o,gpt-4o-mini" required pattern=".*\S.*">
+              </label>
+            </div>
+            <div class="oauth-field">
+              <label for="pasteChannelsText" data-i18n="channels.import.paste">粘贴 API Key / CSV</label>
+              <textarea id="pasteChannelsText" class="form-input oauth-url" rows="5" required autocomplete="off"
+                autocapitalize="none" spellcheck="false" aria-describedby="pasteChannelsHint"></textarea>
+              <p id="pasteChannelsHint" class="oauth-field-hint"></p>
+            </div>
+            <div class="oauth-actions">
+              <button type="submit" class="btn btn-primary" data-i18n="common.import">导入</button>
+            </div>
+            <div id="pasteChannelsResults" class="oauth-dialog-status" role="status"></div>
+          </form>
         </dialog>
 
         <dialog id="oauthCredentialImportDialog" class="oauth-dialog oauth-dialog--compact"

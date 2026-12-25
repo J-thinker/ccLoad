@@ -1,4 +1,5 @@
 function setupImportExport() {
+  setupChannelPaste();
   const importBtn = document.getElementById('importCsvBtn');
   const importInput = document.getElementById('importCsvInput');
 
@@ -77,13 +78,96 @@ function updateCSVImportProgress(state, fileName = '') {
   );
 }
 
-async function handleImportCSV(event, importBtn) {
-  const input = event.target;
-  if (!input.files || input.files.length === 0) {
-    return;
+/**
+ * @brief 将单 Key 行补齐为渠道 CSV；已是 CSV 的文本原样提交，交由服务端解析。
+ * @param mode 粘贴格式
+ * @param text 原始文本
+ * @param fields 单 Key 模式共享的表单字段
+ * @return 虚拟 CSV 文件，保留空行便于定位结果
+ */
+function pastedChannelsFile(mode, text, fields) {
+  if (mode === 'keys') {
+    const prefix = fields.prefix.value.trim();
+    const urls = JSON.stringify([{ url: fields.url.value.trim() }]);
+    const models = fields.models.value.trim();
+    const rows = text.split(/\r?\n/).map((line, index) => {
+      const key = line.trim();
+      if (!key) return '';
+      return [`${prefix}-${index + 1}`, key, urls, models]
+        .map(value => `"${value.replaceAll('"', '""')}"`).join(',');
+    });
+    text = `name,api_key,urls,models\n${rows.join('\n')}`;
   }
+  return new File([text], 'paste.csv', { type: 'text/csv' });
+}
 
-  const file = input.files[0];
+/**
+ * @brief 切换粘贴格式时同步必填字段、示例和说明，关闭时清除凭证。
+ */
+function setupChannelPaste() {
+  const dialog = document.getElementById('pasteChannelsDialog');
+  if (!dialog) return;
+  const form = document.getElementById('pasteChannelsForm');
+  const mode = document.getElementById('pasteChannelsMode');
+  const defaults = document.getElementById('pasteChannelsDefaults');
+  const input = document.getElementById('pasteChannelsText');
+  const hint = document.getElementById('pasteChannelsHint');
+  const results = document.getElementById('pasteChannelsResults');
+  const submit = form.querySelector('button[type="submit"]');
+  const update = () => {
+    const keys = mode.value === 'keys';
+    defaults.hidden = !keys;
+    for (const field of defaults.querySelectorAll('input')) field.disabled = !keys;
+    hint.dataset.i18n = `channels.import.${mode.value}Hint`;
+    hint.textContent = window.t(hint.dataset.i18n);
+    input.placeholder = keys ? 'sk-demo-one\nsk-demo-two'
+      : 'name,api_key,urls,models,group_name\nDemo,sk-demo,"[{""url"":""https://api.example.com""}]",gpt-4o,Team';
+    input.value = '';
+    results.textContent = '';
+  };
+  document.getElementById('pasteChannelsBtn').addEventListener('click', () => {
+    update();
+    dialog.showModal();
+  });
+  mode.addEventListener('change', update);
+  dialog.querySelector('.close-btn').addEventListener('click', () => dialog.close());
+  dialog.addEventListener('close', () => { input.value = ''; });
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (submit.disabled || !input.value.trim()) return;
+    const file = pastedChannelsFile(mode.value, input.value, form.elements);
+    input.value = '';
+    results.textContent = window.t('channels.import.progressPreparing', { file: file.name });
+    mode.disabled = input.readOnly = true;
+    try {
+      await importChannelsCSV(file, submit, mode.value, results);
+    } finally {
+      mode.disabled = input.readOnly = false;
+    }
+  });
+}
+
+/**
+ * @brief 读取所选文件并重置选择器，允许再次选择同一文件。
+ * @param event 文件选择事件
+ * @param importBtn 导入按钮
+ * @return 导入完成的 Promise
+ */
+async function handleImportCSV(event, importBtn) {
+  const file = event.target.files?.[0];
+  event.target.value = '';
+  if (file) await importChannelsCSV(file, importBtn);
+}
+
+/**
+ * @brief 文件与粘贴共用上传、统计和列表刷新，粘贴时展示每行结果。
+ * @param file 渠道 CSV 文件
+ * @param importBtn 上传期间禁用的按钮
+ * @param mode 粘贴格式，文件导入时为空
+ * @param results 粘贴结果区域
+ * @return 导入及列表刷新完成的 Promise
+ */
+async function importChannelsCSV(file, importBtn, mode = '', results = null) {
   const formData = new FormData();
   formData.append('file', file);
 
@@ -91,7 +175,7 @@ async function handleImportCSV(event, importBtn) {
   updateCSVImportProgress('pending', file.name);
 
   try {
-    const resp = await fetchAPIWithAuth('/admin/channels/import', {
+    const resp = await fetchAPIWithAuth('/admin/channels/import' + (mode ? `?paste=${mode}` : ''), {
       method: 'POST',
       body: formData
     });
@@ -101,13 +185,19 @@ async function handleImportCSV(event, importBtn) {
       throw new Error(resp.error || window.t('channels.msg.importFailed'));
     }
     if (summary) {
-      let msg = window.t('channels.import.summary', {
+      const msg = window.t('channels.import.summary', {
         created: summary.created || 0,
         updated: summary.updated || 0,
         skipped: summary.skipped || 0
       });
 
-      if (window.showSuccess) window.showSuccess(msg);
+      if (results) {
+        const lines = (summary.rows || []).map(row => {
+          const status = window.t(`channels.import.${row.status}`);
+          return window.t('channels.import.line', { line: row.line, status }) + (row.error ? `: ${row.error}` : '');
+        });
+        results.textContent = [msg, ...lines].join('\n');
+      } else if (window.showSuccess) window.showSuccess(msg);
 
       if (summary.errors && summary.errors.length) {
         const preview = summary.errors.slice(0, 3).join('；');
@@ -124,13 +214,13 @@ async function handleImportCSV(event, importBtn) {
   } catch (err) {
     console.error('Import CSV failed', err);
     updateCSVImportProgress('error');
+    if (results) results.textContent = err.message || window.t('channels.msg.importFailed');
     if (window.showError) window.showError(err.message || window.t('channels.msg.importFailed'));
   } finally {
     if (importBtn) importBtn.disabled = false;
-    input.value = '';
   }
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { setupImportExport, exportSelectedChannelsCSV, handleImportCSV };
+  module.exports = { setupImportExport, setupChannelPaste, exportSelectedChannelsCSV, handleImportCSV };
 }

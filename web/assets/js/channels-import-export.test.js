@@ -72,3 +72,46 @@ test('CSV export aborts without hitting the API when nothing is selected', async
     assert.equal(warned, 'channels.batchNoSelection');
   });
 });
+
+test('paste switches examples, submits one virtual CSV and renders every row including failures', async () => {
+  const nodes = {};
+  const node = id => nodes[id] ??= {
+    dataset: {}, removeAttribute() {}, addEventListener(type, handler) { this[type] = handler; },
+    querySelector: node, querySelectorAll: () => [node('prefix')], showModal() {}
+  };
+  const mode = node('pasteChannelsMode');
+  mode.value = 'keys';
+  const form = node('pasteChannelsForm');
+  form.elements = { prefix: { value: 'A,"B"' }, url: { value: 'https://api.example.com' }, models: { value: 'a,b' } };
+  const input = node('pasteChannelsText');
+  const uploads = [];
+  await withGlobals({
+    document: { getElementById: node }, window: { t: (key, args) => args?.status || key },
+    reloadChannelsList: async () => {},
+    fetchAPIWithAuth: async (url, { body }) => {
+      uploads.push([url, await body.get('file').text()]);
+      return { success: true, data: { created: 2, skipped: 1, rows: [
+        { line: 1, status: 'created' }, { line: 2, status: 'invalidKey' }, { line: 3, status: 'created' }
+      ] } };
+    }
+  }, async ({ setupChannelPaste }) => {
+    setupChannelPaste();
+    node('pasteChannelsBtn').click();
+    assert.equal(node('pasteChannelsHint').textContent, 'channels.import.keysHint');
+    assert.equal(input.placeholder, 'sk-demo-one\nsk-demo-two');
+    input.value = 'sk-one\r\nbad key\r\nsk-two';
+    await form.submit({ preventDefault() {} });
+    assert.deepEqual(uploads[0], ['/admin/channels/import?paste=keys', 'name,api_key,urls,models\n' +
+      ['sk-one', 'bad key', 'sk-two'].map((key, i) => `"A,""B""-${i + 1}","${key}","[{""url"":""https://api.example.com""}]","a,b"`).join('\n')]);
+    assert.equal(node('pasteChannelsResults').textContent, 'channels.import.summary\nchannels.import.created\nchannels.import.invalidKey\nchannels.import.created');
+    mode.value = 'csv';
+    mode.change();
+    assert.equal(node('prefix').disabled, true);
+    assert.equal(node('pasteChannelsHint').textContent, 'channels.import.csvHint');
+    assert.equal(input.value, '');
+    assert.match(input.placeholder, /^name,api_key,urls,models,group_name\nDemo,/);
+    input.value = input.placeholder;
+    await form.submit({ preventDefault() {} });
+    assert.deepEqual(uploads[1], ['/admin/channels/import?paste=csv', input.placeholder]);
+  });
+});

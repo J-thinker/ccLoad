@@ -674,3 +674,32 @@ func TestAPIKey_UpdatePrioritiesPreservesRuntimeState(t *testing.T) {
 		}
 	}
 }
+
+/**
+ * @brief 即使预检查后发生并发同名写入，粘贴导入也不能替换渠道、Key 或遗留分组。
+ * @param t 测试上下文。
+ */
+func TestAPIKey_ImportChannelBatchCreateOnly(t *testing.T) {
+	store := newTestStore(t)
+	ctx := t.Context()
+	cfg, err := store.CreateConfigWithAPIKeys(ctx, &model.Config{
+		Name: "existing", URLs: model.ChannelURLs{{URL: "https://api.example.com"}},
+		ModelEntries: []model.ModelEntry{{Model: "demo"}},
+	}, []*model.APIKey{{APIKey: "original", KeyStrategy: model.KeyStrategySequential}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := &model.ChannelWithKeys{CreateOnly: true, GroupName: "rollback", Config: &model.Config{
+		Name: cfg.Name, URLs: cfg.URLs, ModelEntries: cfg.ModelEntries,
+	}, APIKeys: []model.APIKey{{APIKey: "replacement", KeyStrategy: model.KeyStrategySequential}}}
+	if _, _, err := store.ImportChannelBatch(ctx, []*model.ChannelWithKeys{row}); err == nil {
+		t.Fatal("duplicate accepted")
+	}
+	keys, err := store.GetAPIKeys(ctx, cfg.ID)
+	if err != nil || len(keys) != 1 || keys[0].APIKey != "original" {
+		t.Fatalf("original key not preserved: %v", err)
+	}
+	if groups, err := store.ListChannelGroups(ctx); err != nil || len(groups) != 0 {
+		t.Fatalf("groups=%v err=%v", groups, err)
+	}
+}

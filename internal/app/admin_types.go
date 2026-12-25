@@ -823,13 +823,25 @@ type ChannelWithCooldown struct {
 	CostMultiplierMax *float64 `json:"cost_multiplier_max,omitempty"`
 }
 
-// ChannelImportSummary 导入结果统计
+/**
+ * @brief 粘贴导入按原始行号返回结果，不回显凭证。
+ */
+type channelImportRow struct {
+	Line   int    `json:"line"`            ///< 文本行号。
+	Status string `json:"status"`          ///< created、duplicate、invalidKey 或 failed。
+	Error  string `json:"error,omitempty"` ///< 行校验错误。
+}
+
+/**
+ * @brief CSV 导入结果统计。
+ */
 type ChannelImportSummary struct {
-	Created   int      `json:"created"`
-	Updated   int      `json:"updated"`
-	Skipped   int      `json:"skipped"`
-	Processed int      `json:"processed"`
-	Errors    []string `json:"errors,omitempty"`
+	Rows      []channelImportRow `json:"rows,omitempty"` ///< 仅粘贴模式逐条返回。
+	Created   int                `json:"created"`
+	Updated   int                `json:"updated"`
+	Skipped   int                `json:"skipped"`
+	Processed int                `json:"processed"`
+	Errors    []string           `json:"errors,omitempty"`
 }
 
 // CheckDuplicateRequest 渠道重复检测请求
