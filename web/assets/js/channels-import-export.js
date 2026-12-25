@@ -123,8 +123,8 @@ function setupChannelPaste() {
     for (const field of defaults.querySelectorAll('input')) field.disabled = !keys;
     hint.dataset.i18n = `channels.import.${mode.value}Hint`;
     hint.textContent = window.t(hint.dataset.i18n);
-    input.placeholder = keys ? 'sk-demo-one\nsk-demo-two'
-      : 'name,api_key,urls,models,group_name\nDemo,sk-demo,"[{""url"":""https://api.example.com""}]",gpt-4o,Team';
+    input.placeholder = keys ? `sk-${'0'.repeat(48)}\nsk-${'1'.repeat(48)}`
+      : `name,api_key,urls,models,group_name\nOpenAI-01,sk-${'0'.repeat(48)},"[{""url"":""https://api.openai.com""}]","gpt-4o,gpt-4o-mini",OpenAI`;
     input.value = '';
     results.textContent = '';
   };

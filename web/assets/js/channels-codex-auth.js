@@ -62,20 +62,64 @@ const OAUTH_LOGIN_PASTE_DESCRIPTIONS = Object.freeze({
   'anthropic-json': 'channels.anthropic.jsonDescription'
 });
 /**
- * @brief 登录与独立导入共用的假凭据；字段名和分隔符不随界面语言翻译。
+ * @brief 登录与独立导入共用的假凭据。重复字符仅展示长度，不作为令牌校验规则。
  */
 const OAUTH_PASTE_EXAMPLES = Object.freeze({
-  codex: 'rt_demo_codex_01\nrt_demo_codex_02',
-  'codex-mobile': 'rt_demo_mobile_01\nrt_demo_mobile_02',
-  personalAccessToken: 'at-demo-personal-01\nat-demo-personal-02',
-  anthropic: 'sk-ant-ort01-demo01\nsk-ant-ort01-demo02',
-  'anthropic-cookie': 'sessionKey=sk-ant-sid01-demo01',
-  'anthropic-setup-cookie': 'sessionKey=sk-ant-sid01-demo02',
-  'anthropic-setup': 'sk-ant-oat01-demo01\nsk-ant-oat01-demo02',
-  antigravity: '1//demo_google_01\n1//demo_google_02',
-  refresh_token: 'demo-xai-rt-01\ndemo-xai-rt-02',
-  sso: 'sso=demo-sso-01\nsso-rw=demo-sso-02'
+  codex: `rt_${'0'.repeat(96)}`,
+  'codex-mobile': `rt_${'1'.repeat(96)}`,
+  personalAccessToken: `at-${'0'.repeat(64)}`,
+  anthropic: `sk-ant-ort01-${'0'.repeat(86)}`,
+  'anthropic-cookie': `sessionKey=sk-ant-sid01-${'0'.repeat(128)}`,
+  'anthropic-setup-cookie': `sessionKey=sk-ant-sid01-${'1'.repeat(128)}`,
+  'anthropic-setup': `sk-ant-oat01-${'0'.repeat(86)}`,
+  antigravity: `1//${'0'.repeat(100)}`,
+  refresh_token: '0'.repeat(128),
+  sso: `sso=${'0'.repeat(128)}`
 });
+
+/**
+ * @brief 离线生成的公开测试密钥，未关联任何服务账号。Vertex 在兑换前会解析完整的 PKCS#8。
+ */
+const VERTEX_EXAMPLE_PEM = `-----BEGIN PRIVATE KEY-----
+MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQCSEP6dA5mM67n/
+Sc7dERwJchlM+qtKVTDpQrLWbVW1fErrhfvqIECx9eNu3wucSsjpDNRi9o9qYnGg
+DNdS4WhxDX6ZYMq+PU7cpX9mSqvpJJNbEfWQMoDRSy24n4EEdQM2AYA3ve2sH2Qe
+1GGYswfm5QKMWmGN8fcO8WOoLhLz4nza/HkCrqmr9Axmjl6LQcqOd/O1FUN3g8XD
+O9iXiKKbku4HlwhwZXGlOtGP9a9+/3dt8bTdpuguwXZPliHyPI7w64fmjwnitMHt
+GpPHCHFrzgvgPK6kQ+BRnXepLdoNlxJTfKtgCMXUaVzGuTXNDjZWLUg1DuBQ+J/v
+4K/T73e1AgMBAAECggEAB1VwGz0TiBZL0+wGRWY3BKhkac+KKyTE3GlbZlW+AGs5
+rcKf59zvsp+4aBgt0o6UsNLSlRdxEvPXZaRPaVtk7YwyZ4wLEestGvn6QA4OvJl4
+BpILxM4sVpXSOVtU1H71htAjemkAVmyLD9s0/UA77NVhv99H16Mm9uqayNZrYDBT
+Daf7GFaBZ2w9O2OizQ1MKxoJ2hpLv1P6d8+lJfUiH6+CpY41hhrOcDyRPFsFhM2z
+Qw8EMNcWJWa+fLmMrk/s8TfG5dZwR4r8vKyje2KW0rzj5gHCDgioXHBh2bZleSNX
+BsMpe67FETDou/wRvs9+Qi/zqOTnwWZbTeghmhNerwKBgQDE5r5Dad7Cc0iOfea8
+MeKkxzAMVUVYwmYN9OdnZq0D6SbmXa20bKxEc9gLm3Xl41+uR5UyQ5fg8qu6hnHx
+sYP2uHCHvQAN7ScEab2u/qAN/+fO1pXLvdAYiZMzlPvZzhs+iCAOmqI9GM8Sfw4n
+11cGLi+pd7fJ1YjwqWXm94ICfwKBgQC96EJaI1OjYrWh9YCGZ4YHwW4Hfpv/Rp93
+A+LbkvECLZGK3ipI51bzdlDhqGQZwVcJtBc/vnx+WNcm/wPK0A8MmQ1BT4mbX004
+9/6MokfGKazZu/7ffkMMCwuuxhqlh+QQ79/DfRDlZTU77yW6D+pf/S86s35Tfgip
+dW/QbjADywKBgQCDytZrFP/vM27LQWYhbVqAZHq6ppCmGmhoyxXgVg9UYMiSxP0x
+mNOtdcST8Fh3qTsv0eYBINEV1hgv3zGBTwo/J7DaihzxNV06TPSTnwbOmA02mtbk
+6oXRBrSqf/wbCyOdNUwPul0BfAuOG9EDxdUP4/Yu/lzcEbt5Kkl00RIKTQKBgQCW
+h7/wiwgE/n1Sv7L81ppbE2wP7L/ifSxxvlbYDYWUYGJ5XNjPqPA3U5WRCVUvRR2k
+x2eWU3uC+xCwDHwJCxqitb7YAh/lVIl1mr3e49NYtDga7vV8WizzIt5DzyvYAfs5
+oaoQ3tXBv5OOymVxMqRpKduCAD0mGUTsbfYPlQfiOQKBgERlQod6yBZXOpZbaXHl
+IENTgIAyYQpGz/ngv1yKEMBhlGRePPgM/A/WmmgGluntt+ongucj2b+cP8IvYJXY
+LKASVfA8sR72NHiLB01O1Ehg/mhRU1hbJ+giu30U5+O/V9R0IeEhEsOc/b3yU4tH
+ZlpUi1l6oeelCzoRkaIn2peN
+-----END PRIVATE KEY-----
+`;
+
+/**
+ * @brief 仅展示 JWT 的三段结构，签名固定为全零，不可用于认证。
+ * @param claims 示例令牌的公开字段
+ * @return 带过期时间的假 JWT
+ */
+function oauthExampleJWT(claims) {
+  const payload = btoa(JSON.stringify({ ...claims, exp: 1735693200 }))
+    .replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+  return `eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.${payload}.${'A'.repeat(342)}`;
+}
 
 /**
  * @brief 按提供商生成一个可粘贴的 JSON 对象，地区与登录框选择一致。
@@ -84,17 +128,40 @@ const OAUTH_PASTE_EXAMPLES = Object.freeze({
  * @return 使用假值、保留 JSON 转义的示例文本
  */
 function oauthJSONExample(provider, region = 'cn') {
+  const accountID = '00000000-0000-4000-8000-000000000000';
+  const expired = '2025-01-01T01:00:00Z';
+  const project = 'ccload-000000';
+  const email = `vertex-000@${project}.iam.gserviceaccount.com`;
+  const format = value => JSON.stringify(value, null, 2);
   switch (provider) {
-    case 'accio': return JSON.stringify({ type: 'accio', region, access_token: 'demo-access' });
-    case 'qoder': return JSON.stringify({ type: 'qoder', region, pat: 'demo-pat' });
-    case 'codebuddy': return '{"type":"codebuddy","access_token":"demo-access"}';
-    case 'anthropic': return '{"claudeAiOauth":{"accessToken":"sk-ant-oat01-demo","refreshToken":"sk-ant-ort01-demo","expiresAt":4102444800000}}';
-    case 'antigravity': return '{"type":"antigravity","refresh_token":"1//demo_google_01"}';
-    case 'xai': return '{"type":"xai","access_token":"demo-access","refresh_token":"demo-refresh","expired":"2099-01-01T00:00:00Z"}';
-    case 'vertex': return JSON.stringify({ type: 'service_account', project_id: 'demo-project',
-      client_email: 'demo@demo-project.iam.gserviceaccount.com',
-      private_key: '-----BEGIN PRIVATE KEY-----\nDEMO\n-----END PRIVATE KEY-----\n' });
-    default: return '{"auth_mode":"chatgpt","tokens":{"refresh_token":"rt_demo_codex_01"}}';
+    case 'accio': return format({ type: 'accio', region, access_token: '0'.repeat(96),
+      refresh_token: '1'.repeat(96), device_id: accountID, expires_at: 1735693200 });
+    case 'qoder': return format({ type: 'qoder', region, pat: '0'.repeat(64) });
+    case 'codebuddy': return format({
+      auth: { accessToken: oauthExampleJWT({ sub: '0000000000' }), refreshToken: '0'.repeat(96), expiresAt: 1735693200000 },
+      account: { uid: '0000000000', nickname: 'User000' }
+    });
+    case 'anthropic': return format({ claudeAiOauth: {
+      accessToken: OAUTH_PASTE_EXAMPLES['anthropic-setup'], refreshToken: OAUTH_PASTE_EXAMPLES.anthropic,
+      expiresAt: 1735693200000,
+      scopes: ['org:create_api_key', 'user:profile', 'user:inference', 'user:sessions:claude_code', 'user:mcp_servers', 'user:file_upload', 'user:plugins'],
+      subscriptionType: 'pro', rateLimitTier: 'default_claude_pro'
+    } });
+    case 'antigravity': return format({ type: 'antigravity', refresh_token: OAUTH_PASTE_EXAMPLES.antigravity,
+      access_token: `ya29.${'0'.repeat(180)}`, expired, project_id: project });
+    case 'xai': return format({ type: 'xai', access_token: oauthExampleJWT({ sub: accountID }),
+      refresh_token: OAUTH_PASTE_EXAMPLES.refresh_token, expired });
+    case 'vertex': return format({ type: 'service_account', project_id: project, private_key_id: '0'.repeat(40),
+      private_key: VERTEX_EXAMPLE_PEM, client_email: email, client_id: '0'.repeat(21),
+      auth_uri: 'https://accounts.google.com/o/oauth2/auth', token_uri: 'https://oauth2.googleapis.com/token',
+      auth_provider_x509_cert_url: 'https://www.googleapis.com/oauth2/v1/certs',
+      client_x509_cert_url: `https://www.googleapis.com/robot/v1/metadata/x509/${encodeURIComponent(email)}`,
+      universe_domain: 'googleapis.com' });
+    default: return format({ auth_mode: 'chatgpt', OPENAI_API_KEY: null, tokens: {
+      id_token: oauthExampleJWT({ email: '000000@invalid.invalid' }),
+      access_token: oauthExampleJWT({ 'https://api.openai.com/auth': { chatgpt_account_id: accountID } }),
+      refresh_token: OAUTH_PASTE_EXAMPLES.codex, account_id: accountID
+    }, last_refresh: '2025-01-01T00:00:00Z' });
   }
 }
 
@@ -118,10 +185,16 @@ function syncOAuthImportExample() {
 }
 
 /**
+ * @brief 回调只展示格式，实际提交时需保留本次授权生成的 state。
+ */
+const OAUTH_EXAMPLE_STATE = 'A'.repeat(43);
+const GOOGLE_EXAMPLE_CODE = `4/0A${'0'.repeat(70)}`;
+
+/**
  * @brief 各提供商的授权会话与回调示例。
  */
 const OAUTH_PROVIDER_CONFIGS = Object.freeze({
-  accio: Object.freeze({ provider: 'accio', label: 'Accio', i18n: 'channels.accio', callbackPlaceholder: 'http://localhost:14567/auth/callback-accio?code=demo-code&state=demo-state', pollOnly: false }),
+  accio: Object.freeze({ provider: 'accio', label: 'Accio', i18n: 'channels.accio', callbackPlaceholder: `http://localhost:14567/auth/callback-accio?code=${'0'.repeat(64)}&state=${OAUTH_EXAMPLE_STATE}`, pollOnly: false }),
   qoder: Object.freeze({ provider: 'qoder', label: 'Qoder', i18n: 'channels.qoder', callbackPlaceholder: '', pollOnly: true }),
   codebuddy: Object.freeze({
     provider: 'codebuddy', label: 'CodeBuddy', i18n: 'channels.codebuddy',
@@ -133,23 +206,23 @@ const OAUTH_PROVIDER_CONFIGS = Object.freeze({
   }),
   codex: Object.freeze({
     provider: 'codex', label: 'Codex', i18n: 'channels.codex',
-    callbackPlaceholder: 'http://localhost:1455/auth/callback?code=demo-code&state=demo-state'
+    callbackPlaceholder: `http://localhost:1455/auth/callback?code=${'0'.repeat(64)}&state=${OAUTH_EXAMPLE_STATE}`
   }),
   antigravity: Object.freeze({
     provider: 'antigravity', label: 'Antigravity', i18n: 'channels.antigravity',
-    callbackPlaceholder: 'http://localhost:51121/oauth-callback?code=demo-code&state=demo-state'
+    callbackPlaceholder: `http://localhost:51121/oauth-callback?code=${encodeURIComponent(GOOGLE_EXAMPLE_CODE)}&state=${OAUTH_EXAMPLE_STATE}`
   }),
   xai: Object.freeze({
     provider: 'xai', label: 'xAI', i18n: 'channels.xai',
-    callbackPlaceholder: 'http://127.0.0.1:56121/callback?code=demo-code&state=demo-state'
+    callbackPlaceholder: `http://127.0.0.1:56121/callback?code=${'0'.repeat(64)}&state=${OAUTH_EXAMPLE_STATE}`
   }),
   gemini: Object.freeze({
     provider: 'gemini', label: 'Gemini', i18n: 'channels.gemini',
-    callbackPlaceholder: 'http://localhost:1455/auth/callback?code=demo-code&state=demo-state', authorizationCode: true
+    callbackPlaceholder: `http://localhost:1455/auth/callback?code=${encodeURIComponent(GOOGLE_EXAMPLE_CODE)}&state=${OAUTH_EXAMPLE_STATE}`, authorizationCode: true
   }),
   anthropic: Object.freeze({
     provider: 'anthropic', label: 'Anthropic', i18n: 'channels.anthropic',
-    callbackPlaceholder: 'demo-code#demo-state', authorizationCode: true
+    callbackPlaceholder: `${'0'.repeat(43)}#${OAUTH_EXAMPLE_STATE}`, authorizationCode: true
   }),
   // Z.ai (ZCode) approves in the browser and ccLoad polls for the result, so
   // there is no callback for the administrator to paste back.
@@ -1132,7 +1205,7 @@ function showOAuthSession(session, provider = 'codex') {
   }
   const callbackFormElement = document.getElementById('oauthCallbackForm');
   if (callbackFormElement) callbackFormElement.hidden = Boolean(config.pollOnly);
-  callbackURL.placeholder = googleCode ? '4/0demo-google-code' : config.callbackPlaceholder;
+  callbackURL.placeholder = googleCode ? GOOGLE_EXAMPLE_CODE : config.callbackPlaceholder;
   authorizationURL.value = session.url;
   openLink.href = session.url;
   callbackURL.value = '';

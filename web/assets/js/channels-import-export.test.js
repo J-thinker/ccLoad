@@ -98,7 +98,7 @@ test('paste switches examples, submits one virtual CSV and renders every row inc
     setupChannelPaste();
     node('pasteChannelsBtn').click();
     assert.equal(node('pasteChannelsHint').textContent, 'channels.import.keysHint');
-    assert.equal(input.placeholder, 'sk-demo-one\nsk-demo-two');
+    assert.match(input.placeholder, /^sk-0{48}\nsk-1{48}$/);
     input.value = 'sk-one\r\nbad key\r\nsk-two';
     await form.submit({ preventDefault() {} });
     assert.deepEqual(uploads[0], ['/admin/channels/import?paste=keys', 'name,api_key,urls,models\n' +
@@ -109,7 +109,8 @@ test('paste switches examples, submits one virtual CSV and renders every row inc
     assert.equal(node('prefix').disabled, true);
     assert.equal(node('pasteChannelsHint').textContent, 'channels.import.csvHint');
     assert.equal(input.value, '');
-    assert.match(input.placeholder, /^name,api_key,urls,models,group_name\nDemo,/);
+    assert.equal(input.placeholder, 'name,api_key,urls,models,group_name\n' +
+      `OpenAI-01,sk-${'0'.repeat(48)},"[{""url"":""https://api.openai.com""}]","gpt-4o,gpt-4o-mini",OpenAI`);
     input.value = input.placeholder;
     await form.submit({ preventDefault() {} });
     assert.deepEqual(uploads[1], ['/admin/channels/import?paste=csv', input.placeholder]);

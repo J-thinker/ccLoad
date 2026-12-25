@@ -1916,25 +1916,26 @@ function setupOAuthPasteDialog(t) {
   };
 }
 
-test('OAuth login switches inline hints and examples with the selected credential format', t => {
-  const { elements, input, select } = setupOAuthPasteDialog(t);
+test('OAuth login switches inline hints and examples with the selected credential format', async t => {
+  const { elements, input, select, submit } = setupOAuthPasteDialog(t);
+  const items = mockLoginBatch();
   const locales = {};
   for (const locale of ['zh-CN', 'en']) {
     vm.runInNewContext(readFileSync(require.resolve(`../locales/${locale}.js`), 'utf8'), { window: locales });
   }
   for (const [provider, method, example, key] of [
-    ['codex', 'personalAccessToken', /^at-demo-/, 'codex.personalAccessTokenDescription'],
-    ['codex', 'codex', /^rt_demo_codex_01\nrt_demo_codex_02$/, 'oauth.rtDescription'],
-    ['codex', 'codex-mobile', /^rt_demo_mobile_/, 'codex.mobileRTDescription'],
-    ['codex', 'json', /"tokens":\{"refresh_token":/, 'codex.authJSONDescription'],
-    ['anthropic', 'anthropic-cookie', /^sessionKey=sk-ant-sid/, 'anthropic.cookieDescription'],
-    ['anthropic', 'anthropic-setup-cookie', /^sessionKey=sk-ant-sid/, 'anthropic.cookieDescription'],
-    ['anthropic', 'anthropic-setup', /^sk-ant-oat/, 'anthropic.setupDescription'],
-    ['anthropic', 'anthropic', /^sk-ant-ort/, 'oauth.rtDescription'],
-    ['anthropic', 'anthropic-json', /"claudeAiOauth":.*"refreshToken"/, 'anthropic.jsonDescription'],
-    ['antigravity', 'antigravity', /^1\/\/demo_google_/, 'oauth.rtDescription'],
-    ['xai', 'refresh_token', /^demo-xai-rt-/, 'xai.importDescription'],
-    ['xai', 'sso', /^sso=demo-.*\nsso-rw=/, 'xai.ssoDescription']
+    ['codex', 'personalAccessToken', /^at-0{64}$/, 'codex.personalAccessTokenDescription'],
+    ['codex', 'codex', /^rt_0{96}$/, 'oauth.rtDescription'],
+    ['codex', 'codex-mobile', /^rt_1{96}$/, 'codex.mobileRTDescription'],
+    ['codex', 'json', /"refresh_token": "rt_0{96}"/, 'codex.authJSONDescription'],
+    ['anthropic', 'anthropic-cookie', /^sessionKey=sk-ant-sid01-[01]{128}$/, 'anthropic.cookieDescription'],
+    ['anthropic', 'anthropic-setup-cookie', /^sessionKey=sk-ant-sid01-[01]{128}$/, 'anthropic.cookieDescription'],
+    ['anthropic', 'anthropic-setup', /^sk-ant-oat01-0{86}$/, 'anthropic.setupDescription'],
+    ['anthropic', 'anthropic', /^sk-ant-ort01-0{86}$/, 'oauth.rtDescription'],
+    ['anthropic', 'anthropic-json', /"refreshToken": "sk-ant-ort01-0{86}"/, 'anthropic.jsonDescription'],
+    ['antigravity', 'antigravity', /^1\/\/0{100}$/, 'oauth.rtDescription'],
+    ['xai', 'refresh_token', /^0{128}$/, 'xai.importDescription'],
+    ['xai', 'sso', /^sso=0{128}$/, 'xai.ssoDescription']
   ]) {
     select(elements.oauthProviderSelect, provider);
     select(elements[`${provider}OAuthMethod`], method);
@@ -1942,6 +1943,32 @@ test('OAuth login switches inline hints and examples with the selected credentia
     assert.match((provider === 'xai' ? elements.xaiCredentialValues : input).placeholder, example);
     assert.equal(hint.textContent, `channels.${key}`);
     for (const locale of Object.values(locales.I18N_LOCALES)) assert.ok(locale[hint['data-i18n']]);
+    if (provider === 'xai') {
+      const field = elements.xaiCredentialValues;
+      field.value = field.placeholder;
+      const rejected = new Error('credential rejected');
+      await assert.rejects(submitXAICredentialBatch(method, field, null, async (url, options) => {
+        assert.equal(url, '/admin/xai/credentials/import/stream');
+        assert.equal(JSON.parse(options.body).values, field.placeholder);
+        throw rejected;
+      }), rejected);
+      continue;
+    }
+    items.length = 0;
+    input.value = input.placeholder;
+    await submit();
+    assert.equal(items.length, 1, method);
+    const [item] = items;
+    if (method === 'json') {
+      assert.equal(item.auth_mode, 'chatgpt');
+      assert.equal(item.OPENAI_API_KEY, null);
+      assert.ok(Date.parse(item.last_refresh));
+      assert.deepEqual(Object.keys(item.tokens).sort(), ['access_token', 'account_id', 'id_token', 'refresh_token']);
+    } else if (method === 'anthropic-json') {
+      assert.ok(item.claudeAiOauth.scopes.includes('user:inference'));
+      assert.ok(item.claudeAiOauth.expiresAt > 1e12);
+      assert.ok(item.claudeAiOauth.subscriptionType);
+    } else assert.equal(item.type, provider);
   }
   select(elements.xaiOAuthMethod, 'manual');
   assert.equal(elements.xaiCredentialValues.placeholder, '');
@@ -1952,12 +1979,13 @@ test('OAuth login switches inline hints and examples with the selected credentia
   assert.equal(JSON.parse(elements.accioCredentialContent.placeholder).region, 'global');
   select(elements.oauthProviderSelect, 'qoder');
   select(elements.qoderOAuthMethod, 'json');
-  assert.equal(JSON.parse(elements.qoderCredentialContent.placeholder).pat, 'demo-pat');
+  assert.match(JSON.parse(elements.qoderCredentialContent.placeholder).pat, /^0{64}$/);
   select(elements.oauthProviderSelect, 'codebuddy');
   select(elements.codebuddyOAuthMethod, 'file');
-  assert.equal(JSON.parse(elements.codebuddyCredentialContent.placeholder).access_token, 'demo-access');
+  assert.match(JSON.parse(elements.codebuddyCredentialContent.placeholder).auth.accessToken, /^eyJ/);
   select(elements.oauthProviderSelect, 'vertex');
-  assert.match(JSON.parse(elements.vertexCredentialContent.placeholder).private_key, /BEGIN PRIVATE KEY-----\n/);
+  const key = require('node:crypto').createPrivateKey(JSON.parse(elements.vertexCredentialContent.placeholder).private_key);
+  assert.equal(key.asymmetricKeyType, 'rsa');
 });
 
 test('OAuth login submits RT, Mobile RT and auth.json through multipart import and shows job results', async t => {
@@ -2191,13 +2219,13 @@ test('OAuth credential dialog submits files and pasted JSON through the same imp
     openOAuthCredentialImportDialog();
     assert.ok(JSON.parse(text.placeholder).tokens.refresh_token);
     for (const [name, field] of Object.entries({ codex: 'tokens', anthropic: 'claudeAiOauth', accio: 'region',
-      qoder: 'pat', codebuddy: 'access_token', antigravity: 'refresh_token', xai: 'expired', vertex: 'private_key' })) {
+      qoder: 'pat', codebuddy: 'auth', antigravity: 'refresh_token', xai: 'expired', vertex: 'private_key' })) {
       provider.value = name;
       provider.listeners.change();
       assert.ok(JSON.parse(text.placeholder)[field], name);
       assert.match(hint.textContent, new RegExp(name, 'i'));
     }
-    for (const [name, prefix] of [['codex', 'rt_demo_codex'], ['codex-mobile', 'rt_demo_mobile'], ['antigravity', '1//']]) {
+    for (const [name, prefix] of [['codex', 'rt_0'], ['codex-mobile', 'rt_1'], ['antigravity', '1//']]) {
       mode.value = name;
       mode.listeners.change();
       assert.ok(text.placeholder.startsWith(prefix));
@@ -4081,13 +4109,13 @@ test('OAuth paste isolates invalid lines, arrays and pretty objects without rese
 test('OAuth browser batches pair links by state or order, reject unknown states and clear codes on close', async t => {
   const { elements, select, submit } = setupOAuthPasteDialog(t);
   const items = mockLoginBatch();
-  const links = ['a', 'b', 'c', 'd'].map(state => ({ state, url: `https://example.org/?state=${state}` }));
+  const links = ['A'.repeat(43), 'b', 'c', 'd'].map(state => ({ state, url: `https://example.org/?state=${state}` }));
   let request;
   global.fetchDataWithAuth = async (url, opts) => {
     request = { url, ...JSON.parse(opts.body) };
     return links;
   };
-  for (const [provider, method] of [['anthropic', 'setup-token'], ['gemini', 'google_one'], ['gemini', 'code_assist'], ['gemini', 'ai_studio'], ['xai', 'manual'], ['codex', 'oauth'], ['antigravity', 'oauth']]) {
+  for (const [provider, method] of [['anthropic', 'oauth'], ['anthropic', 'setup-token'], ['gemini', 'google_one'], ['gemini', 'code_assist'], ['gemini', 'ai_studio'], ['xai', 'manual'], ['codex', 'oauth'], ['antigravity', 'oauth']]) {
     openOAuthLoginDialog();
     select(elements.oauthProviderSelect, provider);
     select(elements[`${provider}OAuthMethod`], method);
@@ -4109,10 +4137,23 @@ test('OAuth browser batches pair links by state or order, reject unknown states 
     assert.equal(elements.oauthOpenLink.hidden, true);
     assert.equal(elements.oauthAuthorizationURL.value, links.map(link => link.url).join('\n'));
     const callback = elements.oauthCallbackURL;
-    if (provider === 'anthropic') assert.equal(callback.placeholder, 'demo-code#demo-state');
+    if (provider === 'anthropic') assert.match(callback.placeholder, /^0{43}#A{43}$/);
     else if (provider === 'gemini' && method !== 'ai_studio') assert.match(callback.placeholder, /^4\//);
-    else assert.match(callback.placeholder, /^http:.*\?code=demo-code&state=demo-state$/);
+    else {
+      const url = new URL(callback.placeholder);
+      assert.equal(url.origin + url.pathname, {
+        codex: 'http://localhost:1455/auth/callback', gemini: 'http://localhost:1455/auth/callback',
+        antigravity: 'http://localhost:51121/oauth-callback', xai: 'http://127.0.0.1:56121/callback'
+      }[provider]);
+      assert.match(url.searchParams.get('code'), /^(4\/0A)?0{64,}$/);
+      assert.match(url.searchParams.get('state'), /^A{43}$/);
+    }
     const finish = () => elements.oauthCallbackForm.listeners.submit({ preventDefault() {} });
+    callback.value = callback.placeholder;
+    await finish();
+    assert.equal(items.length, 1);
+    assert.equal(items[0].state, links[0].state);
+    assert.ok(items[0].authorization_code);
     callback.value = 'secret#unknown';
     await finish();
     assert.equal(callback['aria-invalid'], 'true');
