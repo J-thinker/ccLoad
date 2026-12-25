@@ -28,7 +28,10 @@ const commands = {
   'channels import-csv': { required: ['file'] },
   'channels import-oauth': { required: ['file'], optional: ['provider'], multiFile: true },
   'channels export': { required: ['file'], optional: ['ids'] },
-  'groups list': {}
+  'groups list': {},
+  'groups create': { required: ['name'], optional: ['color'] },
+  'groups update': { id: true, optional: ['name', 'color'] },
+  'groups delete': { id: true }
 };
 
 /**
@@ -58,9 +61,10 @@ function integer(raw, min = 0) {
  * @brief 只向配置的站点发送密钥；保留导入失败响应中的逐行结果。
  * @param route 固定 API 路径（可含查询串）
  * @param body 可选 JSON 或上传表单
+ * @param method 默认有请求体时用 POST，否则用 GET
  * @return ccLoad 响应信封或 CSV 字节
  */
-async function request(route, body) {
+async function request(route, body, method = body ? 'POST' : 'GET') {
   const { CCLOAD_BASE_URL: base, CCLOAD_ADMIN_API_KEY: key } = process.env;
   if (!base || !key) throw Error('Set CCLOAD_BASE_URL and CCLOAD_ADMIN_API_KEY');
   if (/[^!-~]/.test(key)) throw Error('Invalid CCLOAD_ADMIN_API_KEY');
@@ -72,7 +76,7 @@ async function request(route, body) {
     body = JSON.stringify(body);
   }
   const res = await fetch(base.replace(/\/+$/, '') + route, {
-    method: body ? 'POST' : 'GET', headers, body, redirect: 'error', signal: AbortSignal.timeout(180000)
+    method, headers, body, redirect: 'error', signal: AbortSignal.timeout(180000)
   });
   if (res.ok && route.startsWith('/admin/channels/export') && res.headers.get('content-type')?.startsWith('text/csv')) {
     return Buffer.from(await res.arrayBuffer());
@@ -297,8 +301,15 @@ async function main() {
   const range = o.range ?? 'last_24h';
   if (!['today', 'yesterday', 'last_1h', 'last_6h', 'last_24h', 'this_week', 'last_week', 'this_month', 'last_month'].includes(range)) throw Error('Invalid --range');
   const channels = '/admin/channels';
+  const groups = '/admin/channel-groups';
+  if (o.name !== undefined && !o.name.trim()) throw Error('Invalid --name');
   switch (cmd) {
-    case 'groups list': return (await request('/admin/channel-groups')).data;
+    case 'groups list': return (await request(groups)).data;
+    case 'groups create': return (await request(groups, o)).data;
+    case 'groups update':
+      if (o.name === undefined && o.color === undefined) throw Error('Expected --name or --color');
+      return (await request(`${groups}/${id}`, o, 'PUT')).data;
+    case 'groups delete': return (await request(`${groups}/${id}`, undefined, 'DELETE')).data;
     case 'channels list':
     case 'channels expiry':
     case 'channels health': return channelReport(action, query, range);
