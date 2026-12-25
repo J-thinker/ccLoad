@@ -65,6 +65,7 @@ type cursorCredentialImportResponse struct {
 	ChannelID   int64  `json:"channel_id"`
 	ChannelName string `json:"channel_name"`
 	Created     bool   `json:"created"`
+	ExpiresAt   string `json:"expires_at,omitempty"` ///< 访问令牌 UTC 到期时间。
 	Email       string `json:"email,omitempty"`
 }
 
@@ -93,7 +94,7 @@ func (s *Server) HandleImportCursorCredential(c *gin.Context) {
 		return
 	}
 	RespondJSON(c, http.StatusOK, cursorCredentialImportResponse{
-		ChannelID: cfg.ID, ChannelName: cfg.Name, Created: created, Email: credential.Email,
+		ChannelID: cfg.ID, ChannelName: cfg.Name, Created: created, ExpiresAt: oauthAccessExpiry(cfg.OAuthCredential), Email: credential.Email,
 	})
 }
 

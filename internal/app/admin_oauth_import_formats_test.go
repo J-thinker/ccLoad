@@ -10,6 +10,7 @@ import (
 
 	"ccLoad/internal/antigravityauth"
 	"ccLoad/internal/codexauth"
+	"ccLoad/internal/model"
 )
 
 /**
@@ -67,7 +68,7 @@ func TestCodexJWTOnlyImport(t *testing.T) {
 		fmt.Sprintf(`{"access_token":%q}`, jwt("two", expiry)),
 		fmt.Sprintf(`{"tokens":{"access_token":%q}}`, jwt("one", expiry)+"2"),
 		fmt.Sprintf(`{"tokens":{"access_token":%q}}`, jwt("one", expiry)),
-		fmt.Sprintf(`{"tokens":{"access_token":%q}}`, jwt("old", expiry.Add(-time.Hour))),
+		fmt.Sprintf(`{"tokens":{"access_token":%q}}`, jwt("old", expiry.Add(-190*time.Second))),
 		fmt.Sprintf(`{"tokens":{"access_token":%q}}`, codexTestIDToken(t, "unknown@example.org", "unknown")),
 		fmt.Sprintf(`{"tokens":{"access_token":%q}}`, jwt("rejected", expiry)),
 	} {
@@ -77,6 +78,9 @@ func TestCodexJWTOnlyImport(t *testing.T) {
 	summary, ok := server.runOAuthCredentialImport(t.Context(), batch, nil)
 	if !ok || summary.Created != 3 || summary.Failed != 3 || summary.Skipped != 2 {
 		t.Fatalf("unexpected JWT import: %+v", summary)
+	}
+	if summary.Results[0].ExpiresAt != expiry.Format(time.RFC3339) || !strings.Contains(summary.Results[5].Error, expiry.Add(-190*time.Second).Format(time.RFC3339)) || !strings.Contains(summary.Results[5].Error, "expired") {
+		t.Fatalf("missing expiry details: %+v", summary.Results)
 	}
 	configs, err := store.ListConfigs(t.Context())
 	if err != nil || len(configs) != 3 {
@@ -174,5 +178,51 @@ func TestAntigravityRefreshTokenImport(t *testing.T) {
 	c, err = parseImportedAntigravityCredential(t.Context(), service, files[1].Raw)
 	if err != nil || calls != 1 || c.ProjectID != "p2" || c.Expired != "2030-01-01T00:00:00Z" {
 		t.Fatal("complete credential", err)
+	}
+}
+
+/**
+ * @brief 列表只投影访问令牌到期时间，导入错误保留步骤和 HTTP 状态但不暴露凭据。
+ * @param t 测试上下文
+ */
+func TestImportExpiryAndRedaction(t *testing.T) {
+	for _, raw := range []string{`{"expires_at":1893456000}`, `{"expires_at":1893456000000}`, `{"expired":"2030-01-01T08:00:00+08:00"}`, `{"access_token":"x.eyJleHAiOjE4OTM0NTYwMDB9.y","expired":"2031-01-01T00:00:00Z"}`} {
+		if got := (channelOAuthMetadata{}).channelView(&model.Config{AuthType: model.AuthTypeCodexOAuth, OAuthCredential: raw}).OAuthExpiresAt; got != "2030-01-01T00:00:00Z" {
+			t.Errorf("expiry = %q", got)
+		}
+	}
+	result := oauthCredentialImportResult{Error: "invalid opaque-secret: HTTP 401 body", FileName: "sk-file-secret.json", ChannelName: "Bearer another-secret"}
+	sanitizeImportResult(&result, []byte(`{"tokens":{"refresh_token":"opaque-secret"}}`))
+	if strings.Contains(fmt.Sprint(result), "secret") || result.Error != "invalid [redacted]: HTTP 401" {
+		t.Fatal("unsafe or incomplete diagnostic")
+	}
+}
+
+/**
+ * @brief 从登录任务 API 验证临期、刚过期、损坏、重复记录的定位、诊断和脱敏。
+ * @param t 测试上下文
+ */
+func TestLoginJobJWTDiagnostics(t *testing.T) {
+	server := loginImportServer(t, "json")
+	now := time.Now().UTC().Truncate(time.Second)
+	record := func(exp time.Time) string {
+		claims := fmt.Appendf(nil, `{"exp":%d,"email":"batch@example.org"}`, exp.Unix())
+		return fmt.Sprintf(`{"tokens":{"access_token":"x.%s.private-signature"}}`, base64.RawURLEncoding.EncodeToString(claims))
+	}
+	good := record(now.Add(3 * time.Minute))
+	expired := now.Add(-time.Second)
+	started := startLoginImportJob(t, server, "codex", []string{record(expired), `{bad`, good, good})
+	view, body := waitXAICredentialImportTestJob(t, server, started.JobID)
+	if len(view.Results) != 4 || view.Failed != 2 || view.Created != 1 || view.Skipped != 1 || strings.Contains(body, "private-signature") {
+		t.Fatal("unexpected job summary or exposed token")
+	}
+	rows := view.Results
+	if !strings.Contains(rows[0].Error, expired.Format(time.RFC3339)) || !strings.Contains(rows[1].Error, "decode credential") || rows[2].ExpiresAt != now.Add(3*time.Minute).Format(time.RFC3339) || !strings.Contains(rows[3].Error, "duplicate") {
+		t.Fatalf("job diagnostics: %+v", rows)
+	}
+	for i, row := range rows {
+		if row.FileName != fmt.Sprintf("line-%05d.json", i+1) {
+			t.Fatal("lost input position")
+		}
 	}
 }

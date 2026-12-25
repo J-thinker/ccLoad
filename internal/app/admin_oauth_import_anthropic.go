@@ -178,7 +178,7 @@ func (s *Server) prepareAnthropicImport(ctx context.Context, file oauthCredentia
 	if refresh {
 		c, err = refreshImportedAnthropicCredential(ctx, s.store, service, c, names)
 		if err != nil {
-			return errors.New("could not refresh Anthropic credentials; check the grant or authorize again")
+			return errors.New(importFailureStatus("could not refresh Anthropic credentials; check the grant or authorize again", err.Error()))
 		}
 		if skip() {
 			return nil
@@ -199,7 +199,7 @@ func (s *Server) prepareAnthropicImport(ctx context.Context, file oauthCredentia
 	runtimeCfg := s.withOAuthBaseURLOverride(cfg)
 	cfg.ModelEntries, err = requestAnthropicModels(ctx, s.getClientForChannel(runtimeCfg), runtimeCfg.URLs[0].RuntimeURL(), c.AccessToken)
 	if err != nil {
-		return errors.New("could not validate the Anthropic token or load models")
+		return errors.New(importFailureStatus("could not validate the Anthropic token or load models", err.Error()))
 	}
 	prepared.Config, prepared.ChannelName = cfg, name
 	return nil

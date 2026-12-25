@@ -153,7 +153,7 @@ func (s *Server) HandleImportQoderCredential(c *gin.Context) {
 		RespondError(c, 502, err)
 		return
 	}
-	RespondJSON(c, 200, gin.H{"channel_id": cfg.ID, "channel_name": cfg.Name, "created": created})
+	RespondJSON(c, 200, gin.H{"channel_id": cfg.ID, "channel_name": cfg.Name, "created": created, "expires_at": oauthAccessExpiry(cfg.OAuthCredential)})
 }
 
 // HandleRefreshQoderCredential refreshes and persists a channel credential.

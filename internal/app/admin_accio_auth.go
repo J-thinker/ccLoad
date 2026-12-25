@@ -293,7 +293,7 @@ func (s *Server) HandleImportAccioCredential(c *gin.Context) {
 		RespondError(c, 502, err)
 		return
 	}
-	RespondJSON(c, 200, gin.H{"channel_id": cfg.ID, "channel_name": cfg.Name, "created": created})
+	RespondJSON(c, 200, gin.H{"channel_id": cfg.ID, "channel_name": cfg.Name, "created": created, "expires_at": oauthAccessExpiry(cfg.OAuthCredential)})
 }
 
 // HandleRefreshAccioCredential refreshes and persists a channel credential.

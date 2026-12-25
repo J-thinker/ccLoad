@@ -70,6 +70,7 @@ type zaiCredentialImportResponse struct {
 	ChannelID   int64  `json:"channel_id"`
 	ChannelName string `json:"channel_name"`
 	Created     bool   `json:"created"`
+	ExpiresAt   string `json:"expires_at,omitempty"` ///< 访问令牌 UTC 到期时间。
 	Email       string `json:"email,omitempty"`
 	UpstreamURL string `json:"upstream_url"`
 }
@@ -104,7 +105,7 @@ func (s *Server) HandleImportZAICredential(c *gin.Context) {
 		upstream = cfg.URLs[0].URL
 	}
 	RespondJSON(c, http.StatusOK, zaiCredentialImportResponse{
-		ChannelID: cfg.ID, ChannelName: cfg.Name, Created: created,
+		ChannelID: cfg.ID, ChannelName: cfg.Name, Created: created, ExpiresAt: oauthAccessExpiry(cfg.OAuthCredential),
 		Email: credential.Email, UpstreamURL: upstream,
 	})
 }

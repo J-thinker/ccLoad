@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 
 	"ccLoad/internal/anthropicauth"
 	"ccLoad/internal/antigravityauth"
@@ -72,7 +73,7 @@ func duplicateRefreshImports(configs []*model.Config, batch *oauthCredentialImpo
 		}
 		return provider + ":" + codexauth.RefreshGrantKey(clientID, rt)
 	}
-	seen := map[string]bool{}
+	seen := map[string]string{}
 	duplicates := map[int]string{}
 	for _, cfg := range configs {
 		if !cfg.UsesCodexOAuth() && !cfg.UsesAntigravityOAuth() && !cfg.UsesAnthropicOAuth() {
@@ -86,10 +87,10 @@ func duplicateRefreshImports(configs []*model.Config, batch *oauthCredentialImpo
 		}
 		if json.Unmarshal([]byte(cfg.OAuthCredential), &c) == nil {
 			if c.RefreshToken != "" {
-				seen[grantKey(c.Type, c.ClientID, c.RefreshToken)] = true
+				seen[grantKey(c.Type, c.ClientID, c.RefreshToken)] = "existing channel"
 			}
 			if c.AccessToken != "" {
-				seen[grantKey(c.Type, "access", c.AccessToken)] = true
+				seen[grantKey(c.Type, "access", c.AccessToken)] = "existing channel"
 			}
 		}
 	}
@@ -105,10 +106,11 @@ func duplicateRefreshImports(configs []*model.Config, batch *oauthCredentialImpo
 			state := sub2APIFirstString(fields, []string{"state"})
 			if state != "" {
 				key := "state:" + state
-				if seen[key] {
-					duplicates[i] = "duplicate authorization callback"
+				if source := seen[key]; source != "" {
+					duplicates[i] = "duplicate authorization callback: " + source
+				} else {
+					seen[key] = fmt.Sprintf("batch #%d", i+1)
 				}
-				seen[key] = true
 			}
 			continue
 		}
@@ -145,10 +147,11 @@ func duplicateRefreshImports(configs []*model.Config, batch *oauthCredentialImpo
 		default:
 			continue
 		}
-		if seen[key] {
-			duplicates[i] = reason
+		if source := seen[key]; source != "" {
+			duplicates[i] = reason + ": " + source
+		} else {
+			seen[key] = fmt.Sprintf("batch #%d", i+1)
 		}
-		seen[key] = true
 	}
 	return duplicates
 }

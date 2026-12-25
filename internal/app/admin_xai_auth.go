@@ -424,6 +424,9 @@ func (s *Server) persistXAICredentialBatchItem(
 		} else {
 			result.Error = "xAI refresh token import failed"
 		}
+		if item.err != nil {
+			result.Error = importFailureStatus(result.Error, item.err.Error())
+		}
 		return result
 	}
 	channelName, created, err := createImportedXAIChannel(ctx, s.store, item.credential, priority, batch.ProxyURL)
@@ -432,6 +435,9 @@ func (s *Server) persistXAICredentialBatchItem(
 		return result
 	}
 	result.ChannelName = channelName
+	if expiry, err := item.credential.Expiry(); err == nil && !expiry.IsZero() {
+		result.ExpiresAt = expiry.UTC().Format(time.RFC3339)
+	}
 	if created {
 		result.Status = "created"
 	} else {

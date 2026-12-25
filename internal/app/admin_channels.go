@@ -626,12 +626,17 @@ type channelOAuthMetadata struct {
  * @note CodeBuddy 的列表专属标志仍由列表流程补充。
  */
 func (metadata channelOAuthMetadata) channelView(cfg *model.Config) ChannelWithCooldown {
+	var expiry string
+	if cfg.UsesOAuth() {
+		expiry = oauthAccessExpiry(cfg.OAuthCredential)
+	}
 	return ChannelWithCooldown{
 		Config:                       cfg,
 		CodexPlanType:                metadata.planType,
 		CodexSubscriptionActiveUntil: metadata.subscriptionActiveUntil,
 		AnthropicPlanType:            metadata.anthropicPlanType,
 		OAuthUsage:                   metadata.oauthUsage,
+		OAuthExpiresAt:               expiry,
 		LoomyLastCheckinDay:          metadata.loomyLastCheckinDay,
 		AntigravityPaidTier:          metadata.antigravityPaidTier,
 		XAIEmail:                     metadata.xaiEmail,

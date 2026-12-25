@@ -157,7 +157,7 @@ func (s *Server) handleImportCodeBuddyCredential(c *gin.Context, baseURL string)
 		RespondError(c, http.StatusInternalServerError, err)
 		return
 	}
-	RespondJSON(c, http.StatusOK, gin.H{"channel_id": cfg.ID, "channel_name": cfg.Name, "created": created})
+	RespondJSON(c, http.StatusOK, gin.H{"channel_id": cfg.ID, "channel_name": cfg.Name, "created": created, "expires_at": oauthAccessExpiry(cfg.OAuthCredential)})
 }
 
 // HandleImportCodeBuddyCredential imports a canonical or workbuddy credential.

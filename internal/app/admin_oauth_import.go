@@ -43,10 +43,12 @@ const (
 var errOAuthCredentialUnusable = errors.New("OAuth credential could not obtain a usable access token")
 
 type oauthCredentialImportResult struct {
-	FileName    string `json:"file_name"`
-	ChannelName string `json:"channel_name,omitempty"`
-	Status      string `json:"status"`
-	Error       string `json:"error,omitempty"`
+	ExpiresAt      string `json:"expires_at,omitempty"`      ///< 当前访问令牌的 UTC 到期时间。
+	PreviousExpiry string `json:"previous_expiry,omitempty"` ///< 自动刷新前已过期的访问令牌时间。
+	FileName       string `json:"file_name"`
+	ChannelName    string `json:"channel_name,omitempty"`
+	Status         string `json:"status"`
+	Error          string `json:"error,omitempty"`
 }
 
 type oauthCredentialImportSummary struct {
@@ -450,6 +452,7 @@ func (s *Server) runOAuthCredentialImport(
 				break
 			}
 			delete(pending, next)
+			sanitizeImportResult(&current.Result, batch.Files[next].Raw)
 			if observer != nil && !observer(oauthCredentialImportEvent{
 				Event:     "processing",
 				Processed: len(summary.Results),
@@ -465,8 +468,21 @@ func (s *Server) runOAuthCredentialImport(
 			}
 
 			result := s.commitPreparedOAuthCredentialImport(ctx, batch, current, committedNames, committedIDs)
-			if batch.Login && result.Status == "failed" {
+			if current.Config != nil && result.Status == "created" {
+				expiry := oauthAccessExpiry(current.Config.OAuthCredential)
+				if t, err := time.Parse(time.RFC3339, result.ExpiresAt); err == nil && !t.After(time.Now()) && expiry != result.ExpiresAt {
+					result.PreviousExpiry = result.ExpiresAt
+				}
+				result.ExpiresAt = expiry
+			}
+			if batch.Login && result.Status == "failed" && batch.Files[next].Err == nil {
 				result.Error = oauthLoginFailure(result.Error)
+			}
+			if result.Status == "failed" && result.ExpiresAt != "" && strings.Contains(result.Error, "expired") {
+				result.Error += " (" + result.ExpiresAt + ")"
+			}
+			if current.Result.Status == "" {
+				sanitizeImportResult(&result, batch.Files[next].Raw)
 			}
 			appendOAuthCredentialImportResult(&summary, result)
 			next++
@@ -513,7 +529,7 @@ func (s *Server) prepareOAuthCredentialImportFile(
 	duplicate string,
 ) preparedOAuthCredentialImport {
 	file := batch.Files[index]
-	result := oauthCredentialImportResult{FileName: file.FileName}
+	result := oauthCredentialImportResult{FileName: file.FileName, ExpiresAt: oauthAccessExpiry(string(file.Raw))}
 	prepared := preparedOAuthCredentialImport{Index: index, Result: result}
 	if duplicate != "" {
 		prepared.Result.Status, prepared.Result.Error = "skipped", duplicate
@@ -524,6 +540,10 @@ func (s *Server) prepareOAuthCredentialImportFile(
 		return prepared
 	}
 
+	if strings.TrimSpace(string(file.Raw)) == "{}" && (batch.Login || strings.HasPrefix(file.FileName, "paste-") || strings.HasPrefix(file.FileName, "line-")) {
+		prepared.Result.Status, prepared.Result.Error = "failed", "invalid credential format: missing token or authorization code"
+		return prepared
+	}
 	credentialProvider := batch.Provider
 	if credentialProvider == oauthCredentialProviderAuto {
 		detectedProvider, err := detectOAuthCredentialProvider(file.Raw)
@@ -635,6 +655,13 @@ func (s *Server) prepareOAuthCredentialImportFile(
 			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
 			return prepared
 		}
+		if prepared.Result.ExpiresAt != "" && !credential.IsPersonalAccessToken() {
+			credential.Expired = prepared.Result.ExpiresAt
+			if t, err := credential.Expiry(); err == nil && !t.After(time.Now()) && credential.RefreshToken == "" {
+				prepared.Result.Status, prepared.Result.Error = "failed", "codex access token expired; authorize again"
+				return prepared
+			}
+		}
 		if credential.RefreshToken != "" && existingIDs.resolve(credential, &prepared.Result) == "" {
 			return prepared
 		}
@@ -645,12 +672,17 @@ func (s *Server) prepareOAuthCredentialImportFile(
 		if login.client != nil {
 			service = codexauth.NewService(login.client)
 		}
-		refreshOnly := credential.AccessToken == "" || credential.IsPersonalAccessToken()
+		validationStage := ""
+		if credential.IsPersonalAccessToken() {
+			validationStage = "Codex personal access token validation failed"
+		} else if credential.AccessToken == "" {
+			validationStage = "Codex refresh failed"
+		}
 		credential, err = completeImportedCodexCredential(ctx, service, credential, s.store)
 		if err != nil {
 			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
-			if refreshOnly {
-				prepared.Result.Error = "Codex refresh or access token validation failed"
+			if validationStage != "" {
+				prepared.Result.Error = importFailureStatus(validationStage, err.Error())
 			}
 			return prepared
 		}
@@ -989,6 +1021,8 @@ func (s *Server) failOAuthCredentialImportBatch(
 	err error,
 ) bool {
 	for _, file := range batch.Files {
+		result := oauthCredentialImportResult{FileName: file.FileName, Status: "failed", Error: err.Error()}
+		sanitizeImportResult(&result, file.Raw)
 		if observer != nil && !observer(oauthCredentialImportEvent{
 			Event:     "processing",
 			Processed: len(summary.Results),
@@ -996,11 +1030,10 @@ func (s *Server) failOAuthCredentialImportBatch(
 			Created:   summary.Created,
 			Skipped:   summary.Skipped,
 			Failed:    summary.Failed,
-			FileName:  file.FileName,
+			FileName:  result.FileName,
 		}) {
 			return false
 		}
-		result := oauthCredentialImportResult{FileName: file.FileName, Status: "failed", Error: err.Error()}
 		appendOAuthCredentialImportResult(summary, result)
 		if observer != nil {
 			resultCopy := result
@@ -1011,7 +1044,7 @@ func (s *Server) failOAuthCredentialImportBatch(
 				Created:   summary.Created,
 				Skipped:   summary.Skipped,
 				Failed:    summary.Failed,
-				FileName:  file.FileName,
+				FileName:  result.FileName,
 				Result:    &resultCopy,
 			}) {
 				return false
@@ -1084,18 +1117,13 @@ func completeImportedCodexCredential(
 	needsRefresh := credential.AccessToken == "" || credential.Expired == ""
 	if !needsRefresh {
 		var err error
-		now := time.Now()
-		if credential.RefreshToken == "" {
-			// sub2api@7c874ac：仅导入时允许 120 秒时钟偏差，实际使用不延长有效期。
-			now = now.Add(-2 * time.Minute)
-		}
-		needsRefresh, err = credential.NeedsRefresh(now, codexCredentialExpirySkew)
+		needsRefresh, err = credential.NeedsRefresh(time.Now(), codexCredentialExpirySkew)
 		if err != nil {
 			return nil, err
 		}
 	}
 	if credential.RefreshToken == "" && needsRefresh {
-		return nil, errors.New("Codex access token expired; authorize again")
+		return nil, errors.New("codex access token expired; authorize again")
 	}
 	if !needsRefresh {
 		accepted, probeErr := probeCodexAccessToken(ctx, service.Client, credential)

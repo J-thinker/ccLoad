@@ -796,6 +796,7 @@ type ChannelWithCooldown struct {
 	CodexPlanType                 string                   `json:"codex_plan_type,omitempty"`
 	CodexSubscriptionActiveUntil  *time.Time               `json:"codex_subscription_active_until,omitempty"`
 	AnthropicPlanType             string                   `json:"anthropic_plan_type,omitempty"`
+	OAuthExpiresAt                string                   `json:"oauth_expires_at,omitempty"` ///< 访问令牌到期时间，不含凭据。
 	OAuthUsage                    *oauthUsageSummary       `json:"oauth_usage,omitempty"`
 	LoomyLastCheckinDay           string                   `json:"loomy_last_checkin_day,omitempty"` ///< 最近确认的北京时间签到日，空值表示尚未确认。
 	AntigravityPaidTier           string                   `json:"antigravity_paid_tier,omitempty"`

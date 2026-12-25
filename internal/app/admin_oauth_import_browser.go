@@ -154,7 +154,7 @@ func (s *Server) exchangeImportCode(ctx context.Context, owner, provider string,
 		return errGeminiProject
 	}
 	if err != nil {
-		return errors.New("authorization code exchange failed")
+		return errors.New(importFailureStatus("authorization code exchange failed", err.Error()))
 	}
 	data, err := json.Marshal(credential)
 	if err != nil {
@@ -170,13 +170,26 @@ func (s *Server) exchangeImportCode(ctx context.Context, owner, provider string,
  * @return 可安全写入任务和进度流的错误说明
  */
 func oauthLoginFailure(reason string) string {
+	if status := importHTTPStatus.FindString(reason); status != "" && strings.HasSuffix(reason, ": "+status) {
+		return oauthLoginFailure(strings.TrimSuffix(reason, ": "+status)) + ": " + status
+	}
 	switch reason {
-	case errGeminiProject.Error(), "invalid OAuth callback", "invalid, expired or already used OAuth state", "authorization code exchange failed", "invalid login proxy",
+	case "invalid credential format: missing token or authorization code", "invalid OAuth token response", "invalid Gemini credential", "Gemini requires an authorization code",
+		"invalid Codex credential JSON", "codex credential is missing access_token", "codex personal access token must start with at-", "codex credential without refresh_token requires an access token JWT", "codex credential is missing expired",
+		"invalid Anthropic credential", "invalid Anthropic token response", "invalid Antigravity refresh credential", errGeminiProject.Error(), "invalid OAuth callback", "invalid, expired or already used OAuth state", "authorization code exchange failed", "invalid login proxy",
 		"invalid Claude sessionKey", "no Claude organization available", "invalid Claude authorization callback", "anthropic setup-token expired; authorize again",
 		"could not refresh Anthropic credentials; check the grant or authorize again", "could not validate the Anthropic token or load models", "invalid Anthropic credential or token expiry",
-		"Codex without refresh_token requires a JWT and expiry", "Codex access token expired; authorize again", "Codex refresh or access token validation failed", "antigravity refresh failed":
+		"codex without refresh_token requires a JWT and expiry", "codex access token expired; authorize again", "Codex personal access token validation failed", "antigravity refresh failed":
 		return reason
 	default:
-		return "credential import failed; check the format and authorization"
+		for _, stage := range []string{"Codex access token rejected", "Codex personal access token validation failed", "Codex refresh failed", "Codex refresh response was invalid", "validate Codex access token", "refreshed Codex access token validation failed", "refreshed Codex access token was not accepted"} {
+			if strings.Contains(reason, stage) {
+				return importFailureStatus(stage, reason)
+			}
+		}
+		if strings.HasPrefix(reason, "create ") {
+			return "could not save the imported channel"
+		}
+		return importFailureStatus("credential validation failed; check the format and authorization", reason)
 	}
 }

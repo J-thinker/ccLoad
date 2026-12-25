@@ -65,7 +65,7 @@ func parseImportedCodexCredential(raw []byte) (*codexauth.Credential, error) {
 		expiry, has, err = jwtExpiry, true, nil
 	}
 	if rt == "" && (claims == nil || !has || err != nil) {
-		return nil, errors.New("Codex without refresh_token requires a JWT and expiry")
+		return nil, errors.New("codex without refresh_token requires a JWT and expiry")
 	}
 	if c.AccessToken == "" || !has || err != nil {
 		return c, nil
@@ -135,7 +135,7 @@ func parseImportedAntigravityCredential(ctx context.Context, service *antigravit
 	}
 	refreshed, err := service.Refresh(ctx, seed.RefreshToken)
 	if err != nil {
-		return nil, errors.New("antigravity refresh failed")
+		return nil, errors.New(importFailureStatus("antigravity refresh failed", err.Error()))
 	}
 	return seed.MergeRefresh(refreshed)
 }
