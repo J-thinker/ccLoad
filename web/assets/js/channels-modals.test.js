@@ -1037,6 +1037,7 @@ function installEditChannelGlobals(channel, {
     redirectTableData: [],
     selectedModelIndices: new Set(),
     currentModelFilter: '',
+    fetchDataWithAuth: async url => (await global.fetchAPIWithAuthRaw(url)).payload.data,
     fetchAPIWithAuthRaw: async (url, options) => {
       if (options?.method === 'PUT') {
         const payload = await global.fetchAPIWithAuth(url, options);
@@ -1356,6 +1357,26 @@ test('editing a Codex channel loads its AT row and full credential into read-onl
       channel,
       credentialInfo
     });
+  } finally {
+    fixture.restore();
+  }
+});
+
+test('复制摘要渠道使用编辑快照中的完整模型、重定向和 Key', async () => {
+  const channel = {
+    id: 93, name: 'router', auth_type: 'api_key', urls: [{ url: 'https://example.com' }],
+    models: Array.from({ length: 20 }, (_, i) => ({ model: `m${i}`, redirect_model: `target${i}` }))
+  };
+  const keys = [{ key_index: 0, api_key: 'test' }];
+  const fixture = installEditChannelGlobals(channel, { editorKeys: keys });
+  try {
+    global.channels = [{ ...channel, models: null, model_preview: ['m0'], model_count: 20 }];
+    global.document.createDocumentFragment = () => ({ appendChild() {} });
+    await loadChannelsModals().copyChannel(channel.id, channel.name);
+    assert.deepEqual(fixture.requests, ['/admin/channels/93/editor']);
+    assert.deepEqual(fixture.loadedKeys, keys);
+    assert.equal(global.redirectTableData.length, 20);
+    assert.equal(global.redirectTableData.at(-1).redirect_model, 'target19');
   } finally {
     fixture.restore();
   }

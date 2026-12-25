@@ -34,17 +34,36 @@ function buildChannelModelChipHtml(model) {
   return `<button type="button" class="ch-model-chip" data-model="${name}" title="${name}">${name}</button>`;
 }
 
-// URL 行末尾直接列出模型标签；放不下的由 fitChannelModelLists 按实际宽度收进「+N」，点击弹出被挡住的模型。
-function buildChannelModelListHtml(channelID, models) {
+/**
+ * @brief 仅预渲染行内标签，按完整总数计算宽度适配后的 +N。
+ * @param channelID 渠道 ID。
+ * @param models 请求名预览或完整模型配置。
+ * @param modelCount 摘要对应的去重总数，完整配置时省略。
+ * @return 标签与展开按钮 HTML，无模型时为空串。
+ */
+function buildChannelModelListHtml(channelID, models, modelCount) {
   const names = channelModelNames(models);
   if (names.length === 0) return '';
+  const total = modelCount ?? names.length;
   const chips = names.slice(0, CHANNEL_INLINE_MODEL_LIMIT).map(buildChannelModelChipHtml).join('');
-  return `<div class="ch-model-picker" data-model-count="${names.length}"><span class="ch-model-list">${chips}</span><button type="button" class="ch-model-toggle" data-channel-id="${channelID}" aria-expanded="false" hidden>+${names.length}</button></div>`;
+  return `<div class="ch-model-picker" data-model-count="${total}"><span class="ch-model-list">${chips}</span><button type="button" class="ch-model-toggle" data-channel-id="${channelID}" aria-expanded="false" hidden>+${total}</button></div>`;
 }
 
-// 点击标签复制的是客户端请求用的模型名。
-function buildChannelModelPopoverHtml(names) {
-  return `<div class="ch-model-popover">${names.map(buildChannelModelChipHtml).join('')}</div>`;
+/**
+ * @brief 弹层一次只创建一页标签，页码按未显示的请求名计算。
+ * @param names 行内未显示的请求名。
+ * @param page 从零开始的页码。
+ * @return 当前页的导航及标签 HTML。
+ */
+function buildChannelModelPopoverHtml(names, page = 0) {
+  const size = 48;
+  const pages = Math.ceil(names.length / size);
+  const nav = pages > 1 ? `<div class="ch-model-pages">
+    <button type="button" class="btn btn-sm" data-page="${page - 1}" ${page === 0 ? 'disabled' : ''}>${window.t('common.prevPage')}</button>
+    <span>${page + 1} / ${pages}</span>
+    <button type="button" class="btn btn-sm" data-page="${page + 1}" ${page === pages - 1 ? 'disabled' : ''}>${window.t('common.nextPage')}</button>
+  </div>` : '';
+  return nav + names.slice(page * size, (page + 1) * size).map(buildChannelModelChipHtml).join('');
 }
 
 // 先放出全部标签并按最宽的「+N」预留位置，再按顺序挑放得下的标签：放不下的跳过，后面更短的继续补位；
@@ -120,8 +139,12 @@ function closeChannelModelPopovers() {
   });
 }
 
-// 弹层只列出行内放不下的模型。
-function toggleChannelModelPopover(btn) {
+/**
+ * @brief 展开时才获取摘要以外的请求名；已关闭或换页的弹层不接收迟到的响应。
+ * @param btn 当前行的 +N 按钮。
+ * @return 弹层加载结束的 Promise；失败时关闭弹层并提示。
+ */
+async function toggleChannelModelPopover(btn) {
   const wasOpen = btn.getAttribute('aria-expanded') === 'true';
   closeChannelModelPopovers();
   if (wasOpen) return;
@@ -129,8 +152,32 @@ function toggleChannelModelPopover(btn) {
   const channel = channels.find(item => item.id === channelID);
   if (!channel) return;
   const shown = new Set([...btn.parentElement.querySelectorAll('.ch-model-list > .ch-model-chip:not([hidden])')].map(chip => chip.dataset.model));
-  btn.insertAdjacentHTML('afterend', buildChannelModelPopoverHtml(channelModelNames(channel.models).filter(name => !shown.has(name))));
+  const popover = document.createElement('div');
+  popover.className = 'ch-model-popover';
+  btn.after(popover);
   btn.setAttribute('aria-expanded', 'true');
+  let names = channel.model_preview ?? channelModelNames(channel.models);
+  if (channel.model_count > names.length) {
+    popover.textContent = window.t('common.loading');
+    try {
+      names = await loadChannelModelNames(channel);
+      if (!popover.isConnected) return;
+    } catch {
+      if (!popover.isConnected) return;
+      closeChannelModelPopovers();
+      window.showError(window.t('channels.loadChannelsFailed'));
+      return;
+    }
+  }
+  const hidden = names.filter(name => !shown.has(name));
+  popover.innerHTML = buildChannelModelPopoverHtml(hidden);
+  popover.addEventListener('click', event => {
+    const target = event.target.closest('button[data-page]');
+    if (!target) return;
+    event.stopPropagation();
+    popover.innerHTML = buildChannelModelPopoverHtml(hidden, Number(target.dataset.page));
+    popover.scrollTop = 0;
+  });
 }
 
 function escapeChannelRefreshText(value) {
@@ -1882,7 +1929,7 @@ function createChannelCard(channel) {
 
   const quotaHtml = buildOAuthUsageStatusHtml(channel) + buildManagementAccountStatusHtml(channel);
   const healthHtml = buildChannelHealthHtml(channel, stats);
-  const modelsHtml = buildChannelModelListHtml(channel.id, channel.models);
+  const modelsHtml = buildChannelModelListHtml(channel.id, channel.model_preview ?? channel.models, channel.model_count);
 
   // 行class
   const rowClasses = ['channel-table-row'];

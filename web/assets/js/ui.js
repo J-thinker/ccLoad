@@ -1866,7 +1866,7 @@ window.WebAuth = window.WebAuth || {
 // ============================================================
 (function () {
   /**
-   * 创建可搜索下拉选择框
+   * @brief 创建可搜索下拉选择框
    * @param {Object} config - 配置对象
    * @param {HTMLElement|string} [config.container] - 容器元素或ID（生成模式必需）
    * @param {string} config.inputId - input 元素 ID
@@ -1882,6 +1882,7 @@ window.WebAuth = window.WebAuth || {
    * @param {boolean} [config.allowCustomInput] - 允许提交非下拉选项的自定义输入
    * @param {boolean} [config.commitEmptyAsFirst] - 输入为空回车/失焦时提交第一项（通常为“全部”），覆盖默认的取消/恢复行为
    * @param {boolean} [config.showAllOptionsOnOpen] - 打开时先展示完整选项，开始输入后再按关键字过滤
+   * @param {boolean} [config.virtualRows] - 仅用于等高单行候选；选项变化后须调用 refresh
    * @param {number} [config.dropdownMinWidth] - 下拉面板最小宽度；选项带 description 时用于避免说明文字过度折行
    * @returns {Object} 组件实例
    */
@@ -1890,7 +1891,7 @@ window.WebAuth = window.WebAuth || {
       container: containerArg,
       inputId,
       dropdownId,
-      getOptions,
+      getOptions: readOptions,
       onSelect,
       onCancel,
       placeholder = '',
@@ -1901,6 +1902,7 @@ window.WebAuth = window.WebAuth || {
       allowCustomInput = false,
       commitEmptyAsFirst = false,
       showAllOptionsOnOpen = false,
+      virtualRows = false,
       dropdownMinWidth = 0
     } = config;
 
@@ -1956,6 +1958,13 @@ window.WebAuth = window.WebAuth || {
     input.setAttribute('aria-expanded', 'false');
     dropdown.setAttribute('role', 'listbox');
 
+    // 仅等高文本列表复用一次展开期间的选项；动态图文菜单仍实时读取。
+    const rowHeight = 40;
+    const windowSize = 40;
+    let options = null;
+    let matches = [];
+    let windowStart = -1;
+    const getOptions = () => virtualRows ? (options ??= readOptions()) : readOptions();
     let activeIndex = -1;
     let outsideHandler = null;
     let repositionHandler = null;
@@ -1975,6 +1984,8 @@ window.WebAuth = window.WebAuth || {
     }
 
     function closeDropdown() {
+      options = null;
+      matches = [];
       dropdown.style.display = 'none';
       dropdown.dataset.open = '0';
       input.setAttribute('aria-expanded', 'false');
@@ -2127,22 +2138,43 @@ window.WebAuth = window.WebAuth || {
       );
     }
 
-    function renderDropdown() {
+    /**
+     * @brief 查询变化时从头显示；滚动与键盘导航复用已过滤的全集。
+     * @param reuse 是否保留当前查询和滚动位置。
+     */
+    function renderDropdown(reuse = false) {
       if (dropdown.dataset.open !== '1') return;
 
-      const items = getDropdownItems();
+      if (!reuse) {
+        matches = getDropdownItems();
+        if (virtualRows) dropdown.scrollTop = 0;
+      }
+      const items = matches;
+      const virtual = virtualRows && items.length > windowSize;
+      // 640px 的菜单最多显示 16 行，以 8 行为步长预留上下缓冲区。
+      windowStart = virtual ? Math.max(0, Math.min(items.length - windowSize,
+        Math.floor(dropdown.scrollTop / rowHeight / 8) * 8 - 8)) : 0;
+      const end = virtual ? windowStart + windowSize : items.length;
       dropdown.innerHTML = '';
 
       if (activeIndex >= items.length) activeIndex = items.length - 1;
       if (activeIndex < -1) activeIndex = -1;
 
-      items.forEach((item, idx) => {
+      for (let idx = windowStart; idx < end; idx++) {
+        const item = items[idx];
         const row = document.createElement('div');
         row.className = 'filter-dropdown-item';
         row.setAttribute('role', 'option');
         row.id = `${dropdown.id}-option-${idx}`;
         row.dataset.value = item.value;
         row.dataset.index = String(idx);
+        if (virtual) {
+          row.style.height = `${rowHeight}px`;
+          row.setAttribute('aria-setsize', String(items.length));
+          row.setAttribute('aria-posinset', String(idx + 1));
+          if (idx === windowStart) row.style.marginTop = `${idx * rowHeight}px`;
+          if (idx === end - 1) row.style.marginBottom = `${(items.length - end) * rowHeight}px`;
+        }
         const label = document.createElement('span');
         label.className = 'filter-dropdown-item__label';
         label.textContent = item.label;
@@ -2195,15 +2227,27 @@ window.WebAuth = window.WebAuth || {
         });
 
         dropdown.appendChild(row);
-      });
+      }
 
-      if (activeIndex >= 0 && activeIndex < items.length) {
+      if (activeIndex >= windowStart && activeIndex < end) {
         input.setAttribute('aria-activedescendant', `${dropdown.id}-option-${activeIndex}`);
       } else {
         input.removeAttribute('aria-activedescendant');
       }
     }
 
+    if (virtualRows) dropdown.addEventListener('scroll', () => {
+      if (dropdown.dataset.open !== '1' || matches.length <= windowSize) return;
+      const first = Math.floor(dropdown.scrollTop / rowHeight);
+      if ((first < windowStart + 4 && windowStart > 0) ||
+          (first > windowStart + 20 && windowStart + windowSize < matches.length)) {
+        renderDropdown(true);
+      }
+    });
+
+    /**
+     * @brief 将菜单限制在当前视口内，并优先在输入框下方展开。
+     */
     function positionDropdown() {
       if (dropdown.dataset.open !== '1') return;
       const rect = input.getBoundingClientRect();
@@ -2212,18 +2256,21 @@ window.WebAuth = window.WebAuth || {
       const viewportWidth = window.innerWidth || 0;
       const availableWidth = Math.max(0, viewportWidth - margin * 2);
       const baseWidth = Math.min(Math.max(rect.width, dropdownMinWidth), availableWidth);
-      dropdown.style.width = `${Math.ceil(baseWidth)}px`;
-      // 只按标题扩宽，说明文字仍可折行；计入图标、内边距和滚动条。
-      const chromeWidth = dropdown.offsetWidth - dropdown.clientWidth;
+      // 虚拟行宽度由调用方指定，不随滚动改变，也不逐项触发布局测量。
       let contentWidth = baseWidth;
-      dropdown.querySelectorAll('.filter-dropdown-item__label').forEach((label) => {
-        const row = label.closest('.filter-dropdown-item');
-        // scrollWidth 会取整，少于一个像素的缺口也会触发 ellipsis。
-        const textRange = document.createRange();
-        textRange.selectNodeContents(label);
-        contentWidth = Math.max(contentWidth, textRange.getBoundingClientRect().width +
-          row.getBoundingClientRect().width - label.getBoundingClientRect().width + chromeWidth);
-      });
+      if (!virtualRows) {
+        dropdown.style.width = `${Math.ceil(baseWidth)}px`;
+        // 只按标题扩宽，说明文字仍可折行；计入图标、内边距和滚动条。
+        const chromeWidth = dropdown.offsetWidth - dropdown.clientWidth;
+        dropdown.querySelectorAll('.filter-dropdown-item__label').forEach((label) => {
+          const row = label.closest('.filter-dropdown-item');
+          // scrollWidth 会取整，少于一个像素的缺口也会触发 ellipsis。
+          const textRange = document.createRange();
+          textRange.selectNodeContents(label);
+          contentWidth = Math.max(contentWidth, textRange.getBoundingClientRect().width +
+            row.getBoundingClientRect().width - label.getBoundingClientRect().width + chromeWidth);
+        });
+      }
       const width = Math.min(Math.ceil(contentWidth), availableWidth);
       const left = Math.max(margin, Math.min(rect.left, viewportWidth - margin - width));
       dropdown.style.left = `${Math.round(left)}px`;
@@ -2275,8 +2322,12 @@ window.WebAuth = window.WebAuth || {
       window.addEventListener('scroll', repositionHandler, true);
     }
 
+    /**
+     * @brief 键盘跳过禁用项；在虚拟窗口内移动时只更新高亮。
+     * @param delta 向上为 -1，向下为 1。
+     */
     function moveActive(delta) {
-      const items = getDropdownItems();
+      const items = virtualRows ? matches : getDropdownItems();
       if (items.length <= 0) return;
       let nextIndex = activeIndex;
       if (nextIndex === -1) nextIndex = delta < 0 ? items.length : -1;
@@ -2286,7 +2337,17 @@ window.WebAuth = window.WebAuth || {
         if (items[nextIndex].disabled !== true) break;
       }
       activeIndex = nextIndex;
-      renderDropdown();
+      if (!virtualRows) {
+        renderDropdown();
+      } else if (activeIndex < windowStart || activeIndex >= windowStart + windowSize) {
+        dropdown.scrollTop = activeIndex * rowHeight;
+        renderDropdown(true);
+      } else {
+        dropdown.querySelector('.filter-dropdown-item.active')?.classList.remove('active');
+        const row = dropdown.children[activeIndex - windowStart];
+        row.classList.add('active');
+        input.setAttribute('aria-activedescendant', row.id);
+      }
       // 列表可滚动时让键盘选中项保持可见
       dropdown.querySelector?.('.filter-dropdown-item.active')?.scrollIntoView?.({ block: 'nearest' });
     }
@@ -2303,10 +2364,11 @@ window.WebAuth = window.WebAuth || {
         beginPick();
       }
       input.dataset.pickEdited = '1';
+      activeIndex = -1;
       if (wasClosed) {
         openDropdown();
+        return;
       }
-      activeIndex = -1;
       renderDropdown();
       // 过滤改变列表高度，需重新锚定；否则向上展开的列表会停在视口顶部
       positionDropdown();
@@ -2346,7 +2408,7 @@ window.WebAuth = window.WebAuth || {
       if (e.key === 'Enter') {
         e.preventDefault();
         if (dropdown.dataset.open === '1') {
-          const items = getDropdownItems();
+          const items = virtualRows ? matches : getDropdownItems();
           if (activeIndex >= 0 && activeIndex < items.length) {
             commitOption(items[activeIndex]);
             return;
@@ -2376,6 +2438,7 @@ window.WebAuth = window.WebAuth || {
         input.value = label;
       },
       refresh: () => {
+        options = null;
         if (dropdown.dataset.open === '1') {
           renderDropdown();
           positionDropdown();

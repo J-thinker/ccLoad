@@ -3469,6 +3469,15 @@
       outline-offset: 2px;
     }
 
+    .ch-model-pages {
+      display: flex;
+      flex-basis: 100%;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: var(--text-sm);
+    }
+
     .ch-model-popover {
       position: absolute;
       top: calc(100% + 6px);

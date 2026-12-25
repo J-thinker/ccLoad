@@ -2389,11 +2389,24 @@ function batchRefreshSelectedChannelsReplace() {
  * @note Loomy 复用会话编辑器并引用已验证源渠道，保存时不将会话降级为 API Key。
  */
 async function copyChannel(id, name) {
-  const channel = channels.find(c => Number(c.id) === Number(id));
-  if (!channel) return;
-  if (channel.auth_type === 'loomy_session') return editChannel(channel.id, { copy: true });
+  const source = channels.find(c => Number(c.id) === Number(id));
+  if (!source) return;
+  if (source.auth_type === 'loomy_session') return editChannel(source.id, { copy: true });
 
-  channelEditorLoadVersion++;
+  // 列表可能只是摘要，复制时从同一编辑快照读取完整模型和 Key。
+  const loadVersion = ++channelEditorLoadVersion;
+  let snapshot;
+  try {
+    snapshot = await fetchDataWithAuth(`/admin/channels/${id}/editor`);
+    if (!snapshot?.channel || !Array.isArray(snapshot.keys)) throw new Error('Incomplete channel editor snapshot');
+  } catch (error) {
+    if (loadVersion !== channelEditorLoadVersion) return;
+    console.error('Failed to load channel copy', error);
+    window.showError(window.t('channels.loadChannelsFailed'));
+    return;
+  }
+  if (loadVersion !== channelEditorLoadVersion) return;
+  const channel = snapshot.channel;
   const copiedName = generateCopyName(name);
 
   copyingChannelId = null;
@@ -2407,14 +2420,7 @@ async function copyChannel(id, name) {
   document.getElementById('channelName').value = copiedName;
   setInlineURLTableData(channel.urls);
 
-  let apiKeys = [];
-  try {
-    apiKeys = (await fetchDataWithAuth(`/admin/channels/${id}/keys`)) || [];
-  } catch (e) {
-    console.error('Failed to fetch API Keys', e);
-  }
-
-  setInlineKeyTableDataFromAPI(apiKeys);
+  setInlineKeyTableDataFromAPI(snapshot.keys);
 
   inlineKeyVisible = true;
   document.getElementById('inlineEyeIcon').style.display = 'none';
@@ -2424,6 +2430,7 @@ async function copyChannel(id, name) {
   renderInlineKeyTable();
 
   await ensureProtocolTransformModeCombobox(channel.protocol_transform_mode);
+  if (loadVersion !== channelEditorLoadVersion) return;
   scheduleChannelDuplicateHintCheck();
   if (typeof setChannelGroupField === 'function') setChannelGroupField(channel.group_id);
   document.getElementById('channelPriority').value = channel.priority;
