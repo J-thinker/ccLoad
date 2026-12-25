@@ -17,15 +17,20 @@ function channelFilters(longName) {
     setAttribute(key, value) { this[key] = value; },
     removeAttribute(key) { delete this[key]; },
     set innerHTML(value) { this.children = []; },
-    append(...nodes) { this.children.push(...nodes); },
+    append(...nodes) {
+      for (const node of nodes) node.parentElement = this;
+      this.children.push(...nodes);
+    },
     appendChild(node) {
       node.offsetTop = Number(node.dataset.index || 0) * 40;
       node.offsetHeight = 40;
       this.children.push(node);
     },
-    closest: () => null, querySelector: () => null,
+    offsetWidth: 160, clientWidth: 158,
+    closest(selector) { return selector === '.filter-dropdown-item' ? this.parentElement : null; },
+    querySelector: () => null,
     querySelectorAll(selector) {
-      assert.notEqual(selector, '.filter-dropdown-item__label', 'must not measure individual labels');
+      if (selector === '.filter-dropdown-item__label') return this.children.map(row => row.children[0]);
       return [];
     },
     getBoundingClientRect: () => ({ width: 160, left: 0, bottom: 40 })
@@ -35,7 +40,10 @@ function channelFilters(longName) {
   const context = vm.createContext({
     CustomEvent: class {}, window: { dispatchEvent() {}, location: { pathname: '/' }, innerWidth: 1024, addEventListener() {}, removeEventListener() {},
       matchMedia: () => ({ matches: false, addEventListener() {} }), t: key => key },
-    document: { body: element(), documentElement: element(), getElementById: id => nodes[id], createElement: element,
+    document: { createRange: () => ({
+      selectNodeContents(label) { this.label = label; },
+      getBoundingClientRect() { return { width: this.label.textContent.length * 8 }; }
+    }), body: element(), documentElement: element(), getElementById: id => nodes[id], createElement: element,
       addEventListener() {}, removeEventListener() {}, querySelectorAll: () => [], querySelector: () => null },
     localStorage: { getItem: () => null }, filters: { model: 'all', search: '' }, loadChannels() {},
     allAvailableModels: Array.from({ length: 5000 }, (_, i) => `model-${i}`),
@@ -76,30 +84,29 @@ test('大渠道筛选只挂载窗口内的行，滚动、输入与键盘仍可�
   }
 });
 
-test('只量当前窗口的整栏内容宽，滚动遇到长名扩宽，后缀筛选重新量宽', () => {
+test('滚动遇到长名不重新量宽或移动菜单，筛选按标题重新量宽', () => {
   const name = 'provider/' + 'long-'.repeat(50) + 'unique-suffix';
   const { nodes, filters } = channelFilters(name);
   const input = nodes.modelFilter;
   const menu = nodes.modelFilterDropdown;
   let reads = 0;
-  menu.getBoundingClientRect = () => {
+  input.getBoundingClientRect = () => {
     reads++;
-    assert.equal(menu.style.width, 'max-content');
-    assert.equal(menu.style.maxWidth, '1012px');
-    assert.ok(menu.children.length <= 40);
-    return { width: menu.children.some(row => row.dataset.value === name) ? 1012 : 400 };
+    return { width: 160, left: 800, bottom: 40 };
   };
-  input.getBoundingClientRect = () => ({ width: 160, left: 900, bottom: 40 });
   input.events.mousedown();
-  assert.equal(menu.style.left, '618px');
+  assert.equal(menu.style.width, '160px');
+  assert.equal(menu.style.left, '800px');
   menu.scrollTop = 4990 * 40;
   menu.events.scroll();
-  assert.equal(menu.style.left, '6px');
-  menu.events.scroll();
-  assert.equal(reads, 2);
+  assert.equal(menu.children.at(-1).dataset.value, name);
+  assert.equal(reads, 1);
+  assert.equal(menu.style.width, '160px');
+  assert.equal(menu.style.left, '800px');
   input.value = 'UNIQUE-SUFFIX';
   input.events.input();
-  assert.equal(reads, 3);
+  assert.equal(reads, 2);
+  assert.equal(menu.style.width, '1012px');
   assert.equal(menu.style.left, '6px');
   assert.equal(menu.children.length, 1);
   assert.equal(menu.children[0].children[0].title, name);

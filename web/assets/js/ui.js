@@ -1993,7 +1993,6 @@ window.WebAuth = window.WebAuth || {
     let options = null;
     let matches = [];
     let windowStart = -1;
-    let windowWidth = 0;
     if (virtualRows) dropdown.classList.add('filter-dropdown--virtual');
 
     /**
@@ -2187,7 +2186,6 @@ window.WebAuth = window.WebAuth || {
       if (dropdown.dataset.open !== '1') return;
 
       if (first === undefined) {
-        windowWidth = 0;
         matches = getDropdownItems();
         if (virtualRows) dropdown.scrollTop = dropdown.scrollLeft = 0;
       }
@@ -2277,7 +2275,6 @@ window.WebAuth = window.WebAuth || {
         input.removeAttribute('aria-activedescendant');
       }
       if (first !== undefined) {
-        positionDropdown();
         const row = dropdown.children[first - windowStart];
         dropdown.scrollTop = row.offsetTop + inset;
       }
@@ -2293,7 +2290,7 @@ window.WebAuth = window.WebAuth || {
       const atEnd = top + dropdown.clientHeight >= dropdown.scrollHeight - 1;
       const { first, inset } = virtualRowAnchor(rows, windowStart, top, rowHeight);
       renderDropdown(Math.min(first, matches.length - 1), inset);
-      // 拖到边界后，新挂载的折行可能改变总高度，仍保持贴边。
+      // 滚动到首尾时保持边界位置。
       if (atEnd) dropdown.scrollTop = dropdown.scrollHeight;
       else if (top === 0) dropdown.scrollTop = 0;
     });
@@ -2309,32 +2306,22 @@ window.WebAuth = window.WebAuth || {
       const viewportWidth = window.innerWidth || 0;
       const availableWidth = Math.max(0, viewportWidth - margin * 2);
       const baseWidth = Math.min(Math.max(rect.width, dropdownMinWidth), availableWidth);
+      dropdown.style.width = `${Math.ceil(baseWidth)}px`;
+      // 只按标题扩宽，说明文字仍可折行；计入图标、内边距和滚动条。
+      const chromeWidth = dropdown.offsetWidth - dropdown.clientWidth;
       let contentWidth = baseWidth;
-      if (virtualRows) {
-        // max-content 由浏览器按已挂载的文本、字重、内边距和滚动条排版。
-        // 只读一次整栏宽度，同一查询滚动时只扩不缩，避免指针下的菜单来回移动。
-        dropdown.style.minWidth = `${Math.min(availableWidth, Math.max(baseWidth, windowWidth))}px`;
-        dropdown.style.maxWidth = `${availableWidth}px`;
-        dropdown.style.width = 'max-content';
-        windowWidth = dropdown.getBoundingClientRect().width;
-        contentWidth = Math.max(baseWidth, windowWidth);
-      } else {
-        dropdown.style.width = `${Math.ceil(baseWidth)}px`;
-        // 只按标题扩宽，说明文字仍可折行；计入图标、内边距和滚动条。
-        const chromeWidth = dropdown.offsetWidth - dropdown.clientWidth;
-        dropdown.querySelectorAll('.filter-dropdown-item__label').forEach((label) => {
-          const row = label.closest('.filter-dropdown-item');
-          // scrollWidth 会取整，少于一个像素的缺口也会触发 ellipsis。
-          const textRange = document.createRange();
-          textRange.selectNodeContents(label);
-          contentWidth = Math.max(contentWidth, textRange.getBoundingClientRect().width +
-            row.getBoundingClientRect().width - label.getBoundingClientRect().width + chromeWidth);
-        });
-      }
+      dropdown.querySelectorAll('.filter-dropdown-item__label').forEach((label) => {
+        const row = label.closest('.filter-dropdown-item');
+        // scrollWidth 会取整，少于一个像素的缺口也会触发 ellipsis。
+        const textRange = document.createRange();
+        textRange.selectNodeContents(label);
+        contentWidth = Math.max(contentWidth, textRange.getBoundingClientRect().width +
+          row.getBoundingClientRect().width - label.getBoundingClientRect().width + chromeWidth);
+      });
       const width = Math.min(Math.ceil(contentWidth), availableWidth);
       const left = Math.max(margin, Math.min(rect.left, viewportWidth - margin - width));
       dropdown.style.left = `${Math.round(left)}px`;
-      if (!virtualRows) dropdown.style.width = `${Math.round(width)}px`;
+      dropdown.style.width = `${Math.round(width)}px`;
       dropdown.style.top = `${Math.round(rect.bottom + margin)}px`;
 
       // 高度受视口约束：下方放不下且上方更宽裕时向上展开，超出部分由 overflow 滚动
