@@ -41,6 +41,14 @@ node scripts/ccload-admin.js channels test 12 --model gpt-4o --protocol openai -
 
 ## 维护
 
+`groups create` 必填 `--name`，可选 `--color`；`groups update ID` 至少指定其中一项，`groups delete ID` 只能删除空分组。
+
+```bash
+node scripts/ccload-admin.js groups create --name 备用 --color '#3b82f6'
+node scripts/ccload-admin.js groups update 3 --name 主力 --color '#22c55e'
+node scripts/ccload-admin.js groups delete 3
+```
+
 ```bash
 node scripts/ccload-admin.js channels disable --ids 12,15
 node scripts/ccload-admin.js channels enable --ids 12

@@ -1,6 +1,6 @@
 ---
 name: ccload-admin
-description: 使用 ccLoad 管理 API 巡检和维护渠道。用户提到 ccLoad 渠道健康、成功率、用量、错误、到期、测试、启停、优先级、清冷却、恢复自动禁用的 Key、批量分组、添加渠道、API Key/CSV/OAuth 导入导出或 Admin API Key 轮换时使用。
+description: 使用 ccLoad 管理 API 巡检和维护渠道。用户提到 ccLoad 渠道健康、成功率、用量、错误、到期、测试、启停、优先级、清冷却、恢复自动禁用的 Key、分组管理、批量分组、添加渠道、API Key/CSV/OAuth 导入导出或 Admin API Key 轮换时使用。
 ---
 
 # ccLoad Admin
@@ -12,6 +12,8 @@ node scripts/ccload-admin.js channels list --limit 50
 node scripts/ccload-admin.js channels health --range last_24h
 node scripts/ccload-admin.js channels expiry
 ```
+
+用 `groups create --name 备用` 创建分组，`groups update 3 --color '#3b82f6'` 修改颜色，`groups delete 3` 删除空分组。
 
 命令、真实请求格式、导入语义和轮换步骤见 [references/admin-cli.md](references/admin-cli.md)。
 
