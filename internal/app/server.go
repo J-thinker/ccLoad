@@ -1965,6 +1965,10 @@ func (s *Server) setupWebRoutes(r *gin.Engine) {
 	admin := r.Group("/admin", ZstdMiddleware())
 	// 密钥生命周期仅允许网页登录的管理员操作。
 	webAdmin := admin.Group("", s.authService.RequireAdminAuth())
+	webAdmin.GET("/totp", s.authService.handleAdminTOTP)
+	webAdmin.POST("/totp/setup", s.authService.startAdminTOTP)
+	webAdmin.POST("/totp", s.authService.handleAdminTOTP)
+	webAdmin.DELETE("/totp", s.authService.handleAdminTOTP)
 	webAdmin.DELETE("/sessions", s.authService.revokeAllAdminSessions)
 	webAdmin.GET("/api-key", s.handleAdminAPIKey)
 	webAdmin.POST("/api-key", s.handleAdminAPIKey)

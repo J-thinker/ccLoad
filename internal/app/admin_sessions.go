@@ -68,10 +68,9 @@ func (s *AuthService) replaceAdminSession(family string, next model.WebSession) 
  * @brief 密码登录和刷新共用原子签发；刷新凭据不暴露给页面脚本。
  * @param c 浏览器请求
  * @param previous 旧刷新摘要，首次登录为空
+ * @note 调用方持有 adminSessionMu，避免在两步验证状态切换时签发旧身份。
  */
 func (s *AuthService) issueAdminSession(c *gin.Context, previous string) {
-	s.adminSessionMu.Lock()
-	defer s.adminSessionMu.Unlock()
 	access, err := s.generateToken()
 	if err != nil {
 		RespondErrorMsg(c, 500, "internal error")
@@ -111,6 +110,8 @@ func (s *AuthService) handleRefresh(c *gin.Context) {
 		RespondErrorMsg(c, 401, "invalid refresh token")
 		return
 	}
+	s.adminSessionMu.Lock()
+	defer s.adminSessionMu.Unlock()
 	s.issueAdminSession(c, model.HashToken(raw))
 }
 

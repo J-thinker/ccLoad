@@ -602,6 +602,7 @@ func initDefaultSettings(ctx context.Context, db *sql.DB, dialect Dialect) error
 	settings := []struct {
 		key, value, valueType, desc, defaultVal string
 	}{
+		{config.AdminTOTPSettingKey, "", "string", "Admin TOTP credentials", ""},
 		{config.AdminPasswordHashSettingKey, "", "string", "Admin password verifier", ""},
 		{config.AdminAPIKeyHashSettingKey, "", "string", "Admin API Key SHA-256", ""},
 		{config.APITokenLoginEnabledSettingKey, "false", "bool", "允许 API Token 登录网页（保存后重启生效，不影响 API 调用）", "false"},

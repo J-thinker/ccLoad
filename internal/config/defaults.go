@@ -13,6 +13,11 @@ const AdminAPIKeyHashSettingKey = "admin_api_key_hash"
  */
 const AdminPasswordHashSettingKey = "admin_password_hash"
 
+/**
+ * @brief 仅供管理员验证使用的内部设置，空值表示未绑定。
+ */
+const AdminTOTPSettingKey = "admin_totp"
+
 // OAuth 上游地址设置键。键名是用户可见配置契约，保持既有大小写。
 const (
 	APITokenLoginEnabledSettingKey = "api_token_login_enabled"

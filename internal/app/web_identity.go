@@ -16,6 +16,7 @@ type WebIdentity struct {
 	HideChannels bool          `json:"-"`
 	Role         model.WebRole `json:"role"`
 	AuthTokenID  int64         `json:"auth_token_id,omitempty"`
+	FamilyID     string        `json:"-"` ///< 管理员轮转族，续期不改变待确认的两步验证归属。
 	SessionHash  string        `json:"-"`
 }
 

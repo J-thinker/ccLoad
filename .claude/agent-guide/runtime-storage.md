@@ -52,6 +52,11 @@
 - TypeSafe（Jev）错误分析已移除。`TypeSafe_enabled`/`TypeSafe_api_key` 旧行保留在 `system_settings` 中不删，迁移不再播种；`admin_settings.go:internalSettingKeys` 让列表/单项查询不展示、批量写入按未知设置拒绝。历史 `log_source=jev` 日志行同样不删，但前后端不再识别该来源：读出按 proxy 归一，仅在“全部日志”中可见，不再有 Jev 专属标记、消息解析和 Debug 入口。
 - 设置页将 API Token 登录和程序更新并入高级，按全局冷却规则、Token 登录/渠道显示、更新间隔/渠道/检查按钮排序；容器说明紧邻只读更新控件。
 
+## 管理员网页会话
+
+- `web_sessions.family_id` 以首次访问令牌摘要标识一族，`admin` 有效 15 分钟，`refresh` 与已消费的 `used` 同时在首次登录 30 天后到期。仅 `admin`、`api_token` 可作为访问身份加载。刷新 Cookie 仅发往 `/refresh` 路径；轮转、复用吊销均由存储事务完成。退出吊销当前族，设置页吊销全部管理员会话；启动时 `CCLOAD_PASS` 与内部 bcrypt 校验值不匹配或首次升级时先清除旧管理员会话。
+- `admin_totp` 为空即关闭；待确认密钥仅在内存中保留 5 分钟的确认窗口，验码后才写内部设置。与 `admin_password_hash` 一样，不得从通用设置接口读写。恢复码仅保存摘要，条件更新成功后才允许登录。两步验证和全会话吊销只允许管理员网页身份操作，不接受管理 API Key。
+
 ## API Token 网页登录
 
 - 管理员密码登录限流基于可信代理规则解析出的客户端 IP：IPv6 同一 `/64` 共用尝试/锁定预算，IPv4 按单地址计数，IPv4-mapped IPv6 与对应 IPv4 共用预算。失败日志保留真实客户端 IP；成功的管理员密码登录清除对应预算，API Token 登录不能清除该预算。
