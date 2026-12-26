@@ -54,7 +54,7 @@
 
 ## 管理员网页会话
 
-- `web_sessions.family_id` 以首次访问令牌摘要标识一族，`admin` 有效 15 分钟，`refresh` 与已消费的 `used` 同时在首次登录 30 天后到期。仅 `admin`、`api_token` 可作为访问身份加载。刷新 Cookie 仅发往 `/refresh` 路径；轮转、复用吊销均由存储事务完成。退出吊销当前族，设置页吊销全部管理员会话；启动时 `CCLOAD_PASS` 与内部 bcrypt 校验值不匹配或首次升级时先清除旧管理员会话。
+- `web_sessions.family_id` 以首次访问令牌摘要标识一族，`admin` 有效 1 小时，`refresh` 与已消费的 `used` 同时在首次登录 30 天后到期。仅 `admin`、`api_token` 可作为访问身份加载。刷新 Cookie 仅发往 `/refresh` 路径；轮转、复用吊销均由存储事务完成。退出吊销当前族，设置页吊销全部管理员会话；启动时 `CCLOAD_PASS` 与内部 bcrypt 校验值不匹配或首次升级时先清除旧管理员会话。
 - `admin_totp` 为空即关闭；待确认密钥仅在内存中保留 5 分钟的确认窗口，验码后才写内部设置。与 `admin_password_hash` 一样，不得从通用设置接口读写。恢复码仅保存摘要，条件更新成功后才允许登录。两步验证和全会话吊销只允许管理员网页身份操作，不接受管理 API Key。
 
 - `/admin/api-key` 与 `/admin/skill-keys` 仅接受管理员网页会话。`X-Admin-API-Key` 中的 `ccskill_` 密钥逐请求查 `skill_keys` 主库，按方法和 Gin 路由模板授权，不授予管理员身份。只保存摘要和公开元数据，不设到期时间，吊销按独立随机 ID 删除。
