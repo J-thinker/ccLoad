@@ -1328,12 +1328,14 @@ func (s *Server) HandleRestoreAutoDisabledKeys(c *gin.Context) {
 		return
 	}
 	s.invalidateChannelRelatedCache(id)
-	s.InvalidateChannelListCache()
+	if cache := s.getChannelCache(); cache != nil {
+		cache.RefreshChannelKeyCount(c.Request.Context(), id)
+	}
 	RespondJSON(c, http.StatusOK, gin.H{"ok": true})
 }
 
 /**
- * @brief 按索引手动启停单把 Key，并使选路缓存失效。
+ * @brief 按索引手动启停单把 Key，并校正选路缓存中的有效 Key 数。
  * @param c 管理请求
  * @param disable 是否停用
  */
@@ -1371,9 +1373,10 @@ func (s *Server) handleAPIKeyToggle(c *gin.Context, disable bool) {
 		return
 	}
 
-	s.InvalidateAPIKeysCache(id)
-	s.invalidateCooldownCache()
-	s.InvalidateChannelListCache()
+	s.invalidateChannelRelatedCache(id)
+	if cache := s.getChannelCache(); cache != nil {
+		cache.RefreshChannelKeyCount(c.Request.Context(), id)
+	}
 
 	RespondJSON(c, http.StatusOK, gin.H{"ok": true})
 }

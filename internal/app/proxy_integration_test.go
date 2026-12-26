@@ -26862,6 +26862,28 @@ func TestProxy_HealthScoreLargeKeyPool(t *testing.T) {
 }
 
 /**
+ * @brief 统计渠道缓存每次整表刷新必经的普通渠道通配查询。
+ */
+type keyCountRefreshStore struct {
+	storage.Store
+	refreshes atomic.Int64 ///< 普通渠道全量查询次数。
+}
+
+/**
+ * @brief 记录全量查询并透传真实存储结果。
+ * @param ctx 查询上下文。
+ * @param name 模型名或通配符。
+ * @return 匹配渠道，无匹配时为空。
+ * @return 存储查询失败时返回原错误，成功时为 nil。
+ */
+func (s *keyCountRefreshStore) GetEnabledChannelsByModel(ctx context.Context, name string) ([]*model.Config, error) {
+	if name == "*" {
+		s.refreshes.Add(1)
+	}
+	return s.Store.GetEnabledChannelsByModel(ctx, name)
+}
+
+/**
  * @brief 通过真实代理和管理处理器验证全禁用跳过、人工恢复、成功清零和手动停用保护。
  * @param t 测试上下文
  */
@@ -26890,6 +26912,21 @@ func TestProxy_CredentialStrikeRecovery(t *testing.T) {
 			}
 		}
 	}
+	counting := &keyCountRefreshStore{Store: env.store}
+	env.server.channelCache = storage.NewChannelCache(counting, time.Hour)
+	checkCount := func(want int) *model.Config {
+		t.Helper()
+		cfg, err := env.store.GetConfig(ctx, 1)
+		if err != nil || cfg.KeyCount != want {
+			t.Fatalf("stored channel=%+v want KeyCount=%d err=%v", cfg, want, err)
+		}
+		channels, err := env.server.channelCache.GetEnabledChannelsSnapshotByModel(ctx, "gpt-test")
+		if err != nil || len(channels) != 1 || channels[0].KeyCount != want || counting.refreshes.Load() != 1 {
+			t.Fatalf("channels=%v want KeyCount=%d refreshes=%d err=%v", channels, want, counting.refreshes.Load(), err)
+		}
+		return channels[0]
+	}
+	checkCount(3)
 	request := func() int {
 		return doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{"model": "gpt-test", "messages": []map[string]string{{"role": "user", "content": "hi"}}}, nil).Code
 	}
@@ -26915,14 +26952,24 @@ func TestProxy_CredentialStrikeRecovery(t *testing.T) {
 	for i := range 3 {
 		check(i, 3, true)
 	}
+	checkCount(0)
 	admin(env.server.HandleAPIKeyEnable, 0)
+	enabled := checkCount(1)
 	check(0, 0, false)
 	if request() == 200 || hits.Load() != 4 {
 		t.Fatalf("single restore hits=%d", hits.Load())
 	}
 	check(0, 1, false)
+	if checkCount(1) != enabled {
+		t.Fatal("first strike replaced unchanged channel")
+	}
 	admin(env.server.HandleAPIKeyDisable, 2)
 	admin(env.server.HandleRestoreAutoDisabledKeys, 0)
+	checkCount(2)
+	admin(env.server.HandleAPIKeyDisable, 1)
+	checkCount(1)
+	admin(env.server.HandleAPIKeyEnable, 1)
+	checkCount(2)
 	check(0, 1, false)
 	check(1, 0, false)
 	check(2, 0, true)
