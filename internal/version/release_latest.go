@@ -12,15 +12,15 @@ import (
 )
 
 const (
-	githubLatestReleaseURL      = "https://github.com/caidaoli/ccLoad/releases/latest"
-	githubReleasesFeedURL       = "https://github.com/caidaoli/ccLoad/releases.atom"
-	githubDownloadBaseURL       = "https://github.com/caidaoli/ccLoad/releases/download"
-	monlorLatestReleaseURL      = "https://gh.monlor.com/https://github.com/caidaoli/ccLoad/releases/latest"
-	monlorDownloadBaseURL       = "https://gh.monlor.com/https://github.com/caidaoli/ccLoad/releases/download"
-	fastgitLatestReleaseURL     = "https://fastgit.cc/https://github.com/caidaoli/ccLoad/releases/latest"
-	fastgitDownloadBaseURL      = "https://fastgit.cc/https://github.com/caidaoli/ccLoad/releases/download"
-	ghfastLatestReleaseURL      = "https://ghfast.top/https://github.com/caidaoli/ccLoad/releases/latest"
-	ghfastDownloadBaseURL       = "https://ghfast.top/https://github.com/caidaoli/ccLoad/releases/download"
+	githubLatestReleaseURL      = "https://github.com/J-thinker/ccLoad/releases/latest"
+	githubReleasesFeedURL       = "https://github.com/J-thinker/ccLoad/releases.atom"
+	githubDownloadBaseURL       = "https://github.com/J-thinker/ccLoad/releases/download"
+	monlorLatestReleaseURL      = "https://gh.monlor.com/https://github.com/J-thinker/ccLoad/releases/latest"
+	monlorDownloadBaseURL       = "https://gh.monlor.com/https://github.com/J-thinker/ccLoad/releases/download"
+	fastgitLatestReleaseURL     = "https://fastgit.cc/https://github.com/J-thinker/ccLoad/releases/latest"
+	fastgitDownloadBaseURL      = "https://fastgit.cc/https://github.com/J-thinker/ccLoad/releases/download"
+	ghfastLatestReleaseURL      = "https://ghfast.top/https://github.com/J-thinker/ccLoad/releases/latest"
+	ghfastDownloadBaseURL       = "https://ghfast.top/https://github.com/J-thinker/ccLoad/releases/download"
 	releaseLatestDownloadSuffix = "/releases/latest/download"
 	releaseTagPathMarker        = "/releases/tag/"
 	releaseListMaxBodyBytes     = 2 << 20
