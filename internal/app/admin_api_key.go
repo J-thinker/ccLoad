@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"strings"
+	"time"
 
 	"ccLoad/internal/config"
 	"ccLoad/internal/model"
@@ -57,26 +58,46 @@ func (s *AuthService) withAdminAPIKey(web gin.HandlerFunc) gin.HandlerFunc {
 func (s *Server) handleAdminAPIKey(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	ctx := c.Request.Context()
-	const name = config.AdminAPIKeyHashSettingKey
+	result := gin.H{"enabled": false}
 	if c.Request.Method == http.MethodGet {
-		setting, err := s.store.GetSetting(ctx, name)
+		settings, err := s.store.ListAllSettings(ctx)
 		if err != nil {
 			RespondErrorMsg(c, http.StatusInternalServerError, "cannot read admin API key status")
 			return
 		}
-		RespondJSON(c, http.StatusOK, gin.H{"enabled": setting.Value != ""})
+		var enabled bool
+		var mask *model.SystemSetting
+		for _, setting := range settings {
+			switch setting.Key {
+			case config.AdminAPIKeyHashSettingKey:
+				enabled = setting.Value != ""
+			case config.AdminAPIKeyMaskSettingKey:
+				mask = setting
+			}
+		}
+		result["enabled"] = enabled
+		if enabled && mask != nil && mask.Value != "" {
+			result["mask"] = mask.Value
+			if mask.UpdatedAt > 0 {
+				result["generated_at"] = mask.UpdatedAt
+			}
+		}
+		RespondJSON(c, http.StatusOK, result)
 		return
 	}
-	result := gin.H{"enabled": false}
-	digest := ""
+	var digest, mask string
 	if c.Request.Method == http.MethodPost {
 		var b [32]byte
 		_, _ = rand.Read(b[:])
 		key := adminAPIKeyPrefix + hex.EncodeToString(b[:])
 		digest = model.HashToken(key)
-		result = gin.H{"enabled": true, "key": key}
+		mask = key[:3] + "***" + key[len(key)-3:]
+		result = gin.H{"enabled": true, "key": key, "mask": mask, "generated_at": time.Now().Unix()}
 	}
-	if err := s.store.UpdateSetting(ctx, name, digest); err != nil {
+	if err := s.store.BatchUpdateSettings(ctx, map[string]string{
+		config.AdminAPIKeyHashSettingKey: digest,
+		config.AdminAPIKeyMaskSettingKey: mask,
+	}); err != nil {
 		RespondErrorMsg(c, http.StatusInternalServerError, "cannot save admin API key")
 		return
 	}

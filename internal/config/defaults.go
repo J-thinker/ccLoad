@@ -9,6 +9,11 @@ import "time"
 const AdminAPIKeyHashSettingKey = "admin_api_key_hash"
 
 /**
+ * @brief 管理密钥的展示掩码，非空时该行更新时间即生成时间。
+ */
+const AdminAPIKeyMaskSettingKey = "admin_api_key_mask"
+
+/**
  * @brief 启动时检测管理员密码变更的内部 bcrypt 校验值。
  */
 const AdminPasswordHashSettingKey = "admin_password_hash"

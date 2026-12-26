@@ -58,6 +58,7 @@ var internalSettingKeys = map[string]bool{
 	config.AdminTOTPSettingKey:             true,
 	config.AdminPasswordHashSettingKey:     true,
 	config.AdminAPIKeyHashSettingKey:       true,
+	config.AdminAPIKeyMaskSettingKey:       true,
 }
 
 func isHiddenSetting(key string) bool {
