@@ -54,11 +54,17 @@ type ChannelRequest struct {
 	ManagementAccount             *channelManagementInput       `json:"management_account,omitempty"`
 
 	oauthQuotaPassthroughSet  bool
+	enabledSet                bool ///< 区分运维新建时省略开关和显式停用。
 	managementAccountSet      bool
 	forbiddenCredentialFields bool
 }
 
-// UnmarshalJSON tracks JSON field presence for credential safety checks.
+/**
+ * @brief 记录凭据与启用字段是否显式提交，区分缺省和零值。
+ * @param data 原始请求 JSON
+ * @return 字段类型或 JSON 格式错误时返回解码错误。
+ * @note 成功时覆盖请求对象。
+ */
 func (cr *ChannelRequest) UnmarshalJSON(data []byte) error {
 	type plain ChannelRequest
 	var decoded plain
@@ -70,6 +76,7 @@ func (cr *ChannelRequest) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*cr = ChannelRequest(decoded)
+	_, cr.enabledSet = fields["enabled"]
 	_, cr.managementAccountSet = fields["management_account"]
 	_, cr.oauthQuotaPassthroughSet = fields["oauth_quota_passthrough"]
 	for _, field := range []string{"oauth_credential", "credential", "access_token"} {

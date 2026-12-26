@@ -1962,7 +1962,7 @@ func (s *Server) setupWebRoutes(r *gin.Engine) {
 	r.POST("/logout", s.authService.HandleLogout)
 
 	// 需要身份验证的admin APIs（使用Token认证）
-	admin := r.Group("/admin", ZstdMiddleware())
+	admin := r.Group("/admin", ZstdMiddleware(), s.authService.authorizeSkill)
 	// 密钥生命周期仅允许网页登录的管理员操作。
 	webAdmin := admin.Group("", s.authService.RequireAdminAuth())
 	webAdmin.GET("/totp", s.authService.handleAdminTOTP)
@@ -1970,6 +1970,9 @@ func (s *Server) setupWebRoutes(r *gin.Engine) {
 	webAdmin.POST("/totp", s.authService.handleAdminTOTP)
 	webAdmin.DELETE("/totp", s.authService.handleAdminTOTP)
 	webAdmin.DELETE("/sessions", s.authService.revokeAllAdminSessions)
+	webAdmin.GET("/skill-keys", s.handleSkillKeys)
+	webAdmin.POST("/skill-keys", s.handleSkillKeys)
+	webAdmin.DELETE("/skill-keys/:id", s.handleSkillKeys)
 	webAdmin.GET("/api-key", s.handleAdminAPIKey)
 	webAdmin.POST("/api-key", s.handleAdminAPIKey)
 	webAdmin.DELETE("/api-key", s.handleAdminAPIKey)
@@ -2069,6 +2072,7 @@ func (s *Server) setupWebRoutes(r *gin.Engine) {
 		admin.PUT("/channels/:id", s.HandleChannelByID)
 		admin.DELETE("/channels/:id", s.HandleChannelByID)
 		admin.GET("/channels/:id/editor", s.HandleChannelEditor)
+		admin.POST("/channels/:id/keys", s.appendChannelKeys)
 		admin.GET("/channels/:id/keys", s.HandleChannelKeys)
 		admin.POST("/channel-management/sub2api-login", s.HandleChannelManagementSub2APILogin)
 		admin.POST("/channel-management/balance-preview", s.HandleChannelManagementBalancePreview)
@@ -2123,7 +2127,7 @@ func (s *Server) setupWebRoutes(r *gin.Engine) {
 	}
 
 	// Web 仪表盘只读 API。API Token 会话由服务端强制绑定 auth_token_id。
-	dashboard := r.Group("/dashboard", ZstdMiddleware())
+	dashboard := r.Group("/dashboard", ZstdMiddleware(), s.authService.authorizeSkill)
 	reports := dashboard.Group("", s.authService.withAdminAPIKey(s.authService.RequireWebAuth()))
 	reports.GET("/logs", s.HandleErrors)
 	reports.GET("/stats", s.HandleStats)

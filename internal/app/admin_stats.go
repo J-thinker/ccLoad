@@ -22,8 +22,10 @@ import (
 // ==================== 统计和监控 ====================
 // 从admin.go拆分统计监控,遵循SRP原则
 
-// HandleErrors 获取日志列表
-// GET /admin/logs?range=today&limit=100&offset=0
+/**
+ * @brief 返回分页日志，运维身份只显示状态分类，不下发原文或指纹。
+ * @param c 仪表盘请求上下文
+ */
 func (s *Server) HandleErrors(c *gin.Context) {
 	params := ParsePaginationParams(c)
 	lf := BuildLogFilter(c)
@@ -35,6 +37,14 @@ func (s *Server) HandleErrors(c *gin.Context) {
 		return
 	}
 
+	if isSkill(c) {
+		rows := make([]gin.H, 0, len(logs))
+		for _, l := range logs {
+			rows = append(rows, gin.H{"id": l.ID, "time": l.Time, "channel_id": l.ChannelID, "channel_name": l.ChannelName, "log_source": l.LogSource, "model": l.Model, "status_code": l.StatusCode, "message": http.StatusText(l.StatusCode)})
+		}
+		RespondJSONWithCount(c, 200, rows, total)
+		return
+	}
 	if isAPITokenWebRequest(c) {
 		channels, err := s.tokenLogChannels(c.Request.Context(), logs)
 		if err != nil {
@@ -145,8 +155,11 @@ func (s *Server) HandleMetrics(c *gin.Context) {
 	RespondJSON(c, http.StatusOK, pts)
 }
 
-// HandleStats 获取渠道和模型统计；health_timeline=1 时附带健康时间线
-// GET /admin/stats?range=today&channel_name_like=xxx&model_like=xxx&health_timeline=1
+/**
+ * @brief 返回渠道和模型统计，按权限投影最近请求消息和可选健康时间线。
+ * @param c 仪表盘请求上下文
+ * @note 不就地修改共享统计缓存。
+ */
 func (s *Server) HandleStats(c *gin.Context) {
 	params := ParsePaginationParams(c)
 	lf := BuildLogFilter(c)
@@ -208,7 +221,7 @@ func (s *Server) HandleStats(c *gin.Context) {
 		return
 	}
 	// 缓存结果在请求间共享，就地修改前先复制
-	if isAPITokenWebRequest(c) {
+	if isAPITokenWebRequest(c) || isSkill(c) {
 		stats = projectTokenStats(stats)
 	} else if withTimeline {
 		stats = slices.Clone(stats)

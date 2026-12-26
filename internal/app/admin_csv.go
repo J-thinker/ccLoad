@@ -316,7 +316,8 @@ func (s *Server) HandleImportChannelsCSV(c *gin.Context) {
 	}
 
 	format := c.Query("paste")
-	paste := format == "keys" || format == "csv"
+	paste := format == "keys" || format == "csv" || isSkill(c)
+	var priorityLimit int
 	columnIndex := buildCSVColumnIndex(headerRow)
 	required := []string{"name", "urls"}
 	for _, key := range required {
@@ -372,6 +373,9 @@ func (s *Server) HandleImportChannelsCSV(c *gin.Context) {
 		if err != nil {
 			RespondError(c, http.StatusInternalServerError, err)
 			return
+		}
+		if isSkill(c) {
+			priorityLimit = skillPriorityLimit(existingConfigs)
 		}
 		for _, cfg := range existingConfigs {
 			existingSchedulesByName[cfg.Name] = cfg
@@ -477,6 +481,9 @@ func (s *Server) HandleImportChannelsCSV(c *gin.Context) {
 		}
 
 		if paste {
+			if isSkill(c) {
+				channel.Config.Priority = min(channel.Config.Priority, priorityLimit)
+			}
 			s.createPastedChannel(c.Request.Context(), channel, result, existingSchedulesByName, seenKeys, format == "keys")
 			if result.Error != "" {
 				result.Error = safeCSVImportError(result.Error, record, columnIndex)
@@ -568,6 +575,13 @@ func (s *Server) HandleImportChannelsCSV(c *gin.Context) {
 		s.invalidateCooldownCache()
 	}
 
+	if isSkill(c) {
+		for i := range summary.Rows {
+			if summary.Rows[i].Error != "" {
+				summary.Rows[i].Error = "import failed"
+			}
+		}
+	}
 	RespondJSON(c, http.StatusOK, summary)
 }
 

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -224,23 +225,30 @@ func RespondPaginated[T any](c *gin.Context, code int, data T, count int) {
 	})
 }
 
-// RespondError 发送错误响应
+/**
+ * @brief 统一将错误交给身份感知的消息响应处理。
+ * @param c 请求上下文
+ * @param code HTTP 状态码
+ * @param err 原始错误，为 nil 时使用通用提示
+ */
 func RespondError(c *gin.Context, code int, err error) {
-	var errMsg string
+	message := "unknown error"
 	if err != nil {
-		errMsg = err.Error()
-	} else {
-		errMsg = "unknown error"
+		message = err.Error()
 	}
-
-	c.JSON(code, APIResponse[any]{
-		Success: false,
-		Error:   errMsg,
-	})
+	RespondErrorMsg(c, code, message)
 }
 
-// RespondErrorMsg 发送错误消息响应
+/**
+ * @brief 运维身份只返回 HTTP 状态描述，避免回显数据库、校验或上游错误中的凭据。
+ * @param c 请求上下文
+ * @param code HTTP 状态码
+ * @param message 管理员可见的详细消息
+ */
 func RespondErrorMsg(c *gin.Context, code int, message string) {
+	if isSkill(c) {
+		message = http.StatusText(code)
+	}
 	c.JSON(code, APIResponse[any]{
 		Success: false,
 		Error:   message,

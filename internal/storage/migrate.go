@@ -106,6 +106,7 @@ func migrate(ctx context.Context, db *sql.DB, dialect Dialect) error {
 	tables := []func() *schema.TableBuilder{
 		schema.DefineSchemaMigrationsTable, // 迁移版本表必须最先创建
 		schema.DefineChannelGroupsTable,
+		schema.DefineSkillKeysTable,
 		schema.DefineChannelsTable,
 		schema.DefineCodexRefreshJournalTable,
 		schema.DefineAPIKeysTable,

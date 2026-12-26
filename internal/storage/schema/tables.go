@@ -317,3 +317,17 @@ func DefineChannelGroupsTable() *TableBuilder {
 		Column("created_at BIGINT NOT NULL").
 		Column("updated_at BIGINT NOT NULL")
 }
+
+/**
+ * @brief 独立保存运维密钥，不进入系统设置、渠道导出或登录会话。
+ * @return 跨数据库建表定义。
+ */
+func DefineSkillKeysTable() *TableBuilder {
+	return NewTable("skill_keys").
+		Column("id VARCHAR(32) PRIMARY KEY").
+		Column("digest VARCHAR(64) NOT NULL UNIQUE").
+		Column("name VARCHAR(100) NOT NULL").
+		Column("mask VARCHAR(32) NOT NULL").
+		Column("generated_at BIGINT NOT NULL").
+		Column("last_used_at BIGINT NOT NULL DEFAULT 0")
+}

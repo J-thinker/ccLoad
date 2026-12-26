@@ -815,6 +815,10 @@ func (s *Server) handleChannelTestRequest(c *gin.Context, requireBaseURL bool) {
 		return
 	}
 
+	if isSkill(c) && (testReq.APIKey != "" || len(testReq.Headers) > 0 || testReq.BaseURL != "") {
+		RespondErrorMsg(c, 403, "stored credentials only")
+		return
+	}
 	forcedBaseURL := strings.TrimSpace(testReq.BaseURL)
 	if requireBaseURL {
 		if forcedBaseURL == "" {
@@ -845,6 +849,10 @@ func (s *Server) handleChannelTestRequest(c *gin.Context, requireBaseURL bool) {
 	}
 	testCfg, selectErr := s.selectChannelTestModel(cfg, &testReq)
 	if selectErr != nil {
+		if isSkill(c) {
+			RespondJSON(c, 200, gin.H{"success": false, "error": "model unavailable"})
+			return
+		}
 		if strings.TrimSpace(testReq.TargetModel) != "" {
 			RespondErrorMsg(c, http.StatusBadRequest, selectErr.Error())
 		} else {
@@ -871,7 +879,7 @@ func (s *Server) handleChannelTestRequest(c *gin.Context, requireBaseURL bool) {
 	if err != nil {
 		RespondJSON(c, http.StatusOK, gin.H{
 			"success":    false,
-			"error":      err.Error(),
+			"error":      channelTestAuthError(c, err),
 			"total_keys": len(apiKeys),
 		})
 		return
@@ -919,6 +927,14 @@ func (s *Server) handleChannelTestRequest(c *gin.Context, requireBaseURL bool) {
 	testResult["tested_key_index"] = keySelection.keyIndex
 	testResult["total_keys"] = len(apiKeys)
 
+	if isSkill(c) {
+		safe := gin.H{}
+		for _, field := range []string{"success", "status_code", "duration_ms", "tested_key_index", "total_keys", "cost_usd", "cooldown_action"} {
+			safe[field] = testResult[field]
+		}
+		RespondJSON(c, 200, safe)
+		return
+	}
 	RespondJSON(c, http.StatusOK, testResult)
 }
 

@@ -276,6 +276,14 @@ func (s *Server) handleListChannels(c *gin.Context) {
 		fillChannelRedirectModels(out[i].Config)
 	}
 
+	if isSkill(c) {
+		rows := make([]gin.H, 0, len(out))
+		for _, ch := range out {
+			rows = append(rows, skillChannel(ch))
+		}
+		RespondPaginated(c, 200, rows, totalCount)
+		return
+	}
 	if hasPagination {
 		RespondPaginated(c, http.StatusOK, out, totalCount)
 		return
@@ -918,7 +926,11 @@ func (s *Server) HandleCheckDuplicateChannel(c *gin.Context) {
 	RespondJSON(c, http.StatusOK, CheckDuplicateResponse{Duplicates: duplicates})
 }
 
-// 创建新渠道
+/**
+ * @brief 创建渠道及其 Key，运维身份省略启用开关时默认启用。
+ * @param c 管理请求上下文
+ * @note 创建成功后失效渠道缓存。
+ */
 func (s *Server) handleCreateChannel(c *gin.Context) {
 	var req ChannelRequest
 	if err := BindAndValidate(c, &req); err != nil {
@@ -942,6 +954,17 @@ func (s *Server) handleCreateChannel(c *gin.Context) {
 		return
 	}
 
+	if isSkill(c) {
+		configs, err := s.store.ListConfigs(c.Request.Context())
+		if err != nil {
+			RespondError(c, 500, err)
+			return
+		}
+		req.Priority = min(req.Priority, skillPriorityLimit(configs))
+		if !req.enabledSet {
+			req.Enabled = true
+		}
+	}
 	keyStrategy := strings.TrimSpace(req.KeyStrategy)
 	if keyStrategy == "" {
 		keyStrategy = model.KeyStrategySequential // 默认策略
@@ -986,6 +1009,10 @@ func (s *Server) handleCreateChannel(c *gin.Context) {
 		}
 	}
 
+	if isSkill(c) {
+		RespondJSON(c, 201, skillChannel(ChannelWithCooldown{Config: created}))
+		return
+	}
 	RespondJSON(c, http.StatusCreated, created)
 }
 
@@ -1037,6 +1064,10 @@ func (s *Server) handleGetChannel(c *gin.Context, id int64) {
 		return
 	}
 
+	if isSkill(c) {
+		RespondJSON(c, 200, skillChannel(detail))
+		return
+	}
 	RespondJSON(c, http.StatusOK, detail)
 }
 
@@ -1077,8 +1108,11 @@ func (s *Server) buildChannelDetail(ctx context.Context, cfg *model.Config, apiK
 	return detail, nil
 }
 
-// handleGetChannelKeys 获取渠道的所有 API Keys
-// GET /admin/channels/{id}/keys
+/**
+ * @brief 按身份返回编辑用 Key 或仅含掩码和运行状态的运维列表。
+ * @param c 管理请求上下文
+ * @param id 渠道编号
+ */
 func (s *Server) handleGetChannelKeys(c *gin.Context, id int64) {
 	ctx := c.Request.Context()
 	cfg, err := s.store.GetConfig(ctx, id)
@@ -1094,6 +1128,14 @@ func (s *Server) handleGetChannelKeys(c *gin.Context, id int64) {
 	apiKeys, err = channelKeysForAdmin(cfg, apiKeys)
 	if err != nil {
 		RespondError(c, http.StatusInternalServerError, err)
+		return
+	}
+	if isSkill(c) {
+		rows := make([]gin.H, 0, len(apiKeys))
+		for _, k := range apiKeys {
+			rows = append(rows, gin.H{"key_index": k.KeyIndex, "mask": strings.Replace(util.MaskAPIKey(k.APIKey), ".", "***", 1), "disabled": k.Disabled, "auto_disabled": k.AutoDisabled, "cooldown_until": k.CooldownUntil})
+		}
+		RespondJSON(c, 200, rows)
 		return
 	}
 	RespondJSON(c, http.StatusOK, apiKeys)
