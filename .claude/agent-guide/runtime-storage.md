@@ -102,7 +102,7 @@
 - GitHub Release 仅上传 ccLoad 各平台二进制和 `checksums.txt`,不再分发 `cursor-sdk-bridge-*` 旧更新器兼容附件;使用 `v4.7.3-beta.1` 旧更新器的用户需手动升级。
 - Homebrew 通过本仓库的 `Formula/ccload.rb` 安装四种 macOS/Linux Release 二进制并校验 SHA-256。工作流将 Formula 更新推送到 `master`，更新脚本拒绝版本回退。安装入口设置 `CCLOAD_CONTAINER=1`，由 `brew upgrade` 管理升级。服务工作目录为 Homebrew `var/ccload`，配置和数据保留在 Cellar 外。使用与失败恢复见 [Homebrew 部署指南](../../docs/guide/deployment.zh-CN.md#homebrew)。
 - 官方容器直接打包同一 Release 的 ccLoad Linux 二进制;Cursor SDK Bridge 在镜像构建时从 Cursor 官方下载 `bridge.lock` 锁定版本并校验 SHA-256。`CCLOAD_CONTAINER=1` 时不启动版本检查或进程内更新,`auto_update_*` 设置只读;稳定版/测试版分别通过 `latest`/`beta` 镜像标签切换
-- 非容器部署的单一更新管理器同时负责前端版本提示和可选自动应用;默认 `auto_update_channel=stable`,`preview` 同时考虑稳定版/测试版并按 SemVer 取最高版本;`auto_update_interval_hours=0` 只关闭定时检查——设置页「检测更新」按钮走 `POST /admin/update/check`(`HandleManualUpdate` → `UpdateManager.CheckNow`,互斥单飞),在任何间隔值下都执行完整检查/校验/替换流程;容器部署不注册该入口
+- 非容器部署的单一更新管理器同时负责前端版本提示和可选自动应用;默认 `auto_update_channel=stable`,`preview` 同时考虑稳定版/测试版并按 SemVer 取最高版本;`auto_update_interval_hours=0` 只关闭定时检查——设置页 `GET /admin/update/status?refresh=1` 只查版本，「立即更新」按钮走 `POST /admin/update/check`(`HandleManualUpdate` → `UpdateManager.CheckNow`,互斥单飞),在任何间隔值下都执行完整检查/校验/替换流程;容器部署不查版本，安装返回 409。显式 `CCLOAD_RELEASE_BASE_URL` 时稳定版、预览版（`releases.atom`）和下载均使用同一仓库
 
 ## 存储
 

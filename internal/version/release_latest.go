@@ -63,6 +63,12 @@ type ReleaseSource struct {
 	DownloadBaseURL string
 }
 
+/**
+ * @brief 从同一仓库派生稳定版、预览版和下载地址，避免 fork 引用原仓库的版本号
+ * @param customBaseURL 以 /releases/latest/download 结尾的发布地址
+ * @return 显式配置时只返回该发布源，空配置使用内置源
+ * @return 配置的协议、主机或后缀无效时返回错误，否则为 nil
+ */
 func releaseSources(customBaseURL string) ([]ReleaseSource, error) {
 	customBaseURL = strings.TrimRight(strings.TrimSpace(customBaseURL), "/")
 	if customBaseURL == "" {
@@ -103,7 +109,7 @@ func releaseSources(customBaseURL string) ([]ReleaseSource, error) {
 	return []ReleaseSource{{
 		Name:            "custom",
 		LatestURL:       repositoryBaseURL + "/releases/latest",
-		ReleasesURL:     githubReleasesFeedURL,
+		ReleasesURL:     repositoryBaseURL + "/releases.atom",
 		DownloadBaseURL: repositoryBaseURL + "/releases/download",
 	}}, nil
 }

@@ -119,3 +119,21 @@ func (s *Server) activeRequestCount() int {
 	// 再拿来判断服务是否空闲。
 	return len(s.concurrencySem)
 }
+
+/**
+ * @brief 返回管理端实时更新进度，按需只读查询发布信息
+ * @param c 管理员请求上下文，refresh=1 时允许查询更新源
+ * @note 不缓存安装错误及重启状态，不触发安装
+ */
+func (s *Server) HandleUpdateStatus(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	container := runningInContainer()
+	var state version.UpdateState
+	if !container && s.updateManager != nil {
+		if c.Query("refresh") == "1" {
+			s.updateManager.Preview(c.Request.Context())
+		}
+		state = s.updateManager.State()
+	}
+	RespondJSON(c, http.StatusOK, gin.H{"version": version.Version, "container": container, "state": state})
+}

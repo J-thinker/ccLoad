@@ -338,7 +338,7 @@ window.WebAuth = window.WebAuth || {
   // 获取版本信息（后端已包含新版本检测结果）
   async function fetchVersionInfo() {
     try {
-      const res = await fetch('/public/version');
+      const res = await fetch('/public/version', { cache: 'no-cache' });
       const resp = await res.json();
       versionInfo = resp.data;
       return versionInfo;
@@ -362,11 +362,20 @@ window.WebAuth = window.WebAuth || {
         badgeEl.title = t('version.hasUpdate', { version: versionInfo.latest_version });
         badgeEl.classList.add('has-update');
       } else {
-        badgeEl.title = t('version.checkUpdate');
+        badgeEl.title = t(badgeEl.target ? 'version.checkUpdate' : 'settings.updateCheck.check');
         badgeEl.classList.remove('has-update');
       }
     }
   }
+
+  /**
+   * @brief 使用管理端实时快照同步顶部版本徽标
+   * @param info 版本号及新版标记
+   */
+  window.renderVersionBadge = function (info) {
+    versionInfo = info;
+    updateVersionDisplay();
+  };
 
   // 初始化版本显示
   function initVersionDisplay() {
@@ -738,14 +747,14 @@ window.WebAuth = window.WebAuth || {
     ]);
     const loggedIn = isLoggedIn();
 
-    // 版本信息组件（点击跳转到GitHub releases页面）
+    const manageUpdates = loggedIn && visibleNavKeys.has('settings');
     const versionBadge = h('a', {
       id: 'version-badge',
       class: 'version-badge',
-      href: GITHUB_RELEASES_URL,
-      target: '_blank',
-      rel: 'noopener noreferrer',
-      title: t('version.checkUpdate')
+      ...(manageUpdates ? { href: '/web/settings.html#system-update' } : {
+        href: GITHUB_RELEASES_URL, target: '_blank', rel: 'noopener noreferrer'
+      }),
+      title: t(manageUpdates ? 'settings.updateCheck.check' : 'version.checkUpdate')
     }, [
       h('span', { id: 'version-display' }, 'v...')
     ]);
@@ -914,7 +923,8 @@ window.WebAuth = window.WebAuth || {
     injectBackground();
 
     // 初始化版本显示
-    initVersionDisplay();
+    if (activeKey !== 'settings') initVersionDisplay();
+    else updateVersionDisplay();
 
     // 启动活动请求指示器轮询
     if (isLoggedIn() && !window.isAPITokenRole()) startActiveRequestsPolling();

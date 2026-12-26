@@ -2123,6 +2123,7 @@ func (s *Server) setupWebRoutes(r *gin.Engine) {
 		admin.GET("/reasoning-auto/prompts", s.HandleReasoningPrompts)
 
 		// 手动触发完整更新流程（检查、下载、校验、替换、空闲后重启）
+		admin.GET("/update/status", s.HandleUpdateStatus)
 		admin.POST("/update/check", s.HandleManualUpdate)
 	}
 

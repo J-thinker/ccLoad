@@ -910,6 +910,11 @@ html[data-resolved-theme="dark"] .brand-flow-dots i {
 }
 
 /* 有新版本时显示小圆点 */
+.version-badge.has-update,
+#update-status[data-kind="available"] {
+  color: var(--success-600);
+}
+
 .version-badge.has-update::after {
   content: '';
   position: absolute;
@@ -4252,12 +4257,29 @@ html[data-resolved-theme="dark"] .time-range-selector {
   font-size: var(--text-sm);
 }
 
-.settings-update-channel-control {
+.settings-update {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 8px 16px;
+  padding: 8px 16px;
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+  scroll-margin-top: calc(var(--topbar-offset) + 80px);
+  overflow-wrap: anywhere;
+}
+
+.settings-update strong {
+  color: var(--color-text);
+  font-family: monospace;
+}
+
+#update-status {
+  flex: 1 1 180px;
+}
+
+#update-status[data-kind="error"] {
+  color: var(--error-600);
 }
 
 .settings-update-check-btn {
@@ -4277,7 +4299,7 @@ html[data-resolved-theme="dark"] .time-range-selector {
   border-color: var(--surface-border);
   box-shadow: none;
   opacity: 0.55;
-  cursor: wait;
+  cursor: not-allowed;
 }
 
 .settings-update-check-btn:disabled::before {

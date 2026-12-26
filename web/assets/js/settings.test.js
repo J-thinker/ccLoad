@@ -23,7 +23,7 @@ function flushAsyncWork() {
 
 async function loadSettingsPage(t, settings, inputValues, { filterModels = [], reasoningBusinessModels = [], reasoningDecisionModels = [],
   reasoningPromptLoadError = null, reasoningTemplates = reasoningTemplateFixtures, reasoningModelTemplates = { judge: ['jev'], 'other-judge': ['jev'] },
-  initialLoadError = null, extraElements = {} } = {}) {
+  initialLoadError = null, extraElements = {}, updateStatus = { version: 'v1.0.0', state: { can_apply: true, latest_version: 'v2.0.0', has_update: true } } } = {}) {
   const clickListeners = [];
   const bodyListeners = new Map();
   const multimodalModalListeners = new Map();
@@ -44,12 +44,9 @@ async function loadSettingsPage(t, settings, inputValues, { filterModels = [], r
     }
   };
   const updateButton = {
-    dataset: { action: 'check-for-updates' },
+    addEventListener(type, listener) { this.click = listener; },
     disabled: false,
     attributes: new Map(),
-    closest(selector) {
-      return selector === '[data-action="check-for-updates"]' ? this : null;
-    },
     setAttribute(name, value) {
       this.attributes.set(name, String(value));
     },
@@ -212,6 +209,10 @@ async function loadSettingsPage(t, settings, inputValues, { filterModels = [], r
   const rows = {};
   const radioGroups = new Map();
   const elements = new Map([
+    ['update-now', updateButton],
+    ['update-status', { dataset: {} }],
+    ['update-current', {}],
+    ['update-latest', {}],
     ['save-all-btn', saveButton],
     ['settings-list', settingsBody],
     ['model-multimodal-fallback-btn', multimodalFallbackButton],
@@ -553,6 +554,7 @@ async function loadSettingsPage(t, settings, inputValues, { filterModels = [], r
   global.showSuccess = (message) => { successes.push(message); };
   const skillKeys = [];
   global.fetchDataWithAuth = async (url, options) => {
+    if (url.startsWith('/admin/update/status')) return structuredClone(updateStatus);
     if (url === '/admin/skill-keys') {
       if (!options) return skillKeys;
       const key = { id: String(skillKeys.length + 1), name: JSON.parse(options.body).name, mask: 'ccskill_***abc', generated_at: 1700000000 };
@@ -760,8 +762,11 @@ async function loadSettingsPage(t, settings, inputValues, { filterModels = [], r
       });
     },
     updateButton,
+    updateStatus: elements.get('update-status'),
+    updateCurrent: elements.get('update-current'),
+    updateLatest: elements.get('update-latest'),
     clickUpdate() {
-      bodyListeners.get('click')?.({ target: updateButton });
+      updateButton.click();
     },
     setUpdateResult(result) {
       nextUpdateResult = result;
@@ -1211,29 +1216,31 @@ test('多模态回退映射保存失败时保留对话框和原持久化值', as
   assert.equal(page.multimodalApplyButton.getAttribute('aria-busy'), null);
 });
 
-test('非容器更新渠道显示手动检测按钮并触发完整更新流程', async (t) => {
-  const page = await loadSettingsPage(t, [{
-    key: 'auto_update_channel',
-    value: 'stable',
-    value_type: 'string',
-    description: ''
-  }], {
-    auto_update_channel: 'stable'
-  });
-
-  const settingRow = page.renderCalls.find(({ template, data }) => (
-    template === 'tpl-setting-row' && data.key === 'auto_update_channel'
-  ));
-  assert.ok(settingRow);
-  assert.match(settingRow.data.inputHtml, /data-action="check-for-updates"/);
-
-  page.setUpdateResult({
+test('打开设置只预览，点击后显示下载、待重启并防止重复提交', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const updateStatus = { version: 'v1.0.0', state: { has_update: true, latest_version: 'v2.0.0', can_apply: true } };
+  const page = await loadSettingsPage(t, [], {}, { updateStatus });
+  assert.equal(page.updateCurrent.textContent, 'v1.0.0');
+  assert.equal(page.updateLatest.textContent, 'v2.0.0');
+  assert.equal(page.updateStatus.textContent, 'settings.updateCheck.found');
+  assert.ok(!page.requests.some(({ url }) => url === '/admin/update/check'));
+  const result = Promise.withResolvers();
+  page.setUpdateResult(result.promise);
+  page.clickUpdate();
+  page.clickUpdate();
+  assert.equal(page.updateStatus.textContent, 'settings.updateCheck.checking');
+  updateStatus.state.updating = true;
+  updateStatus.state.checking = true;
+  t.mock.timers.tick(1000);
+  await flushAsyncWork();
+  assert.equal(page.updateStatus.textContent, 'settings.updateCheck.downloading');
+  result.resolve({
+    can_apply: true,
     has_update: true,
     latest_version: 'v2.0.0',
     pending_restart: true,
     pending_version: 'v2.0.0'
   });
-  page.clickUpdate();
   assert.equal(page.updateButton.disabled, true);
   assert.equal(page.updateButton.getAttribute('aria-busy'), 'true');
 
@@ -1242,29 +1249,41 @@ test('非容器更新渠道显示手动检测按钮并触发完整更新流程',
   const requests = page.requests.filter(({ url }) => url === '/admin/update/check');
   assert.equal(requests.length, 1);
   assert.equal(requests[0].options.method, 'POST');
-  assert.equal(page.successes.length, 1);
-  assert.equal(page.successes[0], 'settings.updateCheck.pendingRestart');
-  assert.equal(page.updateButton.disabled, false);
+  assert.equal(page.updateStatus.textContent, 'settings.updateCheck.pendingRestart');
+  assert.equal(page.updateButton.disabled, true);
   assert.equal(page.updateButton.getAttribute('aria-busy'), null);
+  updateStatus.version = 'v2.0.0';
+  updateStatus.state = { can_apply: true };
+  t.mock.timers.tick(3000);
+  await flushAsyncWork();
+  assert.equal(page.updateStatus.textContent, 'settings.updateCheck.installed');
+  assert.equal(page.updateCurrent.textContent, 'v2.0.0');
 });
 
-test('手动检测更新失败时恢复按钮并显示错误', async (t) => {
-  const page = await loadSettingsPage(t, [{
-    key: 'auto_update_channel',
-    value: 'stable',
-    value_type: 'string',
-    description: ''
-  }], {
-    auto_update_channel: 'stable'
-  });
-  page.failNextUpdate('连接中断');
-
+test('立即更新未发现新版时展示已最新并恢复按钮', async (t) => {
+  const page = await loadSettingsPage(t, [], {});
+  page.setUpdateResult({ can_apply: true, latest_version: 'v1.0.0' });
   page.clickUpdate();
   await flushAsyncWork();
+  assert.equal(page.updateStatus.textContent, 'settings.updateCheck.upToDate');
+  assert.equal(page.updateButton.disabled, false);
+});
 
-  assert.equal(page.requests.filter(({ url }) => url === '/admin/update/check').length, 1);
-  assert.equal(page.errors.length, 1);
-  assert.match(page.errors[0], /连接中断/);
+test('容器即使没有更新设置也显示原因并禁用安装', async (t) => {
+  const page = await loadSettingsPage(t, [], {}, { updateStatus: { version: 'v1.0.0', container: true, state: {} } });
+  assert.equal(page.updateStatus.textContent, 'settings.updateCheck.container');
+  assert.equal(page.updateButton.disabled, true);
+  page.clickUpdate();
+  assert.ok(!page.requests.some(({ url }) => url === '/admin/update/check'));
+});
+
+test('更新失败时恢复按钮并显示错误', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await loadSettingsPage(t, [], {});
+  page.failNextUpdate('连接中断');
+  page.clickUpdate();
+  await flushAsyncWork();
+  assert.match(page.updateStatus.textContent, /连接中断/);
   assert.equal(page.updateButton.disabled, false);
   assert.equal(page.updateButton.getAttribute('aria-busy'), null);
 });

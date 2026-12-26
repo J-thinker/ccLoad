@@ -112,6 +112,11 @@ func TestUpdateManagerReleaseSourceConfiguration(t *testing.T) {
 		})
 	})
 
+	t.Run("preview follows the configured fork", func(t *testing.T) {
+		t.Setenv("CCLOAD_RELEASE_BASE_URL", "https://mirror.example/fork/ccLoad/releases/latest/download")
+		assertUpdateManagerReleaseRequests(t, ReleaseChannelPreview, []string{"https://mirror.example/fork/ccLoad/releases.atom"})
+	})
+
 	t.Run("invalid custom base fails", func(t *testing.T) {
 		t.Setenv("CCLOAD_RELEASE_BASE_URL", "https://mirror.example/releases/download")
 		_, err := NewUpdateManager(UpdateManagerOptions{

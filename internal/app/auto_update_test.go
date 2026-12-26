@@ -53,6 +53,20 @@ func TestStartUpdateManagerContainerSkipsReleaseChecks(t *testing.T) {
 	server.SetRestartFunc(func() { restartCalls.Add(1) })
 
 	server.StartUpdateManager()
+	c, w := newTestContext(t, newRequest(http.MethodGet, "/admin/update/status?refresh=1", nil))
+	server.HandleUpdateStatus(c)
+	var status APIResponse[struct {
+		Container bool `json:"container"`
+	}]
+	mustUnmarshalJSON(t, w.Body.Bytes(), &status)
+	if !status.Data.Container {
+		t.Fatalf("container status: %s", w.Body.String())
+	}
+	c, w = newTestContext(t, newRequest(http.MethodPost, "/admin/update/check", nil))
+	server.HandleManualUpdate(c)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("container install: %d", w.Code)
+	}
 	if server.updateManager != nil {
 		t.Fatal("container runtime must not start the update manager")
 	}
@@ -91,22 +105,37 @@ func TestStartUpdateManagerDisabledMakesNoReleaseRequest(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证只读预览与手动安装共用本地 fork 发布源，替换仅发生在临时目录
+ * @param t 测试上下文
+ */
 func TestHandleManualUpdateRunsFullUpdate(t *testing.T) {
+	t.Setenv("CCLOAD_CONTAINER", "0")
 	origVersion := version.Version
 	t.Cleanup(func() { version.Version = origVersion })
 	version.Version = "v1.0.0"
 
 	application := []byte("new application")
+	var downloads atomic.Int32
+	downloading := make(chan struct{})
+	resume := make(chan struct{})
 	releaseServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/latest":
-			http.Redirect(w, r, "/caidaoli/ccLoad/releases/tag/v1.1.0", http.StatusFound)
-		case "/caidaoli/ccLoad/releases/tag/v1.1.0":
+		case "/fork/ccLoad/releases/latest":
+			http.Redirect(w, r, "/fork/ccLoad/releases/tag/v1.1.0", http.StatusFound)
+		case "/fork/ccLoad/releases/tag/v1.1.0":
 			_, _ = fmt.Fprint(w, "<html></html>")
-		case "/download/v1.1.0/checksums.txt":
+		case "/fork/ccLoad/releases/download/v1.1.0/checksums.txt":
+			downloads.Add(1)
 			sum := sha256.Sum256(application)
 			_, _ = fmt.Fprintf(w, "%x  ccload-linux-amd64\n", sum)
-		case "/download/v1.1.0/ccload-linux-amd64":
+		case "/fork/ccLoad/releases/download/v1.1.0/ccload-linux-amd64":
+			close(downloading)
+			select {
+			case <-resume:
+			case <-r.Context().Done():
+				return
+			}
 			_, _ = w.Write(application)
 		default:
 			http.NotFound(w, r)
@@ -121,14 +150,10 @@ func TestHandleManualUpdateRunsFullUpdate(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
+	t.Setenv("CCLOAD_RELEASE_BASE_URL", releaseServer.URL+"/fork/ccLoad/releases/latest/download")
 	manager, err := version.NewUpdateManager(version.UpdateManagerOptions{
-		Interval:     0,
-		ApplyUpdates: true,
-		ReleaseSources: []version.ReleaseSource{{
-			Name:            "test",
-			LatestURL:       releaseServer.URL + "/latest",
-			DownloadBaseURL: releaseServer.URL + "/download",
-		}},
+		Interval:            0,
+		ApplyUpdates:        true,
 		ExecutablePath:      executablePath,
 		GOOS:                "linux",
 		GOARCH:              "amd64",
@@ -143,7 +168,44 @@ func TestHandleManualUpdateRunsFullUpdate(t *testing.T) {
 
 	server := newTestServer(&Server{updateManager: manager, baseCtx: ctx})
 	c, w := newTestContext(t, newRequest(http.MethodPost, "/admin/update/check", nil))
-	server.HandleManualUpdate(c)
+	status := func() version.UpdateState {
+		t.Helper()
+		request, recorder := newTestContext(t, newRequest(http.MethodGet, "/admin/update/status?refresh=1", nil))
+		server.HandleUpdateStatus(request)
+		var result APIResponse[struct {
+			Version string              `json:"version"`
+			State   version.UpdateState `json:"state"`
+		}]
+		mustUnmarshalJSON(t, recorder.Body.Bytes(), &result)
+		if !result.Success || result.Data.Version != "v1.0.0" || recorder.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("status: %s", recorder.Body.String())
+		}
+		return result.Data.State
+	}
+	if state := status(); !state.CanApply || !state.HasUpdate || state.LatestVersion != "v1.1.0" || state.PendingRestart || downloads.Load() != 0 {
+		t.Fatalf("preview: %+v", state)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		server.HandleManualUpdate(c)
+	}()
+	select {
+	case <-downloading:
+	case <-done:
+		t.Fatalf("download did not start: %s", w.Body.String())
+	case <-time.After(5 * time.Second):
+		t.Fatal("download timed out")
+	}
+	state := status()
+	close(resume)
+	<-done
+	if !state.Checking || !state.Updating || state.PendingRestart {
+		t.Fatalf("downloading: %+v", state)
+	}
+	if state := status(); state.Checking || state.Updating || !state.PendingRestart {
+		t.Fatalf("pending: %+v", state)
+	}
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d, want %d, body=%s", w.Code, http.StatusOK, w.Body.String())

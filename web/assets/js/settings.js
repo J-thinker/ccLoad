@@ -3118,6 +3118,7 @@ function renderTimeoutMatrix(settingsByKey) {
  * @note 带 data-i18n 的静态文本已由 i18n.translatePage 先行更新
  */
 function refreshSettingsTranslations() {
+  renderUpdateStatus();
   for (const button of document.querySelectorAll('#settings-group-nav [data-group]')) {
     button.textContent = t(`settings.group.${button.dataset.group}`);
   }
@@ -3489,11 +3490,6 @@ function initSettingsEventDelegation() {
       openGlobalCooldownRulesModal(editGlobalRulesBtn);
       return;
     }
-    const updateCheckBtn = e.target.closest('[data-action="check-for-updates"]');
-    if (updateCheckBtn) {
-      checkForUpdates(updateCheckBtn);
-      return;
-    }
     const resetBtn = e.target.closest('.setting-reset-btn');
     if (resetBtn) {
       resetSetting(resetBtn.dataset.key);
@@ -3509,25 +3505,119 @@ function initSettingsEventDelegation() {
   list.addEventListener('change', onEdit);
 }
 
-// 手动触发完整更新流程：检查、下载、校验、替换，之后由服务端等待空闲重启。
-async function checkForUpdates(button) {
-  if (button.disabled) return;
-  button.disabled = true;
-  button.setAttribute?.('aria-busy', 'true');
-  try {
-    const result = await fetchDataWithAuth('/admin/update/check', { method: 'POST' });
-    if (result.pending_restart) {
-      showSuccess(t('settings.updateCheck.pendingRestart', { version: result.pending_version }));
-    } else if (result.has_update) {
-      showSuccess(t('settings.updateCheck.found', { version: result.latest_version }));
-    } else {
-      showSuccess(t('settings.updateCheck.upToDate', { version: result.latest_version }));
+/**
+ * @brief 设置页更新快照；安装请求与只读轮询共享同一展示状态
+ */
+let updateInfo = { state: { checking: true } };
+/**
+ * @brief 当前安装请求未结束时禁止重复提交
+ */
+let installing = false;
+/**
+ * @brief 轮询代次，避免迟到的状态覆盖安装结果
+ */
+let updatePoll = null;
+
+/**
+ * @brief 按实际安装阶段显示反馈，错误文本只写入 textContent
+ */
+function renderUpdateStatus() {
+  const { version, container, state, error } = updateInfo;
+  const button = document.getElementById('update-now');
+  const status = document.getElementById('update-status');
+  const busy = installing || state.checking || state.updating;
+  button.disabled = Boolean(busy || state.pending_restart || container || state.can_apply === false);
+  if (busy) button.setAttribute('aria-busy', 'true');
+  else button.removeAttribute('aria-busy');
+  if (version) {
+    document.getElementById('update-current').textContent = version;
+    window.renderVersionBadge?.({ version, ...state });
+  }
+  document.getElementById('update-latest').textContent = state.latest_version || '—';
+  const reason = error || state.last_error;
+  status.dataset.kind = reason ? 'error' : state.has_update ? 'available' : '';
+  if (container) status.textContent = t('settings.updateCheck.container');
+  else if (error) status.textContent = `${t('settings.updateCheck.failed')}: ${error}`;
+  else if (state.pending_restart) status.textContent = t('settings.updateCheck.pendingRestart', { version: state.pending_version });
+  else if (state.updating) status.textContent = t('settings.updateCheck.downloading');
+  else if (reason) status.textContent = `${t(busy ? 'settings.updateCheck.retrying' : 'settings.updateCheck.failed')}: ${reason}`;
+  else if (busy) status.textContent = t('settings.updateCheck.checking');
+  else if (!state.can_apply) status.textContent = t('settings.updateCheck.unavailable');
+  else if (state.has_update) status.textContent = t('settings.updateCheck.found');
+  else if (updateInfo.installed) status.textContent = t('settings.updateCheck.installed');
+  else status.textContent = state.latest_version ? t('settings.updateCheck.upToDate') : '';
+}
+
+/**
+ * @brief 仅在安装、检查或等待重启时连续读取快照，重启断连时短暂重试
+ * @param failures 连续读取失败次数
+ */
+function pollUpdateStatus(failures = 0) {
+  clearTimeout(updatePoll);
+  const timer = setTimeout(async () => {
+    try {
+      const info = await fetchDataWithAuth('/admin/update/status');
+      if (timer !== updatePoll) return;
+      const changed = updateInfo.version && info.version !== updateInfo.version;
+      if (changed) info.installed = true;
+      if (!changed && !info.state.checking && !info.state.pending_restart && !info.state.last_error) {
+        info.error = updateInfo.error;
+      }
+      updateInfo = info;
+      renderUpdateStatus();
+      if (installing || info.state.checking || info.state.pending_restart) pollUpdateStatus();
+    } catch (err) {
+      if (timer !== updatePoll) return;
+      if (failures < 5 || installing) pollUpdateStatus(failures + 1);
+      else {
+        updateInfo.error = err.message;
+        renderUpdateStatus();
+      }
     }
+  }, updateInfo.state.pending_restart ? 3000 : 1000);
+  updatePoll = timer;
+}
+
+/**
+ * @brief 进入设置页只查发布元数据，不触发安装
+ */
+async function initUpdateStatus() {
+  document.getElementById('update-now').addEventListener('click', checkForUpdates);
+  updateInfo.version = document.getElementById('update-current').textContent;
+  renderUpdateStatus();
+  try {
+    updateInfo = await fetchDataWithAuth('/admin/update/status?refresh=1');
+    if (updateInfo.state.checking || updateInfo.state.pending_restart) pollUpdateStatus();
   } catch (err) {
-    showError(t('settings.updateCheck.failed') + ': ' + err.message);
+    updateInfo = { version: updateInfo.version, state: {}, error: err.message };
+  }
+  renderUpdateStatus();
+}
+
+/**
+ * @brief 手动执行完整更新；请求断开时只核对进度，不重复安装
+ */
+async function checkForUpdates() {
+  if (document.getElementById('update-now').disabled) return;
+  installing = true;
+  updateInfo.installed = false;
+  updateInfo.error = '';
+  updateInfo.state.last_error = '';
+  renderUpdateStatus();
+  pollUpdateStatus();
+  try {
+    const state = await fetchDataWithAuth('/admin/update/check', { method: 'POST' });
+    updateInfo.state = state;
+  } catch (err) {
+    updateInfo.error = err.message;
+    updateInfo.state.checking = false;
+    updateInfo.state.updating = false;
   } finally {
-    button.disabled = false;
-    button.removeAttribute?.('aria-busy');
+    installing = false;
+    clearTimeout(updatePoll);
+    updatePoll = null;
+    renderUpdateStatus();
+    if (updateInfo.state.checking || updateInfo.state.pending_restart || updateInfo.error) pollUpdateStatus();
   }
 }
 
@@ -3563,16 +3653,6 @@ function renderInput(setting) {
       <select id="${safeKey}" class="settings-input settings-input--select">
         ${optionsHtml}
       </select>`;
-    // 更新渠道旁提供手动检测按钮（容器版后端不返回该配置项）。
-    if (setting.key === 'auto_update_channel') {
-      return `
-        <div class="settings-update-channel-control">
-          ${selectHtml}
-          <button type="button" class="btn btn-secondary settings-update-check-btn" data-action="check-for-updates" data-i18n="settings.updateCheck.check">
-            ${escapeHtml(t('settings.updateCheck.check'))}
-          </button>
-        </div>`;
-    }
     return selectHtml;
   }
 
@@ -3854,6 +3934,7 @@ window.initPageBootstrap({
   topbarKey: 'settings',
   run: () => {
     bindSettingsPageActions();
+    initUpdateStatus();
     bindAdminAPIKey();
     bindSkillKeys();
     bindAdminTOTP();

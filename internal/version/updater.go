@@ -33,8 +33,12 @@ const (
 
 var gitDescribeVersionPattern = regexp.MustCompile(`^(v?[0-9]+\.[0-9]+\.[0-9]+)-([0-9]+)-g([0-9a-fA-F]+)$`)
 
-// UpdateState exposes release discovery and application state.
+/**
+ * @brief 管理端可读取的版本发现与安装快照
+ */
 type UpdateState struct {
+	Checking       bool      `json:"checking"`  ///< 包含重试等待在内的检查周期
+	CanApply       bool      `json:"can_apply"` ///< 当前构建及平台支持进程内更新
 	HasUpdate      bool      `json:"has_update"`
 	LatestVersion  string    `json:"latest_version"`
 	ReleaseURL     string    `json:"release_url"`
@@ -140,7 +144,9 @@ func NewUpdateManager(opts UpdateManagerOptions) (*UpdateManager, error) {
 		}
 	}
 
+	_, supported := releaseAssetName(opts.GOOS, opts.GOARCH)
 	return &UpdateManager{
+		state:               UpdateState{CanApply: opts.ApplyUpdates && supported && !developmentVersion()},
 		interval:            opts.Interval,
 		channel:             opts.Channel,
 		applyUpdates:        opts.ApplyUpdates,
@@ -160,7 +166,7 @@ func NewUpdateManager(opts UpdateManagerOptions) (*UpdateManager, error) {
 func (u *UpdateManager) Run(ctx context.Context) {
 	defer u.wg.Wait()
 
-	if strings.EqualFold(strings.TrimSpace(Version), "dev") || strings.TrimSpace(Version) == "" {
+	if developmentVersion() {
 		log.Printf("[UpdateManager] disabled for development version %q", Version)
 		return
 	}
@@ -190,9 +196,55 @@ func (u *UpdateManager) State() UpdateState {
 	return u.state
 }
 
-// CheckNow runs one complete release check, including download, verification,
-// replacement, and the existing idle-restart flow when an update is available.
-// A zero interval is supported for callers that expose only manual updates.
+/**
+ * @brief 判断是否为无发布版本号的开发构建
+ * @return 开发构建为 true，不访问更新源
+ */
+func developmentVersion() bool {
+	return strings.EqualFold(strings.TrimSpace(Version), "dev") || strings.TrimSpace(Version) == ""
+}
+
+/**
+ * @brief 设置页只刷新发布元数据，不下载或替换程序
+ * @param ctx 请求取消时停止查询
+ * @note 与安装共用互斥锁；已有检查、待重启或五分钟内查过时复用快照
+ */
+func (u *UpdateManager) Preview(ctx context.Context) {
+	if developmentVersion() || !u.checkMu.TryLock() {
+		return
+	}
+	defer u.checkMu.Unlock()
+	state := u.State()
+	if state.PendingRestart || time.Since(state.LastCheck) < 5*time.Minute {
+		return
+	}
+	u.setChecking(true)
+	defer u.setChecking(false)
+	if _, err := u.discover(ctx); err != nil && ctx.Err() == nil {
+		u.recordUpdateError(err)
+	}
+}
+
+/**
+ * @brief 标记检查周期，供管理端区分空闲和等待重试
+ * @param checking 是否正在检查
+ * @note 持有 checkMu 时调用
+ */
+func (u *UpdateManager) setChecking(checking bool) {
+	u.mu.Lock()
+	u.state.Checking = checking
+	if checking {
+		u.state.LastError = ""
+	}
+	u.mu.Unlock()
+}
+
+/**
+ * @brief 串行执行检查、下载、校验、替换并安排空闲重启
+ * @param ctx 取消时中止网络请求与重试
+ * @return 管理器不可用、开发构建或更新失败时返回错误，成功为 nil
+ * @note 与定时检查和预览互斥，间隔为零也允许手动安装
+ */
 func (u *UpdateManager) CheckNow(ctx context.Context) error {
 	if u == nil {
 		return errors.New("update manager is nil")
@@ -201,7 +253,7 @@ func (u *UpdateManager) CheckNow(ctx context.Context) error {
 	u.checkMu.Lock()
 	defer u.checkMu.Unlock()
 
-	if strings.EqualFold(strings.TrimSpace(Version), "dev") || strings.TrimSpace(Version) == "" {
+	if developmentVersion() {
 		return fmt.Errorf("version updates are disabled for development version %q", Version)
 	}
 	if u.applyUpdates {
@@ -211,6 +263,8 @@ func (u *UpdateManager) CheckNow(ctx context.Context) error {
 		}
 	}
 
+	u.setChecking(true)
+	defer u.setChecking(false)
 	return u.checkNowLocked(ctx)
 }
 
@@ -300,10 +354,17 @@ func isRetryableUpdateError(err error) bool {
 	}
 }
 
-func (u *UpdateManager) updateOnce(ctx context.Context) error {
+/**
+ * @brief 按生效渠道查询并记录发布版本
+ * @param ctx 取消时停止查询
+ * @return 选中的发布信息，失败时为零值
+ * @return 查询失败时返回源错误，成功为 nil
+ * @note 调用方持有 checkMu
+ */
+func (u *UpdateManager) discover(ctx context.Context) (GitHubRelease, error) {
 	release, err := resolveLatestRelease(ctx, u.client, u.releaseSources, u.channel)
 	if err != nil {
-		return err
+		return GitHubRelease{}, err
 	}
 
 	u.mu.Lock()
@@ -317,6 +378,20 @@ func (u *UpdateManager) updateOnce(ctx context.Context) error {
 
 	if compareSemanticVersions(release.TagName, Version) > 0 && previousLatest != release.TagName {
 		log.Printf("[UpdateManager] new version available: %s -> %s", Version, release.TagName)
+	}
+	return release, nil
+}
+
+/**
+ * @brief 查询发布版本并按策略安装更新
+ * @param ctx 取消时停止下载和等待重启
+ * @return 查询或安装失败时返回错误，无需更新或安装成功为 nil
+ * @note 调用方串行执行，安装成功后启动空闲重启等待器
+ */
+func (u *UpdateManager) updateOnce(ctx context.Context) error {
+	release, err := u.discover(ctx)
+	if err != nil {
+		return err
 	}
 	if !u.applyUpdates || compareSemanticVersions(release.TagName, u.baselineVersion()) <= 0 {
 		return nil

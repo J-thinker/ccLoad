@@ -38,6 +38,13 @@
           </button>
         </header>
 
+        <div id="system-update" class="glass-card settings-update mb-4">
+          <span><span data-i18n="settings.updateCheck.current">当前版本</span> <strong id="update-current">__VERSION__</strong></span>
+          <span><span data-i18n="settings.updateCheck.latest">最新版本</span> <strong id="update-latest">—</strong></span>
+          <span id="update-status" role="status"></span>
+          <button id="update-now" type="button" class="btn btn-secondary settings-update-check-btn" disabled data-i18n="settings.updateCheck.check">立即更新</button>
+        </div>
+
         <div class="settings-layout">
           <aside class="settings-sidebar">
             <input type="search" id="settings-search" class="form-input settings-search" autocomplete="off"
