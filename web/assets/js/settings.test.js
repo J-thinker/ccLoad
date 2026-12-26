@@ -483,6 +483,7 @@ async function loadSettingsPage(t, settings, inputValues, { filterModels = [], r
     addEventListener() {},
     matchMedia: () => ({ matches: false, addEventListener() {} }),
     t(key, params = {}) {
+      if (key === 'settings.adminKey.generatedAt') return `生成于 ${params.time}`;
       if (key === 'settings.msg.confirmSave') return confirmMessage;
       if (key === 'settings.msg.confirmSaveHot') return confirmHotMessage;
       if (key === 'settings.msg.invalidValue') return `请检查 ${params.name}：${params.reason}`;
@@ -551,7 +552,11 @@ async function loadSettingsPage(t, settings, inputValues, { filterModels = [], r
   global.showError = (error) => { errors.push(error); };
   global.showSuccess = (message) => { successes.push(message); };
   global.fetchDataWithAuth = async (url, options) => {
-    if (url === "/admin/api-key") return options.method === "POST" ? { enabled: true, key: "test-secret" } : { enabled: false };
+    if (url === '/admin/api-key') {
+      return options.method === 'POST'
+        ? { enabled: true, key: 'test-secret', mask: 'tes***ret', generated_at: 1700000000 }
+        : { enabled: false };
+    }
     requests.push({ url, options });
     if (url.startsWith('/admin/model-pricing?')) {
       return new Promise((resolve) => {
@@ -2573,11 +2578,13 @@ test('管理密钥仅生成时显示，关闭清空，轮换与吊销需确认',
   const rotate = extraElements['admin-key-rotate'];
   const revoke = extraElements['admin-key-revoke'];
   const value = extraElements['admin-key-value'];
+  const status = extraElements['admin-key-status'];
   assert.equal(revoke.hidden, true);
   await rotate.onclick();
   assert.equal(value.value, 'test-secret');
   extraElements['admin-key-dismiss'].onclick();
   assert.equal(value.value, '');
+  assert.equal(status.textContent, `common.enabled · tes***ret · 生成于 ${new Date(1700000000000).toLocaleString('zh-CN')}`);
   await rotate.onclick();
   assert.equal(value.value, '');
   await revoke.onclick();
@@ -2586,5 +2593,6 @@ test('管理密钥仅生成时显示，关闭清空，轮换与吊销需确认',
   page.setAllowSave(true);
   await revoke.onclick();
   assert.equal(revoke.hidden, true);
+  assert.equal(status.textContent, 'common.disabled');
   assert.equal(page.hasUnsavedChanges(), false);
 });

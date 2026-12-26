@@ -3167,7 +3167,12 @@ function bindAdminAPIKey() {
       clear();
       const data = await fetchDataWithAuth('/admin/api-key', { method });
       enabled = data.enabled;
-      status.textContent = t(enabled ? 'common.enabled' : 'common.disabled');
+      const details = [t(enabled ? 'common.enabled' : 'common.disabled')];
+      if (enabled && data.mask) details.push(data.mask);
+      if (enabled && data.generated_at > 0) {
+        details.push(t('settings.adminKey.generatedAt', { time: formatRuntimeTimestamp(data.generated_at * 1000) }));
+      }
+      status.textContent = details.join(' · ');
       rotate.textContent = t(enabled ? 'settings.adminKey.rotate' : 'settings.adminKey.generate');
       revoke.hidden = !enabled;
       if (data.key) {
