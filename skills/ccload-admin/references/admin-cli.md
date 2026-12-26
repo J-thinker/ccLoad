@@ -6,15 +6,15 @@
 
 ```bash
 export CCLOAD_BASE_URL='http://127.0.0.1:8080'
-read -rs -p 'Admin API Key: ' CCLOAD_ADMIN_API_KEY; echo
-export CCLOAD_ADMIN_API_KEY
+read -rs -p 'Skill API Key: ' CCLOAD_SKILL_API_KEY; echo
+export CCLOAD_SKILL_API_KEY
 node scripts/ccload-admin.js --help
 node scripts/ccload-admin.js channels list --limit 1
 ```
 
-管理员网页登录 → 设置 → 功能模块 → **Admin API Key**。首次点「生成」，已有密钥点「轮换」，立即复制并更新调用端环境；旧值立即失效，不需要重启。明文关闭后无法找回，遗失需轮换。「吊销」后所有使用该 Key 的调用失效。确认新环境 `channels list` 成功，旧环境返回 401。
+管理员网页登录 → 设置 → 功能模块 → **Skill API Key**，按使用方命名并生成，立即复制。密钥不自动过期；轮换时先生成新密钥，验证后单独吊销旧密钥。`CCLOAD_SKILL_API_KEY` 优先于兼容变量 `CCLOAD_ADMIN_API_KEY`，请求失败不回退。权限取决于密钥本身，不取决于变量名。
 
-CLI 只发 `X-Admin-API-Key`，不跟随重定向。`GET /admin/api-key`（状态）、`POST`（生成或替换）、`DELETE`（吊销）仅接受管理员 Web 会话。此密钥不是 `CCLOAD_PASS`，也不是代理 API Token。
+CLI 只发 `X-Admin-API-Key`，不跟随重定向。管理 `/admin/api-key` 与 `/admin/skill-keys` 只接受管理员网页会话。下列命令中 `usage`、`priority`、`move`、`groups update/delete`、`import-oauth` 和 `export` 仅管理员可用。Skill Key 不可读取原始错误、上游凭据或编辑器配置。
 
 ## 质量巡检
 
@@ -73,20 +73,23 @@ node scripts/ccload-admin.js channels restore-keys --ids 12
   "api_keys": [{"api_key": "sk-example-a"}, {"api_key": "sk-example-b"}],
   "models": [{"model": "gpt-4o"}, {"model": "gpt-4o-mini"}],
   "priority": 80,
-  "enabled": false
+  "enabled": true
 }
 ```
 
 ```bash
 node scripts/ccload-admin.js channels create --file channel.json
+node scripts/ccload-admin.js channels keys 12
+node scripts/ccload-admin.js channels append-keys 12 --file keys.txt
 node scripts/ccload-admin.js channels import-keys --file keys.txt --prefix east --url https://api.openai.com --models gpt-4o,gpt-4o-mini
 node scripts/ccload-admin.js channels import-csv --file channels.csv
 node scripts/ccload-admin.js channels import-oauth --provider codex --file a.json --file b.json
 node scripts/ccload-admin.js channels export --ids 12,15 --file backup.csv
 ```
 
+- Skill Key 新建渠道默认启用，优先级封顶为当前最高值（空库 0）。`keys` 查看 Key 索引和状态，`append-keys` 给已有 API Key 渠道追加，不改旧 Key。
 - `keys.txt` 每行一个裸 Key，无表头。复用网页粘贴导入，每行创建一个渠道 `east-1`、`east-2`，不覆盖同名渠道或重复 URL + Key。要把多个 Key 放入**同一渠道**，用上述 `create`。
-- `import-csv` 走完整 CSV 导入，**可更新同名渠道**，不是只追加。优先使用本服务导出的模板。最小示例（`urls` 是 CSV 转义后的 JSON 数组）：
+- `import-csv` 使用 Skill Key 时只新增 API Key 渠道，跳过同名行；管理员 Key 仍可更新同名渠道。优先使用本服务导出的模板。最小示例（`urls` 是 CSV 转义后的 JSON 数组）：
 
 ```csv
 name,api_key,urls,models,group_name

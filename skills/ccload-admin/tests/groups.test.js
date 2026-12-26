@@ -36,3 +36,33 @@ test('groups create, update and delete send only the requested fields', async t 
     ['DELETE', '/admin/channel-groups/3', undefined]
   ]);
 });
+
+test('skill key takes precedence, append is insert-only and export never retries as admin', async t => {
+  const fs = require('node:fs');
+  const dir = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'ccload-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const requests = [];
+  const server = createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    requests.push([req.headers['x-admin-api-key'], req.method, req.url, body]);
+    if (req.url.endsWith('/export')) res.writeHead(403).end('{}');
+    else res.end(JSON.stringify({ success: true, data: req.method === 'POST' ? { added: 2 } : [{ key_index: 0, mask: 'sk-***abc', api_key: 'hidden' }] }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const env = { ...process.env, CCLOAD_BASE_URL: `http://127.0.0.1:${server.address().port}`, CCLOAD_ADMIN_API_KEY: 'admin', CCLOAD_SKILL_API_KEY: 'skill' };
+  const run = (...args) => promisify(execFile)(process.execPath, [require.resolve('../scripts/ccload-admin.js'), 'channels', ...args], { env, cwd: dir });
+  fs.writeFileSync(`${dir}/keys.txt`, 'first\n\nsecond\r\n');
+  await run('append-keys', '12', '--file', 'keys.txt');
+  const { stdout } = await run('keys', '12');
+  assert.deepEqual(JSON.parse(stdout), [{ key_index: 0, mask: 'sk-***abc' }]);
+  await assert.rejects(run('export', '--file', 'out.csv'), /Skill API Keys cannot export/);
+  assert.equal(fs.existsSync(`${dir}/out.csv`), false);
+  assert.deepEqual(requests, [
+    ['skill', 'POST', '/admin/channels/12/keys', '{"api_keys":["first","second"]}'],
+    ['skill', 'GET', '/admin/channels/12/keys', ''],
+    ['skill', 'GET', '/admin/channels/export', '']
+  ]);
+});

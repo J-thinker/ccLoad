@@ -15,6 +15,8 @@ const commands = {
   'channels expiry': { optional: ['group-id'] },
   'channels stats': { optional: ['channel-id', 'range', 'model'] },
   'channels errors': { optional: ['channel-id', 'range', 'model', 'status-code', 'limit', 'offset'] },
+  'channels keys': { id: true },
+  'channels append-keys': { id: true, required: ['file'] },
   'channels usage': { id: true },
   'channels test': { id: true, required: ['model'], optional: ['protocol', 'key-index'] },
   'channels enable': { required: ['ids'] },
@@ -65,9 +67,10 @@ function integer(raw, min = 0) {
  * @return ccLoad 响应信封或 CSV 字节
  */
 async function request(route, body, method = body ? 'POST' : 'GET') {
-  const { CCLOAD_BASE_URL: base, CCLOAD_ADMIN_API_KEY: key } = process.env;
-  if (!base || !key) throw Error('Set CCLOAD_BASE_URL and CCLOAD_ADMIN_API_KEY');
-  if (/[^!-~]/.test(key)) throw Error('Invalid CCLOAD_ADMIN_API_KEY');
+  const { CCLOAD_BASE_URL: base, CCLOAD_SKILL_API_KEY: skillKey, CCLOAD_ADMIN_API_KEY: adminKey } = process.env;
+  const key = skillKey || adminKey;
+  if (!base || !key) throw Error('Set CCLOAD_BASE_URL and CCLOAD_SKILL_API_KEY (or CCLOAD_ADMIN_API_KEY)');
+  if (/[^!-~]/.test(key)) throw Error('Invalid API key');
   const url = new URL(base);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw Error('Invalid CCLOAD_BASE_URL');
   const headers = { 'X-Admin-API-Key': key };
@@ -83,6 +86,9 @@ async function request(route, body, method = body ? 'POST' : 'GET') {
   }
   const result = await res.json().catch(() => null);
   if (!res.ok || result?.success !== true) {
+    if (res.status === 403 && route.startsWith('/admin/channels/export')) {
+      throw Error('HTTP 403: Skill API Keys cannot export channels or credentials');
+    }
     if (route.startsWith('/admin/channels/import') && result?.data?.rows) return result;
     throw Error(`HTTP ${res.status}: ${result?.error || 'unexpected response'}`);
   }
@@ -322,6 +328,15 @@ async function main() {
       const { data, count } = await request(`/dashboard/logs?${query}`);
       const errors = (data || []).filter(r => r.status_code < 200 || r.status_code >= 300);
       return { total_logs: count, scanned: data?.length || 0, errors: errors.map(r => pick(r, 'id time channel_id channel_name log_source model status_code message')) };
+    }
+    case 'channels keys': {
+      const { data } = await request(`${channels}/${id}/keys`);
+      return data.map(k => pick(k, 'key_index mask disabled auto_disabled cooldown_until'));
+    }
+    case 'channels append-keys': {
+      const keys = fs.readFileSync(o.file, 'utf8').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+      if (!keys.length) throw Error('Empty keys file');
+      return (await request(`${channels}/${id}/keys`, { api_keys: keys })).data;
     }
     case 'channels usage': return (await request(`${channels}/${id}/oauth-usage`, {})).data;
     case 'channels test': {
