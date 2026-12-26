@@ -551,7 +551,18 @@ async function loadSettingsPage(t, settings, inputValues, { filterModels = [], r
   global.escapeHtml = (value) => String(value);
   global.showError = (error) => { errors.push(error); };
   global.showSuccess = (message) => { successes.push(message); };
+  const skillKeys = [];
   global.fetchDataWithAuth = async (url, options) => {
+    if (url === '/admin/skill-keys') {
+      if (!options) return skillKeys;
+      const key = { id: String(skillKeys.length + 1), name: JSON.parse(options.body).name, mask: 'ccskill_***abc', generated_at: 1700000000 };
+      skillKeys.push(key);
+      return { ...key, key: 'only-once' };
+    }
+    if (url.startsWith('/admin/skill-keys/') && options.method === 'DELETE') {
+      requests.push({ url, options });
+      return { ok: true };
+    }
     if (url === '/admin/api-key') {
       return options.method === 'POST'
         ? { enabled: true, key: 'test-secret', mask: 'tes***ret', generated_at: 1700000000 }
@@ -2594,5 +2605,39 @@ test('管理密钥仅生成时显示，关闭清空，轮换与吊销需确认',
   await revoke.onclick();
   assert.equal(revoke.hidden, true);
   assert.equal(status.textContent, 'common.disabled');
+  assert.equal(page.hasUnsavedChanges(), false);
+});
+
+test('运维密钥按名称生成，列表不展示明文，吊销只影响对应行', async t => {
+  const extraElements = Object.fromEntries(['generate', 'name', 'result', 'value', 'copy', 'dismiss']
+    .map(name => [`skill-key-${name}`, { value: '', dataset: {}, select() {} }]));
+  const rows = [];
+  extraElements['skill-key-list'] = {
+    replaceChildren() { rows.length = 0; },
+    append(row) {
+      row.remove = () => rows.splice(rows.indexOf(row), 1);
+      rows.push(row);
+    }
+  };
+  const page = await loadSettingsPage(t, [], {}, { extraElements });
+  const name = extraElements['skill-key-name'];
+  const generate = extraElements['skill-key-generate'];
+  const value = extraElements['skill-key-value'];
+  assert.equal(generate.disabled, true);
+  for (const label of ['audit', 'repair']) {
+    name.value = label;
+    name.oninput();
+    await generate.onclick();
+    assert.equal(value.value, 'only-once');
+    assert.match(rows.at(-1).textContent, new RegExp(`${label} · ccskill_`));
+    assert.doesNotMatch(rows.at(-1).textContent, /only-once/);
+  }
+  page.setAllowSave(true);
+  await rows[0].children[1].onclick();
+  assert.equal(rows.length, 1);
+  assert.match(rows[0].textContent, /repair/);
+  assert.equal(value.value, 'only-once');
+  extraElements['skill-key-dismiss'].onclick();
+  assert.equal(value.value, '');
   assert.equal(page.hasUnsavedChanges(), false);
 });

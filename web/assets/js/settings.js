@@ -3143,6 +3143,32 @@ function refreshSettingsTranslations() {
 }
 
 /**
+ * @brief 两种密钥共用一次性展示区的复制和清除行为。
+ * @param prefix 控件前缀
+ * @param result 展示区
+ * @param value 只读明文输入框
+ * @return 清除明文并隐藏展示区的操作。
+ */
+function bindKeyResult(prefix, result, value) {
+  const clear = () => {
+    value.value = '';
+    result.hidden = true;
+  };
+  document.getElementById(`${prefix}-key-dismiss`).onclick = clear;
+  document.getElementById(`${prefix}-key-copy`).onclick = async () => {
+    try {
+      await window.copyToClipboard(value.value);
+      window.showNotification(t('tokens.msg.copySuccess'), 'success');
+    } catch {
+      value.select();
+      window.showNotification(t('settings.adminKey.manual'), 'error');
+    }
+  };
+  window.addEventListener('pagehide', clear);
+  return clear;
+}
+
+/**
  * @brief 独立管理自动化密钥；不进入设置草稿，离开页面或关闭后清除明文。
  */
 function bindAdminAPIKey() {
@@ -3153,10 +3179,7 @@ function bindAdminAPIKey() {
   const result = document.getElementById('admin-key-result');
   const value = document.getElementById('admin-key-value');
   let enabled = null;
-  const clear = () => {
-    value.value = '';
-    result.hidden = true;
-  };
+  const clear = bindKeyResult('admin', result, value);
   const update = async (method) => {
     rotate.disabled = revoke.disabled = true;
     try {
@@ -3191,17 +3214,74 @@ function bindAdminAPIKey() {
   };
   rotate.onclick = () => update(enabled === null ? 'GET' : 'POST');
   revoke.onclick = () => update('DELETE');
-  document.getElementById('admin-key-dismiss').onclick = clear;
-  document.getElementById('admin-key-copy').onclick = async () => {
-    try {
-      await window.copyToClipboard(value.value);
-      window.showNotification(t('tokens.msg.copySuccess'), 'success');
-    } catch {
-      value.select();
-      window.showNotification(t('settings.adminKey.manual'), 'error');
+  update('GET');
+}
+
+/**
+ * @brief 单独管理运维密钥，列表仅保留公开元数据，明文只进入临时输入框。
+ */
+function bindSkillKeys() {
+  const generate = document.getElementById('skill-key-generate');
+  if (!generate) return;
+  const name = document.getElementById('skill-key-name');
+  const list = document.getElementById('skill-key-list');
+  const result = document.getElementById('skill-key-result');
+  const value = document.getElementById('skill-key-value');
+  const path = '/admin/skill-keys';
+  const clear = bindKeyResult('skill', result, value);
+  const render = keys => {
+    list.replaceChildren();
+    for (const key of keys) {
+      const row = document.createElement('div');
+      const label = document.createElement('span');
+      label.className = 'settings-feature-summary';
+      label.textContent = [key.name, key.mask,
+        t('settings.adminKey.generatedAt', { time: formatRuntimeTimestamp(key.generated_at * 1000) }),
+        key.last_used_at ? t('settings.skillKey.lastUsed', { time: formatRuntimeTimestamp(key.last_used_at * 1000) }) : t('settings.skillKey.never')
+      ].join(' · ');
+      const revoke = document.createElement('button');
+      revoke.type = 'button';
+      revoke.className = 'btn btn-danger btn-sm';
+      revoke.textContent = t('settings.adminKey.revoke');
+      revoke.onclick = async () => {
+        if (!await window.showConfirm({ title: key.mask, message: t('settings.adminKey.confirm'), confirmText: revoke.textContent })) return;
+        revoke.disabled = true;
+        try {
+          await fetchDataWithAuth(`${path}/${key.id}`, { method: 'DELETE' });
+          if (result.dataset.id === key.id) clear();
+          row.remove();
+        } catch (err) {
+          window.showNotification(err.message, 'error');
+          revoke.disabled = false;
+        }
+      };
+      row.append(label, revoke);
+      list.append(row);
     }
   };
-  window.addEventListener('pagehide', clear);
+  const update = async method => {
+    name.disabled = generate.disabled = true;
+    try {
+      if (method === 'POST') {
+        const data = await fetchDataWithAuth(path, {
+          method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name.value.trim() })
+        });
+        name.value = '';
+        value.value = data.key;
+        result.dataset.id = data.id;
+        result.hidden = false;
+        value.select();
+      }
+      render(await fetchDataWithAuth(path));
+    } catch (err) {
+      window.showNotification(err.message, 'error');
+    } finally {
+      name.disabled = false;
+      generate.disabled = !name.value.trim();
+    }
+  };
+  name.oninput = () => { generate.disabled = !name.value.trim(); };
+  generate.onclick = () => update('POST');
   update('GET');
 }
 
@@ -3775,6 +3855,7 @@ window.initPageBootstrap({
   run: () => {
     bindSettingsPageActions();
     bindAdminAPIKey();
+    bindSkillKeys();
     bindAdminTOTP();
     document.getElementById('revoke-sessions')?.addEventListener('click', async () => {
       if (!await window.showConfirm({ message: t('settings.sessions.confirm') })) return;

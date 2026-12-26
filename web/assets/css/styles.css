@@ -9899,10 +9899,33 @@ body.web-hide-channels .chart-card--channel {
   display: none;
 }
 
+.skill-key-card {
+  grid-column: 1 / -1;
+}
+
+.skill-key-create,
+#skill-key-list > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-block: var(--space-1);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.skill-key-create input {
+  min-width: 0;
+  flex: 1;
+}
+
+#skill-key-list,
+#skill-key-result,
 #admin-key-result {
   width: 100%;
 }
 
+#skill-key-value,
 #admin-key-value {
   margin-bottom: var(--space-2);
 }

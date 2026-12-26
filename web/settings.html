@@ -100,6 +100,21 @@
                     <button type="button" class="btn btn-secondary btn-sm" id="admin-key-dismiss" data-i18n="common.close">关闭</button>
                   </div>
                 </section>
+                <section class="settings-feature-card admin-key-card skill-key-card" data-key="skill_api_keys" aria-label="Skill API Key">
+                  <span class="settings-feature-name">Skill API Key</span>
+                  <span class="settings-feature-desc" data-i18n="settings.skillKey.hint">仅用于渠道巡检和维护，完整密钥仅显示一次。</span>
+                  <div class="skill-key-create">
+                    <label for="skill-key-name" data-i18n="settings.skillKey.name">名称</label>
+                    <input id="skill-key-name" class="form-input" maxlength="100" autocomplete="off">
+                    <button type="button" class="btn btn-secondary btn-sm" id="skill-key-generate" data-i18n="settings.adminKey.generate" disabled>生成</button>
+                  </div>
+                  <div id="skill-key-result" hidden>
+                    <input id="skill-key-value" class="form-input" readonly autocomplete="off" aria-label="Skill API Key">
+                    <button type="button" class="btn btn-secondary btn-sm" id="skill-key-copy" data-i18n="common.copy">复制</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="skill-key-dismiss" data-i18n="common.close">关闭</button>
+                  </div>
+                  <div id="skill-key-list" aria-live="polite"></div>
+                </section>
               </div>
               <div id="privacyRedactionWarnings" class="privacy-redaction-warnings settings-privacy-warnings" role="status" hidden></div>
             </section>
