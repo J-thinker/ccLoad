@@ -1957,12 +1957,15 @@ func (s *Server) setupWebRoutes(r *gin.Engine) {
 
 	// 登录相关（公开访问）
 	r.POST("/login", s.authService.HandleLogin)
+	r.POST("/refresh", s.authService.handleRefresh)
+	r.POST("/refresh/logout", s.authService.HandleLogout)
 	r.POST("/logout", s.authService.HandleLogout)
 
 	// 需要身份验证的admin APIs（使用Token认证）
 	admin := r.Group("/admin", ZstdMiddleware())
 	// 密钥生命周期仅允许网页登录的管理员操作。
 	webAdmin := admin.Group("", s.authService.RequireAdminAuth())
+	webAdmin.DELETE("/sessions", s.authService.revokeAllAdminSessions)
 	webAdmin.GET("/api-key", s.handleAdminAPIKey)
 	webAdmin.POST("/api-key", s.handleAdminAPIKey)
 	webAdmin.DELETE("/api-key", s.handleAdminAPIKey)
