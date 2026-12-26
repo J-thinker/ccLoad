@@ -646,3 +646,110 @@ func TestChannelCache_DeepCopyPreservesCostMultiplier(t *testing.T) {
 		t.Fatalf("cache leaked mutable cooldown detection rules: got status %d, want 429", got)
 	}
 }
+
+/**
+ * @brief 普通与 System One 渠道只替换自己的索引指针，取消读取则回退整表刷新。
+ * @param t 测试上下文。
+ */
+func TestChannelCache_RefreshChannelKeyCount(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := newChannelCacheTestStore(t)
+	cache := storage.NewChannelCache(store, time.Hour)
+	for _, auth := range []string{model.AuthTypeAPIKey, model.AuthTypeSystemOne} {
+		cfg, err := store.CreateConfig(ctx, &model.Config{
+			Name: auth, AuthType: auth, Enabled: true, URLs: model.ChannelURLs{{URL: "https://api.example.com"}},
+			ModelEntries: []model.ModelEntry{{Model: "m1"}, {Model: "m2"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.CreateAPIKeysBatch(ctx, []*model.APIKey{{ChannelID: cfg.ID, APIKey: "first"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(systemOne bool, name string) *model.Config {
+		t.Helper()
+		get := cache.GetEnabledChannelsSnapshotByModel
+		if systemOne {
+			get = cache.GetEnabledSystemOneChannelsSnapshotByModel
+		}
+		channels, err := get(ctx, name)
+		if err != nil || len(channels) != 1 {
+			t.Fatalf("systemOne=%v model=%s channels=%v err=%v", systemOne, name, channels, err)
+		}
+		return channels[0]
+	}
+	for _, systemOne := range []bool{false, true} {
+		old, other := read(systemOne, "m1"), read(!systemOne, "m1")
+		if err := store.SetAPIKeyDisabled(ctx, old.ID, 0, true); err != nil {
+			t.Fatal(err)
+		}
+		cache.InvalidateAPIKeysCache(old.ID)
+		cache.RefreshChannelKeyCount(ctx, old.ID)
+		updated := read(systemOne, "m1")
+		if old.KeyCount != 1 || updated.KeyCount != 0 || read(systemOne, "m2") != updated || read(!systemOne, "m1") != other {
+			t.Fatalf("systemOne=%v inconsistent snapshots: old=%d new=%d", systemOne, old.KeyCount, updated.KeyCount)
+		}
+		if !systemOne && read(false, "*") != updated {
+			t.Fatal("allChannels and model index disagree")
+		}
+	}
+	old := read(false, "*")
+	if err := store.SetAPIKeyDisabled(ctx, old.ID, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	cache.InvalidateAPIKeysCache(old.ID)
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	cache.RefreshChannelKeyCount(canceled, old.ID)
+	if read(false, "*").KeyCount != 1 {
+		t.Fatal("canceled key read did not invalidate channel cache")
+	}
+}
+
+/**
+ * @brief 第三振的 Key 读取尚未返回时恢复，后续校正必须使用恢复后的状态。
+ * @param t 测试上下文。
+ */
+func TestChannelCache_ConcurrentKeyCountRecovery(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := newChannelCacheTestStore(t)
+	cfg, err := store.CreateConfig(ctx, &model.Config{
+		Name: "recovery", Enabled: true, URLs: model.ChannelURLs{{URL: "https://api.example.com"}},
+		ModelEntries: []model.ModelEntry{{Model: "m1"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateAPIKeysBatch(ctx, []*model.APIKey{{ChannelID: cfg.ID, APIKey: "first"}}); err != nil {
+		t.Fatal(err)
+	}
+	blocking := &blockingAPIKeyStore{Store: store, loaded: make(chan struct{}), release: make(chan struct{})}
+	cache := storage.NewChannelCache(blocking, time.Hour)
+	old, err := cache.GetEnabledChannelsSnapshotByModel(ctx, "m1")
+	if err != nil || len(old) != 1 {
+		t.Fatalf("initial channels=%v err=%v", old, err)
+	}
+	for _, age := range []time.Duration{32 * time.Hour, 25 * time.Hour, 0} {
+		if _, err := store.BumpKeyCooldown(ctx, cfg.ID, 0, time.Now().Add(-age), 401); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() { cache.RefreshChannelKeyCount(ctx, cfg.ID) })
+	<-blocking.loaded
+	err = store.RestoreAutoDisabledKeys(ctx, cfg.ID)
+	cache.InvalidateAPIKeysCache(cfg.ID)
+	wg.Go(func() { cache.RefreshChannelKeyCount(ctx, cfg.ID) })
+	close(blocking.release)
+	wg.Wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := cache.GetEnabledChannelsSnapshotByModel(ctx, "m1")
+	if err != nil || len(got) != 1 || got[0].KeyCount != 1 || old[0].KeyCount != 1 {
+		t.Fatalf("after recovery channels=%v err=%v", got, err)
+	}
+}

@@ -254,6 +254,73 @@ func (c *ChannelCache) InvalidateCache() {
 	c.generation++
 }
 
+/**
+ * @brief 按最新未禁用 Key 数校正单个渠道，不延长渠道快照的有效期。
+ * @param ctx 读取 Key 的上下文；取消或读取失败时使渠道快照失效。
+ * @param channelID 已失效 Key 缓存的渠道 ID。
+ * @note 与整表刷新串行；只替换缓存指针，已发出的只读快照保持不变。
+ */
+func (c *ChannelCache) RefreshChannelKeyCount(ctx context.Context, channelID int64) {
+	c.refreshMutex.Lock()
+	defer c.refreshMutex.Unlock()
+
+	c.mutex.RLock()
+	stale := time.Since(c.lastUpdate) > c.ttl
+	c.mutex.RUnlock()
+	if stale {
+		return
+	}
+
+	keys, err := c.GetAPIKeysSnapshot(ctx, channelID)
+	if err != nil || ctx.Err() != nil {
+		c.InvalidateCache()
+		return
+	}
+	count := 0
+	for _, key := range keys {
+		if key != nil && !key.Disabled {
+			count++
+		}
+	}
+
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	if time.Since(c.lastUpdate) > c.ttl {
+		return
+	}
+
+	matches := func(cfg *modelpkg.Config) bool { return cfg.ID == channelID }
+	byModel := c.channelsByModel
+	var cfg *modelpkg.Config
+	index := slices.IndexFunc(c.allChannels, matches)
+	if index >= 0 {
+		cfg = c.allChannels[index]
+	} else {
+		// System One 不在普通渠道列表中，只有独立的模型索引。
+		byModel = c.systemOneByModel
+		for _, channels := range byModel {
+			if i := slices.IndexFunc(channels, matches); i >= 0 {
+				cfg = channels[i]
+				break
+			}
+		}
+	}
+	if cfg == nil || cfg.KeyCount == count {
+		return
+	}
+	updated := cfg.Clone()
+	updated.KeyCount = count
+	if index >= 0 {
+		c.allChannels[index] = updated
+	}
+	for _, name := range cfg.GetModels() {
+		channels := byModel[name]
+		if i := slices.IndexFunc(channels, matches); i >= 0 {
+			channels[i] = updated
+		}
+	}
+}
+
 // GetAPIKeysSnapshot 返回缓存中的 Key 指针。调用方只能读取，不能修改 Key 或其切片字段。
 func (c *ChannelCache) GetAPIKeysSnapshot(ctx context.Context, channelID int64) ([]*modelpkg.APIKey, error) {
 	keys, err := c.cachedAPIKeys(ctx, channelID)
