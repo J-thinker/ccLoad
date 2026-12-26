@@ -103,7 +103,7 @@ func (s *Server) HandleDashboardChannels(c *gin.Context) {
 	}
 
 	now := time.Now()
-	configs = applyChannelListFilters(configs, c, channelCooldownSnapshot{channels: cooldowns}, now)
+	configs = applyChannelListFilters(configs, c, channelCooldownSnapshot{channels: cooldowns}, now, nil)
 	sortChannelList(configs, listSort, configPriority)
 	total := len(configs)
 	configs = paginateChannels(configs, c)

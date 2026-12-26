@@ -81,19 +81,19 @@ func (s *Server) HandleExportChannelsCSV(c *gin.Context) {
 	}
 	now := time.Now()
 	cooldowns := s.loadChannelCooldownSnapshot(c.Request.Context(), cfgs, now)
-	cfgs = applyChannelListFilters(cfgs, c, cooldowns, now)
-	if selectedIDs != nil {
-		cfgs = filterConfigs(cfgs, func(cfg *model.Config) bool {
-			_, selected := selectedIDs[cfg.ID]
-			return selected
-		})
-	}
-
 	// 批量查询所有API Keys，消除 N+1
 	allAPIKeys, err := s.store.GetAllAPIKeys(c.Request.Context())
 	if err != nil {
 		log.Printf("[WARN] 批量查询API Keys失败: %v", err)
 		allAPIKeys = make(map[int64][]*model.APIKey) // 降级:使用空map
+	}
+
+	cfgs = applyChannelListFilters(cfgs, c, cooldowns, now, allAPIKeys)
+	if selectedIDs != nil {
+		cfgs = filterConfigs(cfgs, func(cfg *model.Config) bool {
+			_, selected := selectedIDs[cfg.ID]
+			return selected
+		})
 	}
 
 	groups, err := s.channelGroupIndex(c.Request.Context(), cfgs)

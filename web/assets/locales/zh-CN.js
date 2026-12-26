@@ -691,7 +691,7 @@ window.I18N_LOCALES['zh-CN'] = {
   'channels.authTypeCursor': 'Cursor',
   'channels.authTypeVertex': 'Vertex',
   'channels.filterModel': '模型',
-  'channels.filterSearch': '渠道名称',
+  'channels.filterSearch': '名称 / URL / API Key',
   'channels.statusAll': '所有状态',
   'channels.statusCooldown': '冷却中',
   'channels.modelAll': '所有模型',

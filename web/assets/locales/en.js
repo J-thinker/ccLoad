@@ -691,7 +691,7 @@ window.I18N_LOCALES['en'] = {
   'channels.authTypeCursor': 'Cursor',
   'channels.authTypeVertex': 'Vertex',
   'channels.filterModel': 'Model',
-  'channels.filterSearch': 'Channel Name',
+  'channels.filterSearch': 'Name / URL / API Key',
   'channels.statusAll': 'All Status',
   'channels.statusCooldown': 'Cooldown',
   'channels.modelAll': 'All Models',

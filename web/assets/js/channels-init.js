@@ -37,9 +37,10 @@ function saveChannelsFilters() {
       authType: filters.authType,
       model: filters.model,
       modelExact: filters.modelExact,
-      search: filters.search,
+      // 自由输入可能是 API Key，仅持久化精确选择的渠道名。
+      search: filters.searchExact ? filters.search : '',
       searchExact: filters.searchExact,
-      page: channelsCurrentPage
+      page: filters.search && !filters.searchExact ? 1 : channelsCurrentPage
     }));
   } catch (_) {}
 }

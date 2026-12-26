@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -80,6 +81,23 @@ func getTrustedProxies() []string {
 	return proxies
 }
 
+/**
+ * @brief 搜索词可能包含渠道 Key，带 search 的请求只记录路径，不记录查询串。
+ * @param out 访问日志输出目标
+ * @return 保留 Gin 默认日志格式的中间件
+ */
+func accessLogger(out io.Writer) gin.HandlerFunc {
+	standard := gin.LoggerWithWriter(out)
+	pathOnly := gin.LoggerWithConfig(gin.LoggerConfig{Output: out, SkipQueryString: true})
+	return func(c *gin.Context) {
+		if _, ok := c.GetQuery("search"); ok {
+			pathOnly(c)
+			return
+		}
+		standard(c)
+	}
+}
+
 func main() {
 	// 打印启动 Banner
 	version.PrintBanner()
@@ -149,7 +167,7 @@ func main() {
 	// 添加基础中间件
 	// GIN_LOG 环境变量控制访问日志：false/0/no/off 关闭，默认开启
 	if util.ParseBoolDefault(os.Getenv("GIN_LOG"), true) {
-		r.Use(gin.Logger())
+		r.Use(accessLogger(gin.DefaultWriter))
 	}
 	r.Use(gin.Recovery())
 

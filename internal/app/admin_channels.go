@@ -196,19 +196,19 @@ func (s *Server) handleListChannels(c *gin.Context) {
 	// 三类冷却必须使用同一份快照，否则筛选结果和列表状态会互相矛盾。
 	cooldowns := s.loadChannelCooldownSnapshot(c.Request.Context(), cfgs, now)
 
-	// 应用所有列表过滤（type / channel_name|search / status / model|model_like）
-	// 注意：筛选下拉的全集走独立接口 /admin/channels/filter-options，
-	// 这里只负责按所有筛选条件返回当前页，避免列表数据与下拉选项耦合。
-	cfgs = applyChannelListFilters(cfgs, c, cooldowns, now)
-
-	hasPagination := c.Query("limit") != "" || c.Query("offset") != ""
-
 	// 批量查询所有API Keys（一次查询替代 N 次）
 	allAPIKeys, err := s.store.GetAllAPIKeys(c.Request.Context())
 	if err != nil {
 		log.Printf("[WARN] 批量查询API Keys失败: %v", err)
 		allAPIKeys = make(map[int64][]*model.APIKey) // 降级：使用空map
 	}
+
+	// 应用所有列表过滤（type / channel_name|search / status / model|model_like）
+	// 注意：筛选下拉的全集走独立接口 /admin/channels/filter-options，
+	// 这里只负责按所有筛选条件返回当前页，避免列表数据与下拉选项耦合。
+	cfgs = applyChannelListFilters(cfgs, c, cooldowns, now, allAPIKeys)
+
+	hasPagination := c.Query("limit") != "" || c.Query("offset") != ""
 
 	// 健康度模式检查
 	healthEnabled := s.healthCache.Config().Enabled
@@ -291,15 +291,16 @@ func (s *Server) handleListChannels(c *gin.Context) {
 	RespondJSON(c, http.StatusOK, out)
 }
 
-// applyChannelListFilters 串联应用所有列表过滤条件：
-//   - protocol: URL 显式声明的协议，或 auto（存在未声明协议的 URL）
-//   - auth_type: api_key / codex_oauth（认证机制，不复用历史 channel_type）
-//   - channel_name | search: 名称精确/模糊（互斥，channel_name 优先）
-//   - status: enabled / disabled / cooldown（cooldown 包含渠道、Key、模型任一有效冷却）
-//   - model | model_like: 模型精确/模糊（互斥，model 优先）
-//
-// 空字符串或 "all" 视为不过滤。
-func applyChannelListFilters(cfgs []*model.Config, c *gin.Context, cooldowns channelCooldownSnapshot, now time.Time) []*model.Config {
+/**
+ * @brief 在排序和分页前筛选渠道，精确名称优先于名称、URL 和 Key 的片段搜索。
+ * @param cfgs 当前身份可见的渠道
+ * @param c 提供筛选参数的请求
+ * @param cooldowns 渠道、Key 和模型的冷却快照
+ * @param now 判断冷却是否生效的时间
+ * @param keys 复用列表或导出的批量查询结果；仪表盘传 nil，不开放 Key 搜索
+ * @return 保持原顺序的命中渠道，无命中返回空切片
+ */
+func applyChannelListFilters(cfgs []*model.Config, c *gin.Context, cooldowns channelCooldownSnapshot, now time.Time, keys map[int64][]*model.APIKey) []*model.Config {
 	if configuredProtocol := strings.TrimSpace(c.Query("protocol")); configuredProtocol != "" && configuredProtocol != "all" {
 		cfgs = filterConfigs(cfgs, func(cfg *model.Config) bool {
 			return configHasURLProtocol(cfg, configuredProtocol)
@@ -320,8 +321,25 @@ func applyChannelListFilters(cfgs []*model.Config, c *gin.Context, cooldowns cha
 		})
 	} else if search := strings.TrimSpace(c.Query("search")); search != "" {
 		searchLower := strings.ToLower(search)
+		keyMatches := make(map[int64]bool)
+		for id, channelKeys := range keys {
+			for _, key := range channelKeys {
+				if strings.Contains(strings.ToLower(key.APIKey), searchLower) {
+					keyMatches[id] = true
+					break
+				}
+			}
+		}
 		cfgs = filterConfigs(cfgs, func(cfg *model.Config) bool {
-			return strings.Contains(strings.ToLower(strings.TrimSpace(cfg.Name)), searchLower)
+			if keyMatches[cfg.ID] || strings.Contains(strings.ToLower(cfg.Name), searchLower) {
+				return true
+			}
+			for _, endpoint := range cfg.URLs {
+				if strings.Contains(strings.ToLower(endpoint.URL), searchLower) {
+					return true
+				}
+			}
+			return false
 		})
 	}
 

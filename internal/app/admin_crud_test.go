@@ -455,6 +455,10 @@ func TestHandleListChannelsIncludesProtocolProbeRetry(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证渠道筛选优先级、跨字段片段匹配及 Skill 响应脱敏。
+ * @param t 测试上下文
+ */
 func TestHandleListChannelsExactAndFuzzyFilters(t *testing.T) {
 	server, store, cleanup := setupAdminTestServer(t)
 	defer cleanup()
@@ -470,15 +474,24 @@ func TestHandleListChannelsExactAndFuzzyFilters(t *testing.T) {
 	}
 
 	for _, fixture := range fixtures {
-		_, err := store.CreateConfig(ctx, &model.Config{
+		urls := model.ChannelURLs{{URL: "https://api.example.com"}}
+		var keys []*model.APIKey
+		if fixture.name == "claude" {
+			urls = append(urls, model.ChannelURL{URL: "https://backup.example.net/v1"})
+			keys = []*model.APIKey{
+				{APIKey: "sk-first", KeyStrategy: model.KeyStrategySequential},
+				{KeyIndex: 1, APIKey: "sk-Private_AbC-123", KeyStrategy: model.KeyStrategySequential},
+			}
+		}
+		_, err := store.CreateConfigWithAPIKeys(ctx, &model.Config{
 			Name:     fixture.name,
-			URLs:     model.ChannelURLs{{URL: "https://api.example.com"}},
+			URLs:     urls,
 			Priority: 1,
 			ModelEntries: []model.ModelEntry{
 				{Model: fixture.model},
 			},
 			Enabled: true,
-		})
+		}, keys)
 		if err != nil {
 			t.Fatalf("CreateConfig(%s) failed: %v", fixture.name, err)
 		}
@@ -487,6 +500,7 @@ func TestHandleListChannelsExactAndFuzzyFilters(t *testing.T) {
 	tests := []struct {
 		name      string
 		query     string
+		skill     bool
 		wantNames []string
 	}{
 		{
@@ -496,9 +510,14 @@ func TestHandleListChannelsExactAndFuzzyFilters(t *testing.T) {
 		},
 		{
 			name:      "fuzzy channel name",
-			query:     "search=gpt-5.4",
+			query:     "search=GpT-5.4",
 			wantNames: []string{"gpt-5.4", "gpt-5.4-mini"},
 		},
+		{name: "second URL", query: "search=CKUP.Example", wantNames: []string{"claude"}},
+		{name: "second key", query: "search=ATE_aBc", wantNames: []string{"claude"}},
+		{name: "skill key search", query: "search=ATE_aBc", skill: true, wantNames: []string{"claude"}},
+		{name: "no match", query: "search=not-found"},
+		{name: "exact name overrides key", query: "channel_name=gpt-5.4&search=ATE_aBc", wantNames: []string{"gpt-5.4"}},
 		{
 			name:      "exact model",
 			query:     "model=gpt-5.4",
@@ -515,7 +534,14 @@ func TestHandleListChannelsExactAndFuzzyFilters(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			c, w := newTestContext(t, newRequest(http.MethodGet, "/admin/channels?"+tt.query+"&limit=20&offset=0", nil))
 
+			c.Set("skillKey", tt.skill)
 			server.handleListChannels(c)
+			if strings.Contains(w.Body.String(), "sk-Private_AbC-123") || strings.Contains(w.Body.String(), "sk-first") {
+				t.Fatal("channel list exposed an API key")
+			}
+			if tt.skill && strings.Contains(w.Body.String(), "backup.example.net") {
+				t.Fatal("skill response exposed a channel URL")
+			}
 
 			if w.Code != http.StatusOK {
 				t.Fatalf("status=%d, want %d body=%s", w.Code, http.StatusOK, w.Body.String())

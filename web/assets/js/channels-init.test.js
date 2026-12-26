@@ -26,7 +26,7 @@ test('channel page size accepts whole numbers from 1 to 1000 and otherwise defau
   }
 });
 
-test('returning via reload or bfcache restores channel name search with the other filters', async () => {
+test('free-text channel search stays in memory but is not persisted with other filters', async () => {
   const previousGlobals = new Map();
   const setGlobal = (key, value) => {
     previousGlobals.set(key, Object.getOwnPropertyDescriptor(global, key));
@@ -123,16 +123,16 @@ test('returning via reload or bfcache restores channel name search with the othe
       authType: 'xai_oauth',
       model: 'claude-opus-5',
       modelExact: true,
-      search: 'any',
+      search: '',
       searchExact: false,
-      page: 2
+      page: 1
     });
 
     await windowListeners.pageshow({ persisted: true });
 
     assert.equal(loadedFilters.search, 'any');
     assert.equal(elements.searchInput.value, 'any');
-    assert.equal(JSON.parse(storage.get('channels.filters')).search, 'any');
+    assert.equal(JSON.parse(storage.get('channels.filters')).search, '');
   } finally {
     delete require.cache[require.resolve('./channels-init.js')];
     for (const [key, descriptor] of previousGlobals) {
