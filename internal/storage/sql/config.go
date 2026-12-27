@@ -25,6 +25,41 @@ import (
  * @return 查询或解码失败时返回错误。
  */
 func (s *SQLStore) ListConfigs(ctx context.Context) ([]*model.Config, error) {
+	configs, err := s.listConfigRows(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.loadConfigsAuxConcurrent(ctx, configs); err != nil {
+		return nil, err
+	}
+	return configs, nil
+}
+
+/**
+ * @brief 读取巡检用渠道快照，避免展开完整模型目录。
+ * @param ctx 查询上下文
+ * @param modelName 仅加载该请求名的模型行；空串不加载任何模型
+ * @return 含禁用渠道的配置列表，不可用于回写或选路
+ * @return 查询或解码失败时返回错误
+ */
+func (s *SQLStore) ListConfigsForHealth(ctx context.Context, modelName string) ([]*model.Config, error) {
+	configs, err := s.listConfigRows(ctx)
+	if err != nil || modelName == "" {
+		return configs, err
+	}
+	if err := s.loadModelEntriesForConfigs(ctx, configs, modelName); err != nil {
+		return nil, err
+	}
+	return configs, nil
+}
+
+/**
+ * @brief 批量读取渠道主表和启用 Key 数量，不查询模型。
+ * @param ctx 查询上下文
+ * @return 按优先级降序、ID 升序排列的渠道
+ * @return 查询或解码失败时返回错误
+ */
+func (s *SQLStore) listConfigRows(ctx context.Context) ([]*model.Config, error) {
 	// 添加 key_count 字段，避免 N+1 查询
 	// 使用 LEFT JOIN 支持查询有或无API Key的渠道
 	// 注意：不再从 channels 表读取 models 和 model_redirects
@@ -45,18 +80,7 @@ func (s *SQLStore) ListConfigs(ctx context.Context) ([]*model.Config, error) {
 	}
 	defer func() { _ = rows.Close() }()
 
-	// 使用统一的扫描器
-	scanner := NewConfigScanner()
-	configs, err := scanner.ScanConfigs(rows)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := s.loadConfigsAuxConcurrent(ctx, configs); err != nil {
-		return nil, err
-	}
-
-	return configs, nil
+	return NewConfigScanner().ScanConfigs(rows)
 }
 
 /**
@@ -1980,12 +2004,15 @@ func (s *SQLStore) BatchUpdatePriority(ctx context.Context, updates []struct {
 
 // ==================== ModelEntries 辅助方法 ====================
 
-// loadModelEntriesForConfigs 批量加载多个渠道的模型数据
-// 设计说明：使用 IN 子句批量查询而非 JOIN，原因：
-// 1. JOIN 会导致结果集膨胀（每个渠道有 N 个模型时重复 N 次渠道数据）
-// 2. 当前方案：2 次查询，但总数据传输量更小
-// 3. 热路径已由 ChannelCache 缓存，首次加载后不再查询数据库
-func (s *SQLStore) loadModelEntriesForConfigs(ctx context.Context, configs []*model.Config) error {
+/**
+ * @brief 单独批量读取模型，避免 JOIN 重复传输渠道配置。
+ * @param ctx 查询上下文
+ * @param configs 待填充的渠道
+ * @param modelName 精确请求名，空串加载全部
+ * @return 查询或解码失败时返回错误
+ * @note 替换各渠道的 ModelEntries，仅用于请求私有快照。
+ */
+func (s *SQLStore) loadModelEntriesForConfigs(ctx context.Context, configs []*model.Config, modelName string) error {
 	if len(configs) == 0 {
 		return nil
 	}
@@ -2003,10 +2030,15 @@ func (s *SQLStore) loadModelEntriesForConfigs(ctx context.Context, configs []*mo
 
 	//nolint:gosec // G201: placeholders 由内部构建的 "?" 占位符组成，安全可控
 	query := fmt.Sprintf(
-		`SELECT channel_id, model, redirect_model, disabled, pricing, model_variants FROM channel_models WHERE channel_id IN (%s) ORDER BY channel_id, created_at ASC, model ASC`,
+		`SELECT channel_id, model, redirect_model, disabled, pricing, model_variants FROM channel_models WHERE channel_id IN (%s)`,
 		strings.Join(placeholders, ","),
 	)
 
+	if modelName != "" {
+		query += " AND model = ?"
+		channelIDs = append(channelIDs, modelName)
+	}
+	query += " ORDER BY channel_id, created_at ASC, model ASC"
 	rows, err := s.QueryContext(ctx, query, channelIDs...)
 	if err != nil {
 		return fmt.Errorf("query model entries: %w", err)
@@ -2029,7 +2061,7 @@ func (s *SQLStore) loadModelEntriesForConfigs(ctx context.Context, configs []*mo
 
 // loadConfigsAuxConcurrent 加载渠道模型附属数据。
 func (s *SQLStore) loadConfigsAuxConcurrent(ctx context.Context, configs []*model.Config) error {
-	return s.loadModelEntriesForConfigs(ctx, configs)
+	return s.loadModelEntriesForConfigs(ctx, configs, "")
 }
 
 // saveModelEntriesTx 保存渠道的模型数据（事务版本，用于 Create/Update/Replace）

@@ -179,6 +179,17 @@ func (h *HybridStore) ListConfigs(ctx context.Context) ([]*model.Config, error) 
 	return h.sqlite.ListConfigs(ctx)
 }
 
+/**
+ * @brief 读取巡检用渠道快照，避免展开完整模型目录。
+ * @param ctx 查询上下文
+ * @param modelName 仅加载该请求名的模型行；空串不加载任何模型
+ * @return 含禁用渠道的配置列表，不可用于回写或选路
+ * @return 查询或解码失败时返回错误
+ */
+func (h *HybridStore) ListConfigsForHealth(ctx context.Context, modelName string) ([]*model.Config, error) {
+	return h.sqlite.ListConfigsForHealth(ctx, modelName)
+}
+
 func (h *HybridStore) GetConfig(ctx context.Context, id int64) (*model.Config, error) {
 	return h.sqlite.GetConfig(ctx, id)
 }

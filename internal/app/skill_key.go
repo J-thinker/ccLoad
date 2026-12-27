@@ -139,13 +139,24 @@ func skillChannel(ch ChannelWithCooldown) gin.H {
 	if names == nil {
 		names, count = channelRequestNames(ch.ModelEntries, len(ch.ModelEntries))
 	}
+	view := channelStatusView(ch)
+	view["model_preview"], view["model_count"] = names, count
+	return view
+}
+
+/**
+ * @brief 巡检与运维列表共用状态白名单，不展开模型目录或地址。
+ * @param ch 已补充运行状态的渠道
+ * @return 不含凭据的渠道状态
+ */
+func channelStatusView(ch ChannelWithCooldown) gin.H {
 	view := gin.H{
 		"id": ch.ID, "name": ch.Name, "group_id": ch.GroupID, "group_name": ch.GroupName,
 		"auth_type": ch.GetAuthType(), "enabled": ch.Enabled, "priority": ch.Priority,
 		"effective_priority": ch.EffectivePriority, "success_rate": ch.SuccessRate,
 		"cooldown_until": ch.CooldownUntil, "key_count": ch.KeyCount,
 		"key_cooldowns": ch.KeyCooldowns, "model_cooldowns": ch.ModelCooldowns,
-		"model_preview": names, "model_count": count, "oauth_expires_at": ch.OAuthExpiresAt,
+		"oauth_expires_at":                ch.OAuthExpiresAt,
 		"codex_subscription_active_until": ch.CodexSubscriptionActiveUntil,
 		"codex_requires_reauthorization":  ch.CodexRequiresReauthorization,
 	}

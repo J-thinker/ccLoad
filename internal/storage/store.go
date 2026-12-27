@@ -54,6 +54,14 @@ type Store interface {
 
 	// === Channel Management ===
 	ListConfigs(ctx context.Context) ([]*model.Config, error)
+	/**
+	 * @brief 读取巡检用渠道快照，避免展开完整模型目录。
+	 * @param ctx 查询上下文
+	 * @param modelName 仅加载该请求名的模型行；空串不加载任何模型
+	 * @return 含禁用渠道的配置列表，不可用于回写或选路
+	 * @return 查询或解码失败时返回错误
+	 */
+	ListConfigsForHealth(ctx context.Context, modelName string) ([]*model.Config, error)
 	GetConfig(ctx context.Context, id int64) (*model.Config, error)
 	/**
 	 * @brief 读取同一数据库快照中的渠道、Key 和编辑版本。

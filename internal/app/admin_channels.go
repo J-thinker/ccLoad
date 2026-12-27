@@ -180,12 +180,26 @@ func (snapshot channelCooldownSnapshot) hasActiveCooldown(channelID int64, now t
  * @note 查询失败时返回 HTTP 错误，不省略无法确认的恢复状态。
  */
 func (s *Server) handleListChannels(c *gin.Context) {
+	s.respondChannelList(c, nil)
+}
+
+/**
+ * @brief 列表和巡检复用同一份渠道、Key 和冷却快照，截取结果后再补充展示字段。
+ * @param c 管理或巡检请求
+ * @param health 非空时以窗口统计筛选和排序，返回安全状态摘要
+ */
+func (s *Server) respondChannelList(c *gin.Context, health *channelHealthQuery) {
 	listSort, err := parseChannelListSort(c)
 	if err != nil {
 		RespondError(c, http.StatusBadRequest, err)
 		return
 	}
-	cfgs, err := s.store.ListConfigs(c.Request.Context())
+	var cfgs []*model.Config
+	if health != nil {
+		cfgs, err = s.store.ListConfigsForHealth(c.Request.Context(), strings.TrimSpace(c.Query("model")))
+	} else {
+		cfgs, err = s.store.ListConfigs(c.Request.Context())
+	}
 	if err != nil {
 		RespondError(c, http.StatusInternalServerError, err)
 		return
@@ -199,6 +213,10 @@ func (s *Server) handleListChannels(c *gin.Context) {
 	// 批量查询所有API Keys（一次查询替代 N 次）
 	allAPIKeys, err := s.store.GetAllAPIKeys(c.Request.Context())
 	if err != nil {
+		if health != nil {
+			RespondError(c, http.StatusInternalServerError, err)
+			return
+		}
 		log.Printf("[WARN] 批量查询API Keys失败: %v", err)
 		allAPIKeys = make(map[int64][]*model.APIKey) // 降级：使用空map
 	}
@@ -210,21 +228,22 @@ func (s *Server) handleListChannels(c *gin.Context) {
 
 	hasPagination := c.Query("limit") != "" || c.Query("offset") != ""
 
-	// 健康度模式检查
-	healthEnabled := s.healthCache.Config().Enabled
-
-	// 排序在分页前完成；健康度开启时优先级键使用 effective_priority。
-	priorityMap, successRateMap := s.computeChannelPriorities(cfgs, healthEnabled)
-	priority := configPriority
-	if healthEnabled {
-		priority = func(cfg *model.Config) float64 { return priorityMap[cfg.ID] }
-	}
-	sortChannelList(cfgs, listSort, priority)
-
 	totalCount := len(cfgs)
-
-	if hasPagination {
-		cfgs = paginateChannels(cfgs, c)
+	if health != nil {
+		cfgs, totalCount = health.selectChannels(cfgs, cooldowns, allAPIKeys, now)
+	}
+	healthEnabled := s.healthCache.Config().Enabled
+	priorityMap, successRateMap := s.computeChannelPriorities(cfgs, healthEnabled)
+	if health == nil {
+		// 列表按有效优先级排序后分页，巡检已按窗口成功率截取。
+		priority := configPriority
+		if healthEnabled {
+			priority = func(cfg *model.Config) float64 { return priorityMap[cfg.ID] }
+		}
+		sortChannelList(cfgs, listSort, priority)
+		if hasPagination {
+			cfgs = paginateChannels(cfgs, c)
+		}
 	}
 
 	ectx := &channelEnrichmentContext{
@@ -242,7 +261,9 @@ func (s *Server) handleListChannels(c *gin.Context) {
 	for i, cfg := range cfgs {
 		metadata[i] = channelOAuthMetadataFromCredential(cfg)
 	}
-	s.attachChannelQuotaCosts(c.Request.Context(), cfgs, metadata, now)
+	if health == nil {
+		s.attachChannelQuotaCosts(c.Request.Context(), cfgs, metadata, now)
+	}
 	groups, err := s.channelGroupIndex(c.Request.Context(), cfgs)
 	if err != nil {
 		RespondError(c, http.StatusInternalServerError, err)
@@ -259,9 +280,27 @@ func (s *Server) handleListChannels(c *gin.Context) {
 			RespondError(c, http.StatusInternalServerError, err)
 			return
 		}
-		channel.ManagementAccount = s.managementAccountView(cfg)
+		if health == nil {
+			channel.ManagementAccount = s.managementAccountView(cfg)
+		}
 		channel.Reachability = s.channelReachability(cfg)
 		out = append(out, channel)
+	}
+
+	if health != nil {
+		rows := make([]gin.H, 0, len(out))
+		for _, ch := range out {
+			row := channelStatusView(ch)
+			window := health.windows[ch.ID]
+			row["success"], row["total"] = window.success, window.total
+			row["window_success_rate"] = nil
+			if window.total > 0 {
+				row["window_success_rate"] = window.rate()
+			}
+			rows = append(rows, row)
+		}
+		RespondPaginated(c, http.StatusOK, rows, totalCount)
+		return
 	}
 
 	const previewLimit = 12

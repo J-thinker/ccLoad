@@ -193,7 +193,7 @@ added,sk-new-secret,"[{""url"":""https://new.example""}]",gpt-4,1000
 	if err := store.AddLog(ctx, &model.LogEntry{Time: model.JSONTime{Time: time.Now()}, ChannelID: 1, Model: "gpt-4", StatusCode: 401, Message: secret, APIKeyHash: model.HashToken(secret)}); err != nil {
 		t.Fatal(err)
 	}
-	for _, url := range []string{"/admin/channels", "/admin/channels?limit=10&models=preview", "/admin/channels/1", "/admin/channels/3", "/admin/channels/3/keys", "/dashboard/stats", "/dashboard/logs?log_source=all"} {
+	for _, url := range []string{"/admin/channels", "/admin/channels?limit=10&models=preview", "/admin/channels/1", "/admin/channels/3", "/admin/channels/3/keys", "/dashboard/stats", "/dashboard/stats?view=health", "/dashboard/logs?log_source=all"} {
 		request(first, "GET", url, "", 200)
 	}
 	if !strings.Contains(request(admin, "GET", "/admin/channels/1/keys", "", 200), secret) {

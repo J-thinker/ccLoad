@@ -23,7 +23,8 @@ node scripts/ccload-admin.js groups list
 node scripts/ccload-admin.js channels list --search east --group-id 3 --model gpt-4o --limit 100 --offset 0
 node scripts/ccload-admin.js channels list --status cooldown --auth-type api_key
 node scripts/ccload-admin.js channels health --range last_24h --group-id 3
-node scripts/ccload-admin.js channels health --range last_1h --model gpt-4o
+node scripts/ccload-admin.js channels health --range last_1h --model gpt-4o --below 0.95 --limit 10
+node scripts/ccload-admin.js channels health --all
 node scripts/ccload-admin.js channels stats --channel-id 12 --range today
 node scripts/ccload-admin.js channels stats --channel-id 12 --top 5
 node scripts/ccload-admin.js channels stats --channel-id 12 --top all
@@ -37,7 +38,8 @@ node scripts/ccload-admin.js channels test 12 --model gpt-4o --protocol openai -
 ```
 
 - `list` 默认全部；`--status enabled|disabled|cooldown`。指定分页时每页最多 1000，`total` 是过滤后总数；模型名最多预览 12 个，可用 `--model` 精确筛选。`list` 和 `health` 中，`total_key_count` 是 Key 总数，`enabled_key_count` 是未禁用数（包含冷却中，不等于立即可用数）。`key_issues` 仅列出冷却或停用的 Key 索引和状态。
-- `health` 合并渠道状态和代理统计，按 `window_success_rate`（窗口内总成功数 / 总请求数，0–1）升序；无流量为 `null`。`success_rate` 和 `effective_priority` 来自服务端健康度模式，可能缺省，和指定窗口不是同一口径。
+- `health` 默认只列前 20 个异常渠道：窗口内有代理失败，或当前渠道、Key、模型有冷却，或渠道、Key 已禁用。`--limit N` 指定正整数上限；`--all` 取消默认异常筛选和默认上限，仍保留显式筛选和上限。顶层 `total` 是截取前匹配的渠道数。
+- `health` 按 `window_success_rate`（窗口内代理 2xx 数 / 非 499 请求数，0–1）升序，同率按渠道 ID 升序；无流量为 `null`，排在最后。`--below 0.95` 只保留成功率严格低于 95% 的渠道，不含无流量渠道。`--model` 限定配置了该模型的渠道及该模型的统计，当前状态仍看整个渠道。`success_rate` 和 `effective_priority` 来自服务端健康度模式，可能缺省，和指定窗口不是同一口径。
 - `stats` 只统计代理流量，CLI 按渠道汇总成功、失败、总请求数、成功率（0–1）、Token 和费用。`channels[].models` 默认按请求数降序展示每个渠道前 10 个模型，保留模型时延和 RPM。`model_count` 是匹配模型数，`hidden_models` 是折叠数。`--top N`（正整数）和 `--top all` 只影响展示，不改变汇总；`--model NAME` 在服务端筛选后再汇总。最近请求与渠道峰值 RPM 只在渠道层展示。
 - `errors` 在一页日志中筛出非 2xx（包括状态 0），含手动测试、定时检测等来源；默认扫描 200 条，按 `scanned` 递增 `--offset` 直到覆盖 `total_logs`，不要将空页当作无错误。已知状态码可用 `--status-code` 在服务端过滤，例如 `--status-code 0` 只查网络错误；省略时不限制状态码。
 - `--range` 默认 `last_24h`，也支持 `last_1h`、`last_6h`、`today`、`yesterday`、`this_week`、`last_week`、`this_month`、`last_month`。

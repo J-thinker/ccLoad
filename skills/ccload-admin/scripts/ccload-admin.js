@@ -11,7 +11,7 @@ const { setTimeout: sleep } = require('node:timers/promises');
  */
 const commands = {
   'channels list': { optional: ['search', 'status', 'group-id', 'auth-type', 'model', 'limit', 'offset'] },
-  'channels health': { optional: ['range', 'group-id', 'model'] },
+  'channels health': { optional: ['range', 'group-id', 'model', 'below', 'limit', 'all'] },
   'channels expiry': { optional: ['group-id'] },
   'channels stats': { optional: ['channel-id', 'range', 'model', 'top'] },
   'channels errors': { optional: ['channel-id', 'range', 'model', 'status-code', 'limit', 'offset'] },
@@ -44,7 +44,7 @@ const commands = {
 function usage(cmd) {
   const { id, required = [], optional = [], multiFile } = commands[cmd];
   return [cmd, ...(id ? ['ID'] : []), ...required.map(k => `--${k} VALUE`),
-    ...(multiFile ? ['[--file VALUE ...]'] : []), ...optional.map(k => `[--${k} VALUE]`)].join(' ');
+    ...(multiFile ? ['[--file VALUE ...]'] : []), ...optional.map(k => k === 'all' ? '[--all]' : `[--${k} VALUE]`)].join(' ');
 }
 
 /**
@@ -123,26 +123,6 @@ async function request(route, body, method = body ? 'POST' : 'GET') {
  */
 function pick(row, fields) {
   return Object.fromEntries(fields.split(' ').map(k => [k, row[k]]));
-}
-
-/**
- * @brief 按渠道汇总请求数而非平均模型成功率；无流量不判定失败。
- * @param channels 渠道状态快照
- * @param stats 渠道和模型维度的统计
- * @return 按成功率升序排列的巡检结果
- */
-function health(channels, stats) {
-  const totals = new Map();
-  for (const row of stats) {
-    const sum = totals.get(row.channel_id) || { success: 0, total: 0 };
-    sum.success += row.success;
-    sum.total += row.total;
-    totals.set(row.channel_id, sum);
-  }
-  return channels.map(c => {
-    const { success, total } = totals.get(c.id) || { success: 0, total: 0 };
-    return { ...c, success, total, window_success_rate: total ? success / total : null };
-  }).sort((a, b) => (a.window_success_rate ?? 2) - (b.window_success_rate ?? 2));
 }
 
 /**
@@ -265,8 +245,16 @@ async function importOAuth(opts) {
  * @return 当前页摘要、到期列表或窗口健康报告
  */
 async function channelReport(action, query, range) {
-  query.set('models', 'preview');
-  const { data, count } = await request(`/admin/channels?${query}`);
+  const health = action === 'health';
+  if (health) {
+    query.set('view', 'health');
+    query.set('range', range);
+  } else {
+    query.set('models', 'preview');
+  }
+  const route = health ? '/dashboard/stats' : '/admin/channels';
+  const { data, count } = await request(`${route}?${query}`);
+  if (health && !Array.isArray(data)) throw Error('Server does not support channel health');
   const expiryFields = 'oauth_expires_at codex_subscription_active_until codex_requires_reauthorization';
   if (action === 'expiry') {
     const now = Date.now();
@@ -283,7 +271,7 @@ async function channelReport(action, query, range) {
   const fields = 'id name group_id group_name auth_type enabled priority effective_priority success_rate ' +
     `cooldown_until model_cooldowns reachability ${expiryFields}`;
   const rows = data.map(c => {
-    const row = pick(c, fields);
+    const row = pick(c, health ? `${fields} success total window_success_rate` : fields);
     row.total_key_count = c.key_cooldowns?.length ?? c.key_count;
     row.enabled_key_count = c.key_count;
     row.key_issues = c.key_cooldowns?.filter(k => k.disabled || k.auto_disabled || k.cooldown_until);
@@ -293,11 +281,7 @@ async function channelReport(action, query, range) {
     }
     return row;
   });
-  if (action === 'list') return { total: count || rows.length, channels: rows };
-  const filters = new URLSearchParams({ range });
-  if (query.has('model')) filters.set('model', query.get('model'));
-  const { data: stats } = await request(`/dashboard/stats?${filters}`);
-  return { range, channels: health(rows, stats.stats || []) };
+  return { ...(health ? { range } : {}), total: count ?? rows.length, channels: rows };
 }
 
 /**
@@ -351,7 +335,7 @@ async function main() {
   const { required = [], optional = [], id: needsID, multiFile } = commands[cmd];
   const options = {};
   for (const name of [...required, ...optional]) {
-    options[name] = { type: 'string', multiple: !!multiFile && name === 'file' };
+    options[name] = { type: name === 'all' ? 'boolean' : 'string', multiple: !!multiFile && name === 'file' };
   }
   const { values: o, positionals } = parseArgs({ args, options, allowPositionals: true });
   for (const name of required) {
@@ -381,8 +365,19 @@ async function main() {
       return (await request(`${groups}/${id}`, o, 'PUT')).data;
     case 'groups delete': return (await request(`${groups}/${id}`, undefined, 'DELETE')).data;
     case 'channels list':
-    case 'channels expiry':
-    case 'channels health': return channelReport(action, query, range);
+    case 'channels expiry': return channelReport(action, query, range);
+    case 'channels health': {
+      if (!o.all) {
+        query.set('issues_only', '1');
+        if (!query.has('limit')) query.set('limit', '20');
+      }
+      if (o.below !== undefined) {
+        const threshold = Number(o.below);
+        if (!o.below.trim() || !(threshold >= 0 && threshold <= 1)) throw Error('Expected --below between 0 and 1');
+        query.set('below', threshold);
+      }
+      return channelReport(action, query, range);
+    }
     case 'channels stats': {
       const top = o.top === 'all' ? Infinity : integer(o.top ?? '10', 1);
       query.set('range', range);

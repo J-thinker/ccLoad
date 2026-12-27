@@ -161,6 +161,10 @@ func (s *Server) HandleMetrics(c *gin.Context) {
  * @note 不就地修改共享统计缓存。
  */
 func (s *Server) HandleStats(c *gin.Context) {
+	if c.Query("view") == "health" {
+		s.handleChannelHealth(c)
+		return
+	}
 	params := ParsePaginationParams(c)
 	lf := BuildLogFilter(c)
 	lf.LogSource = model.LogSourceProxy

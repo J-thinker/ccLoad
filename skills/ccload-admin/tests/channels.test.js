@@ -63,7 +63,6 @@ test('stats folds per channel after summing, without summing peaks or repeating 
 
 test('list and health count disabled keys separately; zero filters and restore counts survive', async t => {
   const run = await cli(t, url => {
-    if (url.pathname.endsWith('/stats')) return { stats: [] };
     if (url.pathname.endsWith('/keys-restore-auto')) return { ok: true, restored: 0 };
     if (url.pathname.endsWith('/logs')) return [{ status_code: Number(url.searchParams.get('status_code') ?? 429) }];
     return [{ id: 1, key_count: 1, key_cooldowns: [{ cooldown_until: 123 }, { disabled: true }] }];
@@ -109,4 +108,25 @@ test('import-keys counts duplicate keys without masking name conflicts or invali
       return true;
     });
   }
+});
+
+test('health requests one ranked window, supports full scope and validates thresholds', async t => {
+  const queries = [];
+  const run = await cli(t, url => {
+    assert.equal(url.pathname, '/dashboard/stats');
+    queries.push(Object.fromEntries(url.searchParams));
+    return [{ id: 9, total: 0, success: 0, window_success_rate: null, api_key: 'private' }];
+  });
+  const report = await run('ccskill_test', 'health');
+  assert.equal(report.channels[0].window_success_rate, null);
+  assert.equal(report.channels[0].api_key, undefined);
+  await run('ccadmin_test', 'health', '--range', 'last_1h', '--group-id', '0', '--model', 'a+b', '--below', '0.9', '--limit', '3');
+  await run('ccskill_test', 'health', '--all');
+  assert.deepEqual(queries, [
+    { view: 'health', range: 'last_24h', issues_only: '1', limit: '20' },
+    { view: 'health', range: 'last_1h', issues_only: '1', group_id: '0', model: 'a+b', below: '0.9', limit: '3' },
+    { view: 'health', range: 'last_24h' }
+  ]);
+  for (const value of ['1.1', 'NaN', '']) await assert.rejects(run('ccskill_test', 'health', '--below', value), /--below/);
+  await assert.rejects(run('ccskill_test', 'health', '--limit', '0'), /Expected integer/);
 });
