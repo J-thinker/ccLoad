@@ -114,6 +114,16 @@ func TestSkillKeyPermissions(t *testing.T) {
 		method, url, _ := strings.Cut(route, " ")
 		request(first, method, url, "{}", 403)
 	}
+	for _, route := range []string{
+		"GET /admin/totp",
+		"GET /admin/sessions",
+		"DELETE /admin/sessions",
+		"DELETE /admin/sessions/other",
+	} {
+		method, url, _ := strings.Cut(route, " ")
+		request(first, method, url, "", 403)
+		request(admin, method, url, "", 401)
+	}
 	request(admin, "POST", path, "{}", 401)
 	request(admin, "DELETE", path+"/"+id, "", 401)
 	request(admin, "GET", "/admin/settings", "", 200)
