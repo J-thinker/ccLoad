@@ -18,7 +18,7 @@ test('groups create, update and delete send only the requested fields', async t 
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => server.close());
-  const env = { ...process.env, CCLOAD_BASE_URL: `http://127.0.0.1:${server.address().port}`, CCLOAD_ADMIN_API_KEY: 'mock' };
+  const env = { HOME: __dirname, CCLOAD_BASE_URL: `http://127.0.0.1:${server.address().port}`, CCLOAD_ADMIN_API_KEY: 'mock' };
   const run = (...args) => promisify(execFile)(process.execPath, [require.resolve('../scripts/ccload-admin.js'), 'groups', ...args], { env });
 
   await run('create', '--name', '备用', '--color', '#3b82f6');
@@ -52,7 +52,7 @@ test('skill key takes precedence, append is insert-only and export never retries
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => server.close());
-  const env = { ...process.env, CCLOAD_BASE_URL: `http://127.0.0.1:${server.address().port}`, CCLOAD_ADMIN_API_KEY: 'admin', CCLOAD_SKILL_API_KEY: 'skill' };
+  const env = { HOME: __dirname, CCLOAD_BASE_URL: `http://127.0.0.1:${server.address().port}`, CCLOAD_ADMIN_API_KEY: 'admin', CCLOAD_SKILL_API_KEY: 'skill' };
   const run = (...args) => promisify(execFile)(process.execPath, [require.resolve('../scripts/ccload-admin.js'), 'channels', ...args], { env, cwd: dir });
   fs.writeFileSync(`${dir}/keys.txt`, 'first\n\nsecond\r\n');
   await run('append-keys', '12', '--file', 'keys.txt');

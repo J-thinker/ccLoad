@@ -5,7 +5,7 @@ description: 使用 ccLoad 管理 API 巡检和维护渠道。用户提到 ccLoa
 
 # ccLoad Admin
 
-在本 skill 目录（Node.js 22+）先运行 `node scripts/ccload-admin.js whoami`。仅在 `connected` 和 `key_valid` 均为 `true` 时按 `identity` 的权限继续。不要用 `env`、`printenv`、`echo` 或读取 `.env`、Key 文件来检查凭据。
+在本 skill 目录（Node.js 22+）先运行 `node scripts/ccload-admin.js whoami` 验证连接和身份。仅在 `connected` 和 `key_valid` 均为 `true` 时按 `identity` 的权限继续。
 
 ## 安全边界
 
@@ -13,7 +13,9 @@ description: 使用 ccLoad 管理 API 巡检和维护渠道。用户提到 ccLoa
 - `usage`、`priority`、`move`、分组修改或删除、`import-oauth` 和 `export` 仅管理员可用。403 不自动换用管理员密钥。401 时请管理员确认密钥配置和轮换状态，不回退网页登录或代理令牌。不要把凭据放在参数、版本库、日志或聊天中。
 - 测试可能计费、记日志和触发冷却；清冷却不删除历史日志。CSV 导出含凭据，只有用户要求时才导出到受控的新文件。
 
-从安全环境注入 `CCLOAD_BASE_URL` 和 `CCLOAD_SKILL_API_KEY`（优先，兼容旧变量 `CCLOAD_ADMIN_API_KEY`），不索要登录密码，不在对话中展示密钥。未配置时请管理员在「设置 → 功能模块 → Skill API Key」按使用方命名生成，明文只显示一次，可单独吊销。
+## 配置
+
+请管理员将 Key 保存在 `~/.config/ccload-admin/config.json`（权限 `600`），环境变量只需 `CCLOAD_BASE_URL`。日常巡检用 `{"skill_api_key": "<SKILL_KEY>"}`，管理员用 `{"admin_api_key": "<ADMIN_KEY>"}`。也可在文件中设置 `base_url`。文件优先，旧环境变量仅作后备。详见[配置与轮换](references/admin-cli.md#配置与轮换)。
 
 ## 按任务选择命令
 

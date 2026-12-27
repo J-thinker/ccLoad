@@ -23,7 +23,7 @@ async function cli(t, respond, count) {
   await once(server, 'listening');
   t.after(() => server.close());
   return async (key, ...args) => {
-    const env = { CCLOAD_BASE_URL: `http://127.0.0.1:${server.address().port}`, CCLOAD_SKILL_API_KEY: key };
+    const env = { HOME: __dirname, CCLOAD_BASE_URL: `http://127.0.0.1:${server.address().port}`, CCLOAD_SKILL_API_KEY: key };
     const { stdout } = await promisify(execFile)(process.execPath, [require.resolve('../scripts/ccload-admin.js'), 'channels', ...args], { env });
     return JSON.parse(stdout);
   };

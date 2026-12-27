@@ -1,20 +1,45 @@
 # ccLoad Admin CLI
 
-## 环境和轮换
+## 配置与轮换
 
-在 `skills/ccload-admin` 下运行。Node.js 22+，不需要 npm install。基址是站点根地址，不带 `/admin`，远程使用 HTTPS。示例使用 Bash，密钥从终端隐藏输入或由密钥管理器注入：
+在 `skills/ccload-admin` 下运行。Node.js 22+，不需要 npm install。请管理员先创建配置文件并限制权限，再用本地编辑器填写：
 
 ```bash
-export CCLOAD_BASE_URL='http://127.0.0.1:8080'
-read -rs -p 'Skill API Key: ' CCLOAD_SKILL_API_KEY; echo
-export CCLOAD_SKILL_API_KEY
-node scripts/ccload-admin.js whoami
-node scripts/ccload-admin.js channels health --help
+mkdir -p ~/.config/ccload-admin
+(umask 077; touch ~/.config/ccload-admin/config.json)
+chmod 600 ~/.config/ccload-admin/config.json
 ```
 
-先用 `whoami`，不要用 `env` 等命令查看凭据。成功时 `identity` 为 `admin` 或 `skill`；失败时退出码非零，401 表示 `key_valid: false`，连接或服务异常时为 `null`（无法验证）。
+日常巡检使用 Skill Key，示例中的占位符需替换：
 
-管理员网页登录 → 设置 → 功能模块 → **Skill API Key**，按使用方命名并生成，立即复制。密钥不自动过期；轮换时先生成新密钥，验证后单独吊销旧密钥。`CCLOAD_SKILL_API_KEY` 优先于兼容变量 `CCLOAD_ADMIN_API_KEY`，请求失败不回退。权限取决于密钥本身，不取决于变量名。
+```json
+{
+  "skill_api_key": "<SKILL_KEY>"
+}
+```
+
+环境变量只保留站点根地址（不带 `/admin`，远程使用 HTTPS）。迁移后从启动脚本中移除旧 Key 变量，并在当前终端执行：
+
+```bash
+unset CCLOAD_SKILL_API_KEY CCLOAD_ADMIN_API_KEY
+export CCLOAD_BASE_URL='http://127.0.0.1:8080'
+node scripts/ccload-admin.js whoami
+```
+
+需要管理员权限时改用 `admin_api_key`。URL 也可以一起放入文件，此时无需设置环境变量：
+
+```json
+{
+  "base_url": "https://ccload.example.com",
+  "admin_api_key": "<ADMIN_KEY>"
+}
+```
+
+- URL 优先取文件的 `base_url`，其次取 `CCLOAD_BASE_URL`。
+- Key 按 `skill_api_key` → `admin_api_key` → `CCLOAD_SKILL_API_KEY` → `CCLOAD_ADMIN_API_KEY` 选取。请求失败不换 Key。文件格式或权限错误时停止，不回退。
+- `whoami` 验证连接和身份。成功时 `identity` 为 `admin` 或 `skill`，取决于密钥本身。失败时退出码非零；401 表示 `key_valid: false`，连接或服务异常时为 `null`（无法验证）。
+
+管理员网页登录 → 设置 → 功能模块 → **Skill API Key**，按使用方命名并生成。密钥不自动过期；轮换时先生成新密钥，更新文件并用 `whoami` 验证后，再单独吊销旧密钥。
 
 CLI 只发 `X-Admin-API-Key`，不跟随重定向。管理 `/admin/api-key` 与 `/admin/skill-keys` 只接受管理员网页会话。下列命令中 `usage`、`priority`、`move`、`groups update/delete`、`import-oauth` 和 `export` 仅管理员可用。Skill Key 不可读取原始错误、上游凭据或编辑器配置。
 

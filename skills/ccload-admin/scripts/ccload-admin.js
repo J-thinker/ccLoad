@@ -61,9 +61,39 @@ function integer(raw, min = 0) {
 }
 
 /**
- * @brief 请求和输出共用同一把密钥，身份取决于实际前缀而非变量名。
+ * @brief 单次命令的请求、身份判断与脱敏共用同一份配置。
  */
-const key = process.env.CCLOAD_SKILL_API_KEY || process.env.CCLOAD_ADMIN_API_KEY;
+let connection;
+
+/**
+ * @brief 仅在配置文件不存在时视为空配置，不将解析错误中的文件片段带入输出。
+ * @return 站点和凭据配置；缺失字段由调用方从环境补齐
+ */
+function readConfig() {
+  const file = path.join(require('node:os').homedir(), '.config', 'ccload-admin', 'config.json');
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+  } catch (err) {
+    if (err.code === 'ENOENT') return {};
+    throw Error('Cannot open ccload-admin config.json');
+  }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || (stat.mode & 0o777) !== 0o600) throw Error('ccload-admin config.json must be a regular file with mode 600');
+    const config = JSON.parse(fs.readFileSync(fd, 'utf8'));
+    if (!config || typeof config !== 'object' || Array.isArray(config) ||
+        Object.entries(config).some(([name, value]) => !['base_url', 'skill_api_key', 'admin_api_key'].includes(name) || typeof value !== 'string' || !value.trim())) {
+      throw Error('Invalid ccload-admin config.json fields');
+    }
+    return config;
+  } catch (err) {
+    if (err instanceof SyntaxError) throw Error('Invalid ccload-admin config.json');
+    throw err;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 /**
  * @brief 管理员响应只保留首尾各三位；短 Key 全遮盖，运维响应沿用服务端掩码。
@@ -72,7 +102,7 @@ const key = process.env.CCLOAD_SKILL_API_KEY || process.env.CCLOAD_ADMIN_API_KEY
  */
 function keyStatus(row) {
   const status = pick(row, 'key_index disabled auto_disabled cooldown_until');
-  if (key.startsWith('ccadmin_')) {
+  if (connection.key.startsWith('ccadmin_')) {
     const chars = Array.from(row.api_key || '');
     status.mask = chars.length <= 6 ? '****' : `${chars.slice(0, 3).join('')}***${chars.slice(-3).join('')}`;
   } else {
@@ -89,11 +119,11 @@ function keyStatus(row) {
  * @return ccLoad 响应信封或 CSV 字节；普通 HTTP 错误携带 status，便于区分认证与网络故障
  */
 async function request(route, body, method = body ? 'POST' : 'GET') {
-  const base = process.env.CCLOAD_BASE_URL;
-  if (!base || !key) throw Error('Set CCLOAD_BASE_URL and CCLOAD_SKILL_API_KEY (or CCLOAD_ADMIN_API_KEY)');
+  const { base, key } = connection;
+  if (!base || !key) throw Error('Configure a base URL and API key in ccload-admin config.json or the environment');
   if (/[^!-~]/.test(key)) throw Error('Invalid API key');
   const url = new URL(base);
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw Error('Invalid CCLOAD_BASE_URL');
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw Error('Invalid base URL');
   const headers = { 'X-Admin-API-Key': key };
   if (body && !(body instanceof FormData)) {
     headers['Content-Type'] = 'application/json';
@@ -367,16 +397,22 @@ async function main() {
   const channels = '/admin/channels';
   const groups = '/admin/channel-groups';
   if (o.name !== undefined && !o.name.trim()) throw Error('Invalid --name');
+  const config = readConfig();
+  connection = {
+    base: config.base_url || process.env.CCLOAD_BASE_URL,
+    key: config.skill_api_key || config.admin_api_key || process.env.CCLOAD_SKILL_API_KEY || process.env.CCLOAD_ADMIN_API_KEY
+  };
   switch (cmd) {
     case 'whoami': {
       try {
         await request(groups);
+        const { key } = connection;
         const identity = key.startsWith('ccadmin_') ? 'admin' : key.startsWith('ccskill_') ? 'skill' : null;
         return { connected: true, identity, key_valid: true };
       } catch (err) {
         process.exitCode = 1;
         return { connected: !!err.status, identity: null, key_valid: err.status === 401 ? false : null,
-          error: err.status ? `HTTP ${err.status}` : 'Check CCLOAD_BASE_URL, API key configuration and connectivity' };
+          error: err.status ? `HTTP ${err.status}` : 'Check base URL, API key configuration and connectivity' };
       }
     }
     case 'groups list': return (await request(groups)).data;
