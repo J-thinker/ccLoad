@@ -42,15 +42,9 @@ Skill Key 能做的：
 
 ## 配置
 
-不读配置文件，只用环境变量：
+请管理员把 Key 保存在 `~/.config/ccload-admin/config.json`（权限 `600`）。环境变量只需要 `CCLOAD_BASE_URL`。日常巡检写在文件里的是 `{"skill_api_key": "<SKILL_KEY>"}`，管理员是 `{"admin_api_key": "<ADMIN_KEY>"}`，也可以在文件里设 `base_url`。文件优先，旧环境变量仅作后备。详见[配置与轮换](references/admin-cli.md#配置与轮换)。
 
-- `CCLOAD_BASE_URL`：站点地址，必填。
-- `CCLOAD_SKILL_API_KEY`：日常巡检用。
-- `CCLOAD_ADMIN_API_KEY`：只有管理员操作用。
-
-详见[配置与轮换](references/admin-cli.md#配置与轮换)。
-
-环境变量由管理员自己设，AI 不代填：缺哪个就报给用户，不要自己去找或拼一个值来填。
+配置文件由管理员维护，不由 AI 代填：缺字段就报给用户，不要自己去找或拼一个值来填。
 
 ## 常用命令
 
