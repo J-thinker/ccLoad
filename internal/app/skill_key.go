@@ -71,6 +71,21 @@ func (s *AuthService) authorizeSkill(c *gin.Context) {
 }
 
 /**
+ * @brief 仅对已通过运维路由白名单的请求跳过常规认证，不授予管理员身份。
+ * @param next 非运维请求的认证中间件
+ * @return 在 authorizeSkill 之后使用的认证分流中间件
+ */
+func withSkillKey(next gin.HandlerFunc) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if isSkill(c) {
+			c.Next()
+			return
+		}
+		next(c)
+	}
+}
+
+/**
  * @brief 仅允许管理员网页会话管理运维密钥，明文只在插入成功时返回一次。
  * @param c 已验证的网页请求
  */

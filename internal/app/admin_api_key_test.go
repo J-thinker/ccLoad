@@ -96,6 +96,8 @@ func TestAdminAPIKeyLifecycle(t *testing.T) {
 	request("GET", path, first, 401)
 	request("POST", path, first, 401)
 	request("DELETE", path, first, 401)
+	request("GET", "/admin/totp", first, 401)
+	request("DELETE", "/admin/sessions", first, 401)
 	request("GET", "/dashboard/session", first, 401)
 	request("GET", "/dashboard/stats", first, 200)
 	// 模拟升级前仅有摘要的密钥，不能把空掩码行的初始化时间当成生成时间。

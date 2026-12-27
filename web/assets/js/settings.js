@@ -3148,81 +3148,6 @@ function refreshSettingsTranslations() {
 }
 
 /**
- * @brief 两种密钥共用一次性展示区的复制和清除行为。
- * @param prefix 控件前缀
- * @param result 展示区
- * @param value 只读明文输入框
- * @return 清除明文并隐藏展示区的操作。
- */
-function bindKeyResult(prefix, result, value) {
-  const clear = () => {
-    value.value = '';
-    result.hidden = true;
-  };
-  document.getElementById(`${prefix}-key-dismiss`).onclick = clear;
-  document.getElementById(`${prefix}-key-copy`).onclick = async () => {
-    try {
-      await window.copyToClipboard(value.value);
-      window.showNotification(t('tokens.msg.copySuccess'), 'success');
-    } catch {
-      value.select();
-      window.showNotification(t('settings.adminKey.manual'), 'error');
-    }
-  };
-  window.addEventListener('pagehide', clear);
-  return clear;
-}
-
-/**
- * @brief 独立管理自动化密钥；不进入设置草稿，离开页面或关闭后清除明文。
- */
-function bindAdminAPIKey() {
-  const rotate = document.getElementById('admin-key-rotate');
-  if (!rotate) return;
-  const revoke = document.getElementById('admin-key-revoke');
-  const status = document.getElementById('admin-key-status');
-  const result = document.getElementById('admin-key-result');
-  const value = document.getElementById('admin-key-value');
-  let enabled = null;
-  const clear = bindKeyResult('admin', result, value);
-  const update = async (method) => {
-    rotate.disabled = revoke.disabled = true;
-    try {
-      if (method !== 'GET' && enabled && !await window.showConfirm({
-        title: 'Admin API Key', message: t('settings.adminKey.confirm'),
-        confirmText: method === 'POST' ? rotate.textContent : revoke.textContent
-      })) return;
-      clear();
-      const data = await fetchDataWithAuth('/admin/api-key', { method });
-      enabled = data.enabled;
-      const details = [t(enabled ? 'common.enabled' : 'common.disabled')];
-      if (enabled && data.mask) details.push(data.mask);
-      if (enabled && data.generated_at > 0) {
-        details.push(t('settings.adminKey.generatedAt', { time: formatRuntimeTimestamp(data.generated_at * 1000) }));
-      }
-      status.textContent = details.join(' · ');
-      rotate.textContent = t(enabled ? 'settings.adminKey.rotate' : 'settings.adminKey.generate');
-      revoke.hidden = !enabled;
-      if (data.key) {
-        value.value = data.key;
-        result.hidden = false;
-        value.select();
-      }
-    } catch (err) {
-      enabled = null;
-      status.textContent = err.message;
-      rotate.textContent = t('common.retry');
-      revoke.hidden = true;
-    } finally {
-      rotate.disabled = revoke.disabled = false;
-    }
-  };
-  rotate.onclick = () => update(enabled === null ? 'GET' : 'POST');
-  revoke.onclick = () => update('DELETE');
-  update('GET');
-}
-
-/**
  * @brief 单独管理运维密钥，列表仅保留公开元数据，明文只进入临时输入框。
  */
 function bindSkillKeys() {
@@ -3233,7 +3158,21 @@ function bindSkillKeys() {
   const result = document.getElementById('skill-key-result');
   const value = document.getElementById('skill-key-value');
   const path = '/admin/skill-keys';
-  const clear = bindKeyResult('skill', result, value);
+  const clear = () => {
+    value.value = '';
+    result.hidden = true;
+  };
+  document.getElementById('skill-key-dismiss').onclick = clear;
+  document.getElementById('skill-key-copy').onclick = async () => {
+    try {
+      await window.copyToClipboard(value.value);
+      window.showNotification(t('tokens.msg.copySuccess'), 'success');
+    } catch {
+      value.select();
+      window.showNotification(t('settings.adminKey.manual'), 'error');
+    }
+  };
+  window.addEventListener('pagehide', clear);
   const render = keys => {
     list.replaceChildren();
     for (const key of keys) {
@@ -3500,6 +3439,69 @@ function bindAdminSessions() {
     }
   });
   loadAdminSessions();
+}
+
+/**
+ * @brief 独立管理自动化密钥；不进入设置草稿，离开页面或关闭后清除明文。
+ */
+function bindAdminAPIKey() {
+  const rotate = document.getElementById('admin-key-rotate');
+  if (!rotate) return;
+  const revoke = document.getElementById('admin-key-revoke');
+  const status = document.getElementById('admin-key-status');
+  const result = document.getElementById('admin-key-result');
+  const value = document.getElementById('admin-key-value');
+  let enabled = null;
+  const clear = () => {
+    value.value = '';
+    result.hidden = true;
+  };
+  const update = async (method) => {
+    rotate.disabled = revoke.disabled = true;
+    try {
+      if (method !== 'GET' && enabled && !await window.showConfirm({
+        title: 'Admin API Key', message: t('settings.adminKey.confirm'),
+        confirmText: method === 'POST' ? rotate.textContent : revoke.textContent
+      })) return;
+      clear();
+      const data = await fetchDataWithAuth('/admin/api-key', { method });
+      enabled = data.enabled;
+      const details = [t(enabled ? 'common.enabled' : 'common.disabled')];
+      if (enabled && data.mask) details.push(data.mask);
+      if (enabled && data.generated_at > 0) {
+        details.push(t('settings.adminKey.generatedAt', { time: formatRuntimeTimestamp(data.generated_at * 1000) }));
+      }
+      status.textContent = details.join(' · ');
+      rotate.textContent = t(enabled ? 'settings.adminKey.rotate' : 'settings.adminKey.generate');
+      revoke.hidden = !enabled;
+      if (data.key) {
+        value.value = data.key;
+        result.hidden = false;
+        value.select();
+      }
+    } catch (err) {
+      enabled = null;
+      status.textContent = err.message;
+      rotate.textContent = t('common.retry');
+      revoke.hidden = true;
+    } finally {
+      rotate.disabled = revoke.disabled = false;
+    }
+  };
+  rotate.onclick = () => update(enabled === null ? 'GET' : 'POST');
+  revoke.onclick = () => update('DELETE');
+  document.getElementById('admin-key-dismiss').onclick = clear;
+  document.getElementById('admin-key-copy').onclick = async () => {
+    try {
+      await window.copyToClipboard(value.value);
+      window.showNotification(t('tokens.msg.copySuccess'), 'success');
+    } catch {
+      value.select();
+      window.showNotification(t('settings.adminKey.manual'), 'error');
+    }
+  };
+  window.addEventListener('pagehide', clear);
+  update('GET');
 }
 
 async function loadSettings() {

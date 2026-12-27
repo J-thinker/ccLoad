@@ -116,6 +116,9 @@ func TestSkillKeyPermissions(t *testing.T) {
 	}
 	for _, route := range []string{
 		"GET /admin/totp",
+		"POST /admin/totp/setup",
+		"POST /admin/totp",
+		"DELETE /admin/totp",
 		"GET /admin/sessions",
 		"DELETE /admin/sessions",
 		"DELETE /admin/sessions/other",
@@ -124,6 +127,7 @@ func TestSkillKeyPermissions(t *testing.T) {
 		request(first, method, url, "", 403)
 		request(admin, method, url, "", 401)
 	}
+	request(admin, "GET", path, "", 401)
 	request(admin, "POST", path, "{}", 401)
 	request(admin, "DELETE", path+"/"+id, "", 401)
 	request(admin, "GET", "/admin/settings", "", 200)

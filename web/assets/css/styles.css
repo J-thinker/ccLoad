@@ -9981,6 +9981,14 @@ body.web-hide-channels .chart-card--channel {
   display: none;
 }
 
+#admin-key-result {
+  width: 100%;
+}
+
+#admin-key-value {
+  margin-bottom: var(--space-2);
+}
+
 .skill-key-card {
   grid-column: 1 / -1;
 }
@@ -10002,13 +10010,11 @@ body.web-hide-channels .chart-card--channel {
 }
 
 #skill-key-list,
-#skill-key-result,
-#admin-key-result {
+#skill-key-result {
   width: 100%;
 }
 
-#skill-key-value,
-#admin-key-value {
+#skill-key-value {
   margin-bottom: var(--space-2);
 }
 

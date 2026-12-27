@@ -61,6 +61,7 @@
 - 两步验证、会话列表和会话吊销只允许管理员网页身份操作，不接受管理 API Key。
 - `/admin/api-key` 与 `/admin/skill-keys` 仅接受管理员网页会话。`X-Admin-API-Key` 中的 `ccskill_` 密钥逐请求查 `skill_keys` 主库，按方法和 Gin 路由模板授权，不授予管理员身份。只保存摘要和公开元数据，不设到期时间，吊销按独立随机 ID 删除。
 - 运维接口只返回渠道状态、Key 掩码和安全统计，不回显上游正文、错误原文、凭据指纹或编辑配置。新建默认启用，优先级不高于现有最高值（空库 0）；CSV 和粘贴统一走 `CreateOnly`，追加 Key 只插入新索引，不重建旧行。
+- `admin_api_key_hash` 为空即未启用，与 `admin_api_key_mask` 同事务更新，均不得从通用设置接口读写；掩码行的更新时间即生成时间。每次鉴权读存储，不走设置缓存。密钥独立于网页会话，修改 `CCLOAD_PASS` 和吊销全部会话均不影响它。新增凭据或会话管理接口须挂在 `server.go` 的 `webAdmin` 组，不得接受密钥；`/dashboard` 仅 `logs`、`stats` 接受密钥。
 
 ## API Token 网页登录
 

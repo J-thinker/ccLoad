@@ -26,10 +26,6 @@ const adminAPIKeyPrefix = "ccadmin_"
  */
 func (s *AuthService) withAdminAPIKey(web gin.HandlerFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if isSkill(c) {
-			c.Next()
-			return
-		}
 		key := c.GetHeader("X-Admin-API-Key")
 		if key == "" {
 			web(c)
