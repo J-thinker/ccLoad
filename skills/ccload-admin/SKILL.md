@@ -13,7 +13,9 @@ node scripts/ccload-admin.js channels health --range last_24h
 node scripts/ccload-admin.js channels expiry
 ```
 
-用 `groups create --name 备用` 创建分组。用 `channels keys 12` 查看掩码和索引，`channels append-keys 12 --file keys.txt` 追加 Key（每行一把，重复跳过，检查 `added` 和 `duplicates`），`channels restore-keys --ids 12,15` 批量恢复自动停用的 Key，按渠道查看 `restored`（可为 0）。
+用 `groups create --name 备用` 创建分组。用 `channels keys 12` 查看掩码和索引，`channels append-keys 12 --file keys.txt` 追加 Key，`channels restore-keys --ids 12,15` 批量恢复自动停用的 Key，按渠道查看 `restored`（可为 0）。
+
+`append-keys` 和 `import-keys` 每行一把 Key，返回 `added`（新增数）和 `duplicates`（重复行数）。全部 Key 重复时退出码为 0。
 
 命令、真实请求格式、导入语义和轮换步骤见 [references/admin-cli.md](references/admin-cli.md)。
 

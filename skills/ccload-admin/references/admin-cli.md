@@ -93,8 +93,9 @@ node scripts/ccload-admin.js channels export --ids 12,15 --file backup.csv
 ```
 
 - Skill Key 新建渠道默认启用，优先级封顶为当前最高值（空库 0）。`keys` 只展示索引、掩码和状态。CLI 按实际密钥前缀处理：`ccskill_` 沿用服务端掩码，`ccadmin_` 在本地掩码（首尾各三位，长度不超过六位时全遮盖）。
-- `append-keys` 给已有 API Key 渠道追加，不改旧 Key。每行一把，忽略空行和首尾空白；与本渠道已有 Key（含禁用项）或文件内前面行相同的值跳过。返回 `added`（新增数）和 `duplicates`（跳过的重复行数），全重复也成功。
-- `keys.txt` 每行一个裸 Key，无表头。复用网页粘贴导入，每行创建一个渠道 `east-1`、`east-2`，不覆盖同名渠道或重复 URL + Key。要把多个 Key 放入**同一渠道**，用上述 `create`。
+- `append-keys` 给已有 API Key 渠道追加，不改旧 Key。每行一把，忽略空行和首尾空白；与本渠道已有 Key（含禁用项）或文件内前面行相同的值跳过。
+- `import-keys` 读取无表头的 `keys.txt`，每行一个裸 Key，按行创建渠道 `east-1`、`east-2`。重复 URL + Key 跳过；仅渠道同名时不覆盖，报错并非零退出。要把多个 Key 放入**同一渠道**，用上述 `create`。
+- `append-keys` 和 `import-keys` 返回 `added`（新增数）和 `duplicates`（跳过的重复行数）。全部 N 行重复时返回 `added: 0`、`duplicates: N`，退出码为 0。
 - `import-csv` 使用 Skill Key 时只新增 API Key 渠道，跳过同名行；管理员 Key 仍可更新同名渠道。优先使用本服务导出的模板。最小示例（`urls` 是 CSV 转义后的 JSON 数组）：
 
 ```csv

@@ -194,7 +194,7 @@ function keyCSV(opts) {
 }
 
 /**
- * @brief 展开粘贴模式原因码，事务回滚时保留批次根因与每行原始错误。
+ * @brief 单 Key 导入跳过重复 URL 和 Key，事务回滚时保留批次根因与每行原始错误。
  * @param opts 导入参数
  * @param keys 是否使用单 Key 模式
  * @return 逐行导入结果
@@ -207,7 +207,15 @@ async function importCSV(opts, keys) {
     duplicateName: '渠道名称已存在', duplicateKey: '相同 URL 和 Key 已存在', requiresKey: '需要 API Key',
     singleKey: '每行只能有一个不含空白的 Key 和一个 URL', notCommitted: `批次未提交：${error}`
   };
+  if (keys) {
+    data.added = data.created;
+    data.duplicates = 0;
+  }
   for (const row of data.rows || []) {
+    if (keys && row.status === 'duplicate' && row.reason === 'duplicateKey' && !row.error) {
+      data.duplicates++;
+      continue;
+    }
     if (!row.error && row.reason) row.error = reasons[row.reason] || row.reason;
     if (row.status === 'empty') row.error = '空记录，未导入';
     if (row.error || row.status === 'failed') process.exitCode = 1;

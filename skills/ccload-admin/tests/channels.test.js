@@ -78,3 +78,35 @@ test('list and health count disabled keys separately; zero filters and restore c
   assert.equal((await run('ccskill_test', 'errors')).errors[0].status_code, 429);
   assert.deepEqual(await run('ccskill_test', 'restore-keys', '--ids', '1'), [{ channel_id: 1, ok: true, restored: 0 }]);
 });
+
+test('import-keys counts duplicate keys without masking name conflicts or invalid rows', async t => {
+  const fs = require('node:fs');
+  const dir = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'ccload-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = `${dir}/keys.txt`;
+  fs.writeFileSync(file, 'first\nsecond\n');
+  const duplicate = { status: 'duplicate', reason: 'duplicateKey' };
+  const rows = [duplicate, duplicate];
+  const run = await cli(t, () => ({ created: 0, skipped: rows.length, rows }));
+  const upload = () => run('ccskill_test', 'import-keys', '--file', file, '--prefix', 'east',
+    '--url', 'https://example.test', '--models', 'test');
+  const result = await upload();
+  assert.equal(result.added, 0);
+  assert.equal(result.duplicates, 2);
+  assert.deepEqual(result.rows, rows);
+
+  for (const failure of [
+    { status: 'duplicate', reason: 'duplicateName' },
+    { status: 'invalidKey', reason: 'singleKey' },
+    { status: 'failed', error: 'import failed' }
+  ]) {
+    rows[1] = failure;
+    await assert.rejects(upload(), err => {
+      assert.equal(err.code, 1);
+      const data = JSON.parse(err.stdout);
+      assert.equal(data.duplicates, 1);
+      assert.ok(data.rows[1].error);
+      return true;
+    });
+  }
+});
