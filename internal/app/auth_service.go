@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -27,8 +28,8 @@ import (
  * @brief 管理 Web 会话和 API 令牌的认证、访问策略与使用限额。
  */
 type AuthService struct {
-	pendingTOTP          totpSetup  ///< 待确认绑定，仅驻留内存，由 adminSessionMu 保护
-	adminSessionMu       sync.Mutex ///< 串行化管理员会话持久化及缓存变更
+	pendingTOTP          totpSetup  ///< 待确认绑定，仅驻留内存，由 totpMu 保护
+	totpMu               sync.Mutex ///< 串行化绑定变更与管理员登录签发
 	apiTokenLoginEnabled bool
 	apiTokenShowChannels bool
 	// Token 认证（管理界面使用的动态 Token）
@@ -229,14 +230,14 @@ func (s *AuthService) loadSessionsFromDB() error {
 	if err != nil {
 		return err
 	}
-	if !s.apiTokenLoginEnabled {
-		for hash, session := range sessions {
-			if session.Role == model.WebRoleAPIToken {
-				if err := s.store.DeleteWebSessionsByAuthTokenID(ctx, session.AuthTokenID); err != nil {
-					return err
-				}
-				delete(sessions, hash)
+	for hash, session := range sessions {
+		if session.FamilyID != "" {
+			delete(sessions, hash)
+		} else if session.Role == model.WebRoleAPIToken && !s.apiTokenLoginEnabled {
+			if err := s.store.DeleteWebSessionsByAuthTokenID(ctx, session.AuthTokenID); err != nil {
+				return err
 			}
+			delete(sessions, hash)
 		}
 	}
 
@@ -328,7 +329,15 @@ func (s *AuthService) generateToken() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-func (s *AuthService) webSession(token string) (model.WebSession, bool, error) {
+/**
+ * @brief 校验浏览器会话。管理员访问令牌可由其他实例轮换，始终以共享存储为准。
+ * @param ctx 当前请求上下文，取消时停止查询
+ * @param token 浏览器提交的访问令牌
+ * @return 通过校验的会话，无效时为空
+ * @return 会话有效时为真
+ * @return 存储查询或身份刷新失败时返回相应错误
+ */
+func (s *AuthService) webSession(ctx context.Context, token string) (model.WebSession, bool, error) {
 	tokenHash := model.HashToken(token)
 
 	s.tokensMux.RLock()
@@ -336,7 +345,13 @@ func (s *AuthService) webSession(token string) (model.WebSession, bool, error) {
 	s.tokensMux.RUnlock()
 
 	if !exists {
-		return model.WebSession{}, false, nil
+		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		stored, ok, err := s.store.GetWebSession(ctx, token)
+		if err != nil || !ok || stored.Role != model.WebRoleAdmin || stored.FamilyID == "" || stored.AuthTokenID != 0 || !time.Now().Before(stored.ExpiresAt) {
+			return model.WebSession{}, false, err
+		}
+		return stored, true, nil
 	}
 
 	if time.Now().After(session.ExpiresAt) {
@@ -346,16 +361,6 @@ func (s *AuthService) webSession(token string) (model.WebSession, bool, error) {
 		return model.WebSession{}, false, nil
 	}
 
-	if session.FamilyID != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		if _, ok, err := s.store.GetWebSession(ctx, token); err != nil || !ok {
-			if err == nil {
-				s.deleteWebSession(tokenHash)
-			}
-			return model.WebSession{}, false, err
-		}
-	}
 	validIdentity := session.Role == model.WebRoleAdmin && session.AuthTokenID == 0
 	if session.Role == model.WebRoleAPIToken {
 		if !s.apiTokenLoginEnabled {
@@ -449,14 +454,14 @@ func (s *AuthService) RequireWebAuth() gin.HandlerFunc {
 			if after, ok := strings.CutPrefix(authHeader, prefix); ok {
 				token := after
 
-				session, ok, err := s.webSession(token)
+				session, ok, err := s.webSession(c.Request.Context(), token)
 				if err != nil {
 					RespondErrorMsg(c, http.StatusServiceUnavailable, "authorization backend unavailable")
 					c.Abort()
 					return
 				}
 				if ok {
-					c.Set(webIdentityContextKey, WebIdentity{Role: session.Role, AuthTokenID: session.AuthTokenID, SessionHash: session.TokenHash, HideChannels: session.Role == model.WebRoleAPIToken && !s.apiTokenShowChannels})
+					c.Set(webIdentityContextKey, WebIdentity{Role: session.Role, AuthTokenID: session.AuthTokenID, SessionHash: cmp.Or(session.FamilyID, session.TokenHash), HideChannels: session.Role == model.WebRoleAPIToken && !s.apiTokenShowChannels})
 					c.Next()
 					return
 				}
@@ -479,7 +484,7 @@ func (s *AuthService) RequireAdminAuth() gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		session, ok, err := s.webSession(token)
+		session, ok, err := s.webSession(c.Request.Context(), token)
 		if err != nil {
 			RespondErrorMsg(c, http.StatusServiceUnavailable, "authorization backend unavailable")
 			c.Abort()
@@ -495,7 +500,7 @@ func (s *AuthService) RequireAdminAuth() gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		c.Set(webIdentityContextKey, WebIdentity{Role: session.Role, SessionHash: session.TokenHash, FamilyID: session.FamilyID})
+		c.Set(webIdentityContextKey, WebIdentity{Role: session.Role, SessionHash: cmp.Or(session.FamilyID, session.TokenHash)})
 		c.Next()
 	}
 }
@@ -799,8 +804,8 @@ func adminLoginRateKey(clientIP string) string {
 }
 
 /**
- * @brief 限流并校验登录凭据，仅为管理员签发刷新凭据。
- * @param c 管理密码或 API Token 登录请求
+ * @brief 校验登录凭据，管理员启用两步验证时须通过验码才能签发会话。
+ * @param c 管理员或 API Token 登录请求
  */
 func (s *AuthService) HandleLogin(c *gin.Context) {
 	clientIP := c.ClientIP()
@@ -821,8 +826,13 @@ func (s *AuthService) HandleLogin(c *gin.Context) {
 	switch req.Mode {
 	case model.WebRoleAdmin:
 		adminRateKey := adminLoginRateKey(clientIP)
-		if !s.loginRateLimiter.AllowAttempt(adminRateKey) {
+		finish := s.loginRateLimiter.ReserveAttempt(adminRateKey)
+		if finish == nil {
 			lockoutTime := s.loginRateLimiter.GetLockoutTime(adminRateKey)
+			if lockoutTime == 0 {
+				RespondErrorMsg(c, http.StatusTooManyRequests, "Too many concurrent login attempts")
+				return
+			}
 			RespondErrorWithData(c, http.StatusTooManyRequests, "Too many failed login attempts", gin.H{
 				"message":         fmt.Sprintf("Account locked for %d seconds. Please try again later.", lockoutTime),
 				"lockout_seconds": lockoutTime,
@@ -830,17 +840,21 @@ func (s *AuthService) HandleLogin(c *gin.Context) {
 			return
 		}
 		if err := bcrypt.CompareHashAndPassword(s.passwordHash, []byte(req.Password)); err != nil {
+			finish(true)
 			attemptCount := s.loginRateLimiter.GetAttemptCount(adminRateKey)
 			log.Printf("[WARN] 登录失败: IP=%s, 尝试次数=%d/5", clientIP, attemptCount)
 			RespondErrorMsg(c, http.StatusUnauthorized, "Invalid credentials")
 			return
 		}
-		s.adminSessionMu.Lock()
-		defer s.adminSessionMu.Unlock()
-		if !s.verifyAdminTOTP(c, strings.TrimSpace(req.Code)) {
+		s.totpMu.Lock()
+		defer s.totpMu.Unlock()
+		verified, invalidCode := s.verifyAdminTOTP(c, strings.TrimSpace(req.Code))
+		if !verified {
+			finish(invalidCode)
 			return
 		}
 		s.loginRateLimiter.RecordSuccess(adminRateKey)
+		finish(false)
 		s.issueAdminSession(c, "")
 		return
 	case model.WebRoleAPIToken:
@@ -920,32 +934,33 @@ func (s *AuthService) HandleLogin(c *gin.Context) {
  * @param c 携带访问凭据或刷新 Cookie 的请求
  */
 func (s *AuthService) HandleLogout(c *gin.Context) {
-	s.adminSessionMu.Lock()
-	defer s.adminSessionMu.Unlock()
 	token, ok := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer ")
 	if !ok {
 		token = ""
 	}
-	if raw, _ := c.Cookie(refreshCookie); raw != "" && c.GetHeader("X-CCLoad-Refresh") == "1" {
+	raw, _ := c.Cookie(refreshCookie)
+	useRefresh := raw != "" && c.GetHeader("X-CCLoad-Refresh") == "1"
+	if useRefresh {
 		token = raw
-		c.SetCookie(refreshCookie, "", -1, "/refresh", "", false, true)
 	}
 	if token != "" {
 		ctx := c.Request.Context()
 		session, ok, err := s.store.GetWebSession(ctx, token)
 		if err == nil && ok && session.FamilyID != "" {
-			err = s.store.RevokeAdminSessions(ctx, session.FamilyID)
-			if err == nil {
-				s.replaceAdminSession(session.FamilyID, model.WebSession{})
-			}
+			err = s.revokeAdminSessions(ctx, session.FamilyID)
 		} else if err == nil {
 			err = s.store.DeleteWebSession(ctx, token)
-			s.deleteWebSession(model.HashToken(token))
+			if err == nil {
+				s.deleteWebSession(model.HashToken(token))
+			}
 		}
 		if err != nil {
 			RespondErrorMsg(c, 503, "authorization backend unavailable")
 			return
 		}
+	}
+	if useRefresh {
+		c.SetCookie(refreshCookie, "", -1, "/refresh", "", false, true)
 	}
 	RespondJSON(c, http.StatusOK, gin.H{"message": "已登出"})
 }
