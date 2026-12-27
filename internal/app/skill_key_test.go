@@ -131,7 +131,13 @@ func TestSkillKeyPermissions(t *testing.T) {
 	if err != nil || !cfg.Enabled || cfg.Priority != 0 {
 		t.Fatalf("default enabled or priority: %v %v", cfg, err)
 	}
-	request(first, "POST", "/admin/channels/1/keys", `{"api_keys":["sk-appended-secret"]}`, 200)
+	batch := fmt.Sprintf(`{"api_keys":[%q,"sk-appended-secret"," sk-appended-secret "]}`, secret)
+	for i, key := range []string{first, admin} {
+		out := request(key, "POST", "/admin/channels/1/keys", batch, 200)
+		if !strings.Contains(out, fmt.Sprintf(`"added":%d`, 1-i)) || !strings.Contains(out, fmt.Sprintf(`"duplicates":%d`, 2+i)) {
+			t.Fatal(out)
+		}
+	}
 	if out := request(first, "GET", "/admin/channels/1/keys", "", 200); !strings.Contains(out, "sk-***a1b") {
 		t.Fatal(out)
 	}
@@ -152,7 +158,11 @@ func TestSkillKeyPermissions(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	request(first, "POST", "/admin/channels/1/keys-restore-auto", "{}", 200)
+	for _, want := range []string{`"restored":1`, `"restored":0`} {
+		if out := request(first, "POST", "/admin/channels/1/keys-restore-auto", "{}", 200); !strings.Contains(out, want) {
+			t.Fatal(out)
+		}
+	}
 	restored, err := store.GetAPIKeys(ctx, 1)
 	if err != nil || len(restored) != 4 || restored[2].Disabled || !restored[3].Disabled {
 		t.Fatal("restore must only enable automatically disabled keys")

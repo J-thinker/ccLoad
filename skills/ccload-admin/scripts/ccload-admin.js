@@ -13,7 +13,7 @@ const commands = {
   'channels list': { optional: ['search', 'status', 'group-id', 'auth-type', 'model', 'limit', 'offset'] },
   'channels health': { optional: ['range', 'group-id', 'model'] },
   'channels expiry': { optional: ['group-id'] },
-  'channels stats': { optional: ['channel-id', 'range', 'model'] },
+  'channels stats': { optional: ['channel-id', 'range', 'model', 'top'] },
   'channels errors': { optional: ['channel-id', 'range', 'model', 'status-code', 'limit', 'offset'] },
   'channels keys': { id: true },
   'channels append-keys': { id: true, required: ['file'] },
@@ -60,6 +60,27 @@ function integer(raw, min = 0) {
 }
 
 /**
+ * @brief 请求和输出共用同一把密钥，身份取决于实际前缀而非变量名。
+ */
+const key = process.env.CCLOAD_SKILL_API_KEY || process.env.CCLOAD_ADMIN_API_KEY;
+
+/**
+ * @brief 管理员响应只保留首尾各三位；短 Key 全遮盖，运维响应沿用服务端掩码。
+ * @param row 渠道 Key 记录
+ * @return 不含明文凭据的状态记录
+ */
+function keyStatus(row) {
+  const status = pick(row, 'key_index disabled auto_disabled cooldown_until');
+  if (key.startsWith('ccadmin_')) {
+    const chars = Array.from(row.api_key || '');
+    status.mask = chars.length <= 6 ? '****' : `${chars.slice(0, 3).join('')}***${chars.slice(-3).join('')}`;
+  } else {
+    status.mask = row.mask;
+  }
+  return status;
+}
+
+/**
  * @brief 只向配置的站点发送密钥；保留导入失败响应中的逐行结果。
  * @param route 固定 API 路径（可含查询串）
  * @param body 可选 JSON 或上传表单
@@ -67,8 +88,7 @@ function integer(raw, min = 0) {
  * @return ccLoad 响应信封或 CSV 字节
  */
 async function request(route, body, method = body ? 'POST' : 'GET') {
-  const { CCLOAD_BASE_URL: base, CCLOAD_SKILL_API_KEY: skillKey, CCLOAD_ADMIN_API_KEY: adminKey } = process.env;
-  const key = skillKey || adminKey;
+  const base = process.env.CCLOAD_BASE_URL;
   if (!base || !key) throw Error('Set CCLOAD_BASE_URL and CCLOAD_SKILL_API_KEY (or CCLOAD_ADMIN_API_KEY)');
   if (/[^!-~]/.test(key)) throw Error('Invalid API key');
   const url = new URL(base);
@@ -123,6 +143,40 @@ function health(channels, stats) {
     const { success, total } = totals.get(c.id) || { success: 0, total: 0 };
     return { ...c, success, total, window_success_rate: total ? success / total : null };
   }).sort((a, b) => (a.window_success_rate ?? 2) - (b.window_success_rate ?? 2));
+}
+
+/**
+ * @brief 按渠道汇总完整窗口，再按请求数截取模型；渠道峰值和最近请求不能按模型累加。
+ * @param data 统计接口数据，保留窗口及全局 RPM
+ * @param top 每个渠道最多展示的模型数，Infinity 表示全部
+ * @return 渠道汇总及折叠后的模型明细
+ */
+function statsReport({ stats, ...window }, top) {
+  const channels = [];
+  const common = 'channel_id channel_name channel_auth_type channel_priority cost_multiplier_min cost_multiplier_max ' +
+    'channel_peak_rpm last_success_at last_success_id last_request_at last_request_id last_request_status last_request_message';
+  const channelFields = common.split(' ');
+  const totals = ['success', 'error', 'total', 'total_input_tokens', 'total_output_tokens', 'total_cache_read_input_tokens',
+    'total_cache_creation_input_tokens', 'total_cost', 'effective_cost'];
+  for (const rows of Map.groupBy(stats || [], row => row.channel_id).values()) {
+    const channel = pick(rows[0], common);
+    for (const row of rows) {
+      for (const field of totals) {
+        if (row[field] != null) channel[field] = (channel[field] ?? 0) + row[field];
+      }
+    }
+    channel.success_rate = channel.total ? channel.success / channel.total : null;
+    channel.model_count = rows.length;
+    channel.hidden_models = Math.max(0, rows.length - top);
+    rows.sort((a, b) => b.total - a.total || a.model.localeCompare(b.model));
+    channel.models = rows.slice(0, top).map(row => {
+      const model = { ...row };
+      for (const field of channelFields) delete model[field];
+      return model;
+    });
+    channels.push(channel);
+  }
+  return { ...window, channels };
 }
 
 /**
@@ -219,9 +273,11 @@ async function channelReport(action, query, range) {
     }));
   }
   const fields = 'id name group_id group_name auth_type enabled priority effective_priority success_rate ' +
-    `cooldown_until key_count model_cooldowns reachability ${expiryFields}`;
+    `cooldown_until model_cooldowns reachability ${expiryFields}`;
   const rows = data.map(c => {
     const row = pick(c, fields);
+    row.total_key_count = c.key_cooldowns?.length ?? c.key_count;
+    row.enabled_key_count = c.key_count;
     row.key_issues = c.key_cooldowns?.filter(k => k.disabled || k.auto_disabled || k.cooldown_until);
     if (action === 'list') {
       row.models = c.model_preview || c.models?.map(m => m.model);
@@ -298,7 +354,7 @@ async function main() {
   const ids = o.ids !== undefined ? [...new Set(o.ids.split(',').map(v => integer(v, 1)))] : undefined;
   const query = new URLSearchParams();
   for (const name of ['group-id', 'channel-id', 'limit', 'offset', 'status-code']) {
-    if (o[name] !== undefined) query.set(name.replace('-', '_'), integer(o[name], ['group-id', 'offset'].includes(name) ? 0 : 1));
+    if (o[name] !== undefined) query.set(name.replace('-', '_'), integer(o[name], ['group-id', 'offset', 'status-code'].includes(name) ? 0 : 1));
   }
   for (const name of ['model', 'search', 'auth-type', 'status']) {
     if (o[name]) query.set(name.replace('-', '_'), o[name]);
@@ -319,9 +375,11 @@ async function main() {
     case 'channels list':
     case 'channels expiry':
     case 'channels health': return channelReport(action, query, range);
-    case 'channels stats':
+    case 'channels stats': {
+      const top = o.top === 'all' ? Infinity : integer(o.top ?? '10', 1);
       query.set('range', range);
-      return (await request(`/dashboard/stats?${query}`)).data;
+      return statsReport((await request(`/dashboard/stats?${query}`)).data, top);
+    }
     case 'channels errors': {
       query.set('range', range);
       query.set('log_source', 'all');
@@ -331,7 +389,7 @@ async function main() {
     }
     case 'channels keys': {
       const { data } = await request(`${channels}/${id}/keys`);
-      return data.map(k => pick(k, 'key_index mask disabled auto_disabled cooldown_until'));
+      return data.map(keyStatus);
     }
     case 'channels append-keys': {
       const keys = fs.readFileSync(o.file, 'utf8').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
@@ -368,8 +426,8 @@ async function main() {
       const results = [];
       for (const channel_id of ids) {
         try {
-          await request(`${channels}/${channel_id}/keys-restore-auto`, {});
-          results.push({ channel_id, ok: true });
+          const { data } = await request(`${channels}/${channel_id}/keys-restore-auto`, {});
+          results.push({ channel_id, ok: true, restored: data.restored });
         } catch (err) {
           process.exitCode = 1;
           results.push({ channel_id, error: err.message });

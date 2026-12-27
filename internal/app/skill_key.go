@@ -160,7 +160,7 @@ func skillChannel(ch ChannelWithCooldown) gin.H {
 }
 
 /**
- * @brief 追加普通 Key，不接收索引、旧行或渠道配置；唯一索引冲突时整批失败。
+ * @brief 忽略渠道内已有及批内重复的 Key，并发索引冲突时整批失败。
  * @param c 包含 api_keys 字符串数组的请求
  * @note 仅执行 INSERT，成功后刷新渠道和密钥缓存。
  */
@@ -189,18 +189,29 @@ func (s *Server) appendChannelKeys(c *gin.Context) {
 		return
 	}
 	next := 0
+	seen := make(map[string]bool, len(keys)+len(req.Keys))
 	for _, k := range keys {
+		seen[k.APIKey] = true
 		next = max(next, k.KeyIndex+1)
 	}
 	added := make([]*model.APIKey, 0, len(req.Keys))
 	now := model.JSONTime{Time: time.Now()}
-	for i, raw := range req.Keys {
+	for _, raw := range req.Keys {
 		key := strings.TrimSpace(raw)
 		if key == "" || strings.ContainsAny(key, " \r\n\t") || util.IsMaskedAPIKey(key) {
 			RespondErrorMsg(c, 400, "invalid API key")
 			return
 		}
-		added = append(added, &model.APIKey{ChannelID: id, KeyIndex: next + i, APIKey: key, KeyStrategy: channelKeyStrategy(keys), CostMultiplier: 1, CreatedAt: now, UpdatedAt: now})
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		added = append(added, &model.APIKey{ChannelID: id, KeyIndex: next + len(added), APIKey: key, KeyStrategy: channelKeyStrategy(keys), CostMultiplier: 1, CreatedAt: now, UpdatedAt: now})
+	}
+	result := gin.H{"added": len(added), "duplicates": len(req.Keys) - len(added)}
+	if len(added) == 0 {
+		RespondJSON(c, 200, result)
+		return
 	}
 	if err := s.store.CreateAPIKeysBatch(ctx, added); err != nil {
 		RespondErrorMsg(c, 409, "cannot append keys")
@@ -210,7 +221,7 @@ func (s *Server) appendChannelKeys(c *gin.Context) {
 	if cache := s.getChannelCache(); cache != nil {
 		cache.RefreshChannelKeyCount(ctx, id)
 	}
-	RespondJSON(c, 200, gin.H{"added": len(added)})
+	RespondJSON(c, 200, result)
 }
 
 /**

@@ -25,6 +25,10 @@ node scripts/ccload-admin.js channels list --status cooldown --auth-type api_key
 node scripts/ccload-admin.js channels health --range last_24h --group-id 3
 node scripts/ccload-admin.js channels health --range last_1h --model gpt-4o
 node scripts/ccload-admin.js channels stats --channel-id 12 --range today
+node scripts/ccload-admin.js channels stats --channel-id 12 --top 5
+node scripts/ccload-admin.js channels stats --channel-id 12 --top all
+node scripts/ccload-admin.js channels stats --channel-id 12 --model gpt-4o
+node scripts/ccload-admin.js channels errors --status-code 0
 node scripts/ccload-admin.js channels errors --channel-id 12 --range last_6h --limit 200 --offset 0
 node scripts/ccload-admin.js channels errors --status-code 429
 node scripts/ccload-admin.js channels expiry --group-id 3
@@ -32,9 +36,10 @@ node scripts/ccload-admin.js channels usage 18
 node scripts/ccload-admin.js channels test 12 --model gpt-4o --protocol openai --key-index 0
 ```
 
-- `list` 默认全部；`--status enabled|disabled|cooldown`。指定分页时每页最多 1000，`total` 是过滤后总数；模型名最多预览 12 个，可用 `--model` 精确筛选。`key_issues` 仅列出冷却或停用的 Key 索引。
+- `list` 默认全部；`--status enabled|disabled|cooldown`。指定分页时每页最多 1000，`total` 是过滤后总数；模型名最多预览 12 个，可用 `--model` 精确筛选。`list` 和 `health` 中，`total_key_count` 是 Key 总数，`enabled_key_count` 是未禁用数（包含冷却中，不等于立即可用数）。`key_issues` 仅列出冷却或停用的 Key 索引和状态。
 - `health` 合并渠道状态和代理统计，按 `window_success_rate`（窗口内总成功数 / 总请求数，0–1）升序；无流量为 `null`。`success_rate` 和 `effective_priority` 来自服务端健康度模式，可能缺省，和指定窗口不是同一口径。
-- `stats` 只统计代理流量，按渠道、模型列出成功/失败、时延、Token、费用和 RPM。`errors` 在一页日志中筛出非 2xx（包括状态 0），含手动测试、定时检测等来源；默认扫描 200 条，按 `scanned` 递增 `--offset` 直到覆盖 `total_logs`，不要将空页当作无错误。已知状态码可用 `--status-code` 在服务端过滤。
+- `stats` 只统计代理流量，CLI 按渠道汇总成功、失败、总请求数、成功率（0–1）、Token 和费用。`channels[].models` 默认按请求数降序展示每个渠道前 10 个模型，保留模型时延和 RPM。`model_count` 是匹配模型数，`hidden_models` 是折叠数。`--top N`（正整数）和 `--top all` 只影响展示，不改变汇总；`--model NAME` 在服务端筛选后再汇总。最近请求与渠道峰值 RPM 只在渠道层展示。
+- `errors` 在一页日志中筛出非 2xx（包括状态 0），含手动测试、定时检测等来源；默认扫描 200 条，按 `scanned` 递增 `--offset` 直到覆盖 `total_logs`，不要将空页当作无错误。已知状态码可用 `--status-code` 在服务端过滤，例如 `--status-code 0` 只查网络错误；省略时不限制状态码。
 - `--range` 默认 `last_24h`，也支持 `last_1h`、`last_6h`、`today`、`yesterday`、`this_week`、`last_week`、`this_month`、`last_month`。
 - `expiry` 分开显示 OAuth 访问令牌和 Codex 订阅的到期时间及过期判断，`null` 表示未知或不适用。结合 `codex_requires_reauthorization` 判断是否需要重新授权。`usage` 主动刷新单个 OAuth 渠道的上游额度。
 - `test` 默认 `openai`；按入口选 `anthropic`、`codex`、`gemini`，决策渠道传 `system_one`。`--key-index` 从 0 开始，省略由后端选 Key。测试失败即使 HTTP 200 也非零退出。
@@ -59,7 +64,7 @@ node scripts/ccload-admin.js channels clear-cooldowns --ids 12,15
 node scripts/ccload-admin.js channels restore-keys --ids 12
 ```
 
-`--ids` 支持单个或逗号分隔的正整数；优先级数值越大越优先，负数写作 `--value=-10`。分组 0 表示移出分组。启用也会清冷却。`clear-cooldowns` 清渠道、Key、模型和 URL 的冷却；`restore-keys` 逐渠道恢复因错误自动停用的 Key，不恢复手动停用的 Key，不删除日志。检查 `updated`、`unchanged`、`not_found`，分组和优先级只返回计数，务必回读。
+`--ids` 支持单个或逗号分隔的正整数；优先级数值越大越优先，负数写作 `--value=-10`。分组 0 表示移出分组。启用也会清冷却。`clear-cooldowns` 清渠道、Key、模型和 URL 的冷却；`restore-keys` 逐渠道恢复因错误自动停用的 Key，不恢复手动停用或模型范围为空的 Key，不删除日志。成功时每个渠道返回实际恢复数 `restored`，没有可恢复项时为 0。检查 `updated`、`unchanged`、`not_found`，分组和优先级只返回计数，务必回读。
 
 ## 添加、导入与导出
 
@@ -87,7 +92,8 @@ node scripts/ccload-admin.js channels import-oauth --provider codex --file a.jso
 node scripts/ccload-admin.js channels export --ids 12,15 --file backup.csv
 ```
 
-- Skill Key 新建渠道默认启用，优先级封顶为当前最高值（空库 0）。`keys` 查看 Key 索引和状态，`append-keys` 给已有 API Key 渠道追加，不改旧 Key。
+- Skill Key 新建渠道默认启用，优先级封顶为当前最高值（空库 0）。`keys` 只展示索引、掩码和状态。CLI 按实际密钥前缀处理：`ccskill_` 沿用服务端掩码，`ccadmin_` 在本地掩码（首尾各三位，长度不超过六位时全遮盖）。
+- `append-keys` 给已有 API Key 渠道追加，不改旧 Key。每行一把，忽略空行和首尾空白；与本渠道已有 Key（含禁用项）或文件内前面行相同的值跳过。返回 `added`（新增数）和 `duplicates`（跳过的重复行数），全重复也成功。
 - `keys.txt` 每行一个裸 Key，无表头。复用网页粘贴导入，每行创建一个渠道 `east-1`、`east-2`，不覆盖同名渠道或重复 URL + Key。要把多个 Key 放入**同一渠道**，用上述 `create`。
 - `import-csv` 使用 Skill Key 时只新增 API Key 渠道，跳过同名行；管理员 Key 仍可更新同名渠道。优先使用本服务导出的模板。最小示例（`urls` 是 CSV 转义后的 JSON 数组）：
 

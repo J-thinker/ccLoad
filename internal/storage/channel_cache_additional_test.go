@@ -740,7 +740,7 @@ func TestChannelCache_ConcurrentKeyCountRecovery(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Go(func() { cache.RefreshChannelKeyCount(ctx, cfg.ID) })
 	<-blocking.loaded
-	err = store.RestoreAutoDisabledKeys(ctx, cfg.ID)
+	_, err = store.RestoreAutoDisabledKeys(ctx, cfg.ID)
 	cache.InvalidateAPIKeysCache(cfg.ID)
 	wg.Go(func() { cache.RefreshChannelKeyCount(ctx, cfg.ID) })
 	close(blocking.release)

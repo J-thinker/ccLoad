@@ -290,6 +290,15 @@ func TestBuildLogFilter(t *testing.T) {
 			},
 		},
 		{
+			name:  "network errors",
+			query: "status_code=0",
+			check: func(t *testing.T, lf model.LogFilter) {
+				if lf.StatusCode == nil || *lf.StatusCode != 0 {
+					t.Error("expected explicit StatusCode=0")
+				}
+			},
+		},
+		{
 			name:  "status_code",
 			query: "status_code=200",
 			check: func(t *testing.T, lf model.LogFilter) {

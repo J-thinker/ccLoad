@@ -1,0 +1,80 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { execFile } = require('node:child_process');
+const { once } = require('node:events');
+const { createServer } = require('node:http');
+const { test } = require('node:test');
+const { promisify } = require('node:util');
+
+/**
+ * @brief 通过实际命令行访问本地模拟接口，不继承外部管理凭据。
+ * @param t 测试上下文，结束时关闭监听
+ * @param respond 按请求 URL 构造数据
+ * @return 使用指定密钥执行渠道命令并解析 JSON 的函数
+ */
+async function cli(t, respond) {
+  const server = createServer((req, res) => {
+    const data = respond(new URL(req.url, 'http://localhost'));
+    res.end(JSON.stringify({ success: true, data }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  return async (key, ...args) => {
+    const env = { CCLOAD_BASE_URL: `http://127.0.0.1:${server.address().port}`, CCLOAD_SKILL_API_KEY: key };
+    const { stdout } = await promisify(execFile)(process.execPath, [require.resolve('../scripts/ccload-admin.js'), 'channels', ...args], { env });
+    return JSON.parse(stdout);
+  };
+}
+
+test('keys uses the selected credential prefix, not the variable name', async t => {
+  const run = await cli(t, () => [{ api_key: 'sk-private-123', mask: 'server' }, { api_key: 'short', mask: '****' }]);
+  assert.deepEqual(await run('ccadmin_test', 'keys', '1'), [{ mask: 'sk-***123' }, { mask: '****' }]);
+  assert.deepEqual(await run('ccskill_test', 'keys', '1'), [{ mask: 'server' }, { mask: '****' }]);
+});
+
+test('stats folds per channel after summing, without summing peaks or repeating last requests', async t => {
+  const run = await cli(t, url => {
+    assert.equal(url.searchParams.has('top'), false);
+    const stats = Array.from({ length: 12 }, (_, i) => ({ channel_id: 1, model: `m${i}`, success: i, error: 1,
+      total: i + 1, total_input_tokens: 2, effective_cost: 0.5, channel_peak_rpm: 30, last_request_id: 42 }));
+    stats.push({ channel_id: 2, model: 'other', success: 0, error: 1, total: 1 });
+    return { stats: stats.filter(r => !url.searchParams.has('model') || url.searchParams.get('model') === r.model) };
+  });
+  const stats = (...args) => run('ccskill_test', 'stats', ...args);
+  const { channels: [a, b] } = await stats();
+  assert.equal(a.models.length, 10);
+  assert.equal(a.hidden_models, 2);
+  assert.equal(a.models[0].model, 'm11');
+  assert.equal(a.total, 78);
+  assert.equal(a.success_rate, 66 / 78);
+  assert.equal(a.total_input_tokens, 24);
+  assert.equal(a.effective_cost, 6);
+  assert.equal(a.channel_peak_rpm, 30);
+  assert.equal(a.last_request_id, 42);
+  assert.equal(a.models[0].last_request_id, undefined);
+  assert.equal(b.models.length, 1);
+  assert.equal((await stats('--top', '2')).channels[0].models.length, 2);
+  assert.equal((await stats('--top', 'all')).channels[0].models.length, 12);
+  assert.equal((await stats('--model', 'm0')).channels[0].total, 1);
+  await assert.rejects(stats('--top', '0'), /Expected integer/);
+});
+
+test('list and health count disabled keys separately; zero filters and restore counts survive', async t => {
+  const run = await cli(t, url => {
+    if (url.pathname.endsWith('/stats')) return { stats: [] };
+    if (url.pathname.endsWith('/keys-restore-auto')) return { ok: true, restored: 0 };
+    if (url.pathname.endsWith('/logs')) return [{ status_code: Number(url.searchParams.get('status_code') ?? 429) }];
+    return [{ id: 1, key_count: 1, key_cooldowns: [{ cooldown_until: 123 }, { disabled: true }] }];
+  });
+  for (const action of ['list', 'health']) {
+    const [channel] = (await run('ccskill_test', action)).channels;
+    assert.equal(channel.total_key_count, 2);
+    assert.equal(channel.enabled_key_count, 1);
+    assert.equal(channel.key_issues.length, 2);
+  }
+  assert.equal((await run('ccskill_test', 'errors', '--status-code', '0')).errors[0].status_code, 0);
+  assert.equal((await run('ccskill_test', 'errors')).errors[0].status_code, 429);
+  assert.deepEqual(await run('ccskill_test', 'restore-keys', '--ids', '1'), [{ channel_id: 1, ok: true, restored: 0 }]);
+});

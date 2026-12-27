@@ -797,9 +797,10 @@ func unmarshalAPIKeyDetectedModels(raw string, key *model.APIKey) error {
  * @brief 仅恢复当前仍由凭据三振禁用且模型范围非空的 Key，绝不覆盖手动停用。
  * @param ctx 存储上下文
  * @param channelID 目标渠道 ID
+ * @return 实际恢复数，无匹配或失败时为 0
  * @return 渠道不可编辑或写入失败时返回错误
  */
-func (s *SQLStore) RestoreAutoDisabledKeys(ctx context.Context, channelID int64) error {
+func (s *SQLStore) RestoreAutoDisabledKeys(ctx context.Context, channelID int64) (int64, error) {
 	return s.enableAPIKeys(ctx, channelID, nil)
 }
 
@@ -813,7 +814,8 @@ func (s *SQLStore) RestoreAutoDisabledKeys(ctx context.Context, channelID int64)
  */
 func (s *SQLStore) SetAPIKeyDisabled(ctx context.Context, channelID int64, keyIndex int, disabled bool) error {
 	if !disabled {
-		return s.enableAPIKeys(ctx, channelID, &keyIndex)
+		_, err := s.enableAPIKeys(ctx, channelID, &keyIndex)
+		return err
 	}
 	if err := s.ensureAPIKeyChannelMutable(ctx, channelID); err != nil {
 		return err
@@ -832,12 +834,13 @@ func (s *SQLStore) SetAPIKeyDisabled(ctx context.Context, channelID int64, keyIn
  * @param ctx 存储上下文
  * @param channelID 可编辑的渠道 ID
  * @param keyIndex 指定单把；nil 时只批量恢复三振禁用且模型范围非空的 Key
+ * @return 更新行数，事务失败时为 0
  * @return 渠道不可编辑或事务失败时返回错误
  * @note 不清除其它渠道或模型故障；批量条件在写入时检查，不信任前端快照。
  */
-func (s *SQLStore) enableAPIKeys(ctx context.Context, channelID int64, keyIndex *int) error {
+func (s *SQLStore) enableAPIKeys(ctx context.Context, channelID int64, keyIndex *int) (int64, error) {
 	if err := s.ensureAPIKeyChannelMutable(ctx, channelID); err != nil {
-		return err
+		return 0, err
 	}
 	filter := "channel_id = ? AND disabled = 1 AND credential_strikes = 3 AND model_scope_empty = 0"
 	args := []any{channelID}
@@ -846,7 +849,8 @@ func (s *SQLStore) enableAPIKeys(ctx context.Context, channelID int64, keyIndex 
 		args = append(args, *keyIndex)
 	}
 	now := timeToUnix(time.Now())
-	return s.WithTransaction(ctx, func(tx *sql.Tx) error {
+	var count int64
+	err := s.WithTransaction(ctx, func(tx *sql.Tx) error {
 		// 只有最早恢复的启用 Key 与渠道截止时间一致，才是全 Key 耗尽的联动冷却。
 		if _, err := s.execTx(ctx, tx, `UPDATE channels SET cooldown_until = 0, cooldown_duration_ms = 0, updated_at = ?
             WHERE id = ? AND cooldown_until > ? AND cooldown_until = (
@@ -854,11 +858,19 @@ func (s *SQLStore) enableAPIKeys(ctx context.Context, channelID int64, keyIndex 
             ) AND EXISTS (SELECT 1 FROM api_keys WHERE `+filter+`)`, append([]any{now, channelID, now, channelID}, args...)...); err != nil {
 			return err
 		}
-		_, err := s.execTx(ctx, tx, `UPDATE api_keys SET disabled = 0, model_scope_empty = 0,
+		result, err := s.execTx(ctx, tx, `UPDATE api_keys SET disabled = 0, model_scope_empty = 0,
             credential_strikes = 0, forbidden_strikes = 0, cooldown_until = 0, cooldown_duration_ms = 0, updated_at = ?
             WHERE `+filter, append([]any{now}, args...)...)
+		if err != nil {
+			return err
+		}
+		count, err = result.RowsAffected()
 		return err
 	})
+	if err != nil {
+		return 0, err
+	}
+	return count, nil
 }
 
 func (s *SQLStore) ensureAPIKeyChannelMutable(ctx context.Context, channelID int64) error {

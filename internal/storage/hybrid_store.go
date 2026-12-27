@@ -480,14 +480,15 @@ func (h *HybridStore) SetURLDisabled(ctx context.Context, channelID int64, url s
  * @brief 仅恢复当前仍由凭据三振禁用且模型范围非空的 Key，绝不覆盖手动停用。
  * @param ctx 存储上下文
  * @param channelID 目标渠道 ID
+ * @return 实际恢复数，无匹配或失败时为 0
  * @return 渠道不可编辑或写入失败时返回错误
  */
-func (h *HybridStore) RestoreAutoDisabledKeys(ctx context.Context, channelID int64) error {
-	if err := h.sqlite.RestoreAutoDisabledKeys(ctx, channelID); err != nil {
-		return err
+func (h *HybridStore) RestoreAutoDisabledKeys(ctx context.Context, channelID int64) (int64, error) {
+	n, err := h.sqlite.RestoreAutoDisabledKeys(ctx, channelID)
+	if err == nil && n > 0 {
+		h.markChannelDirty(channelID, false)
 	}
-	h.markChannelDirty(channelID, false)
-	return nil
+	return n, err
 }
 
 func (h *HybridStore) SetAPIKeyDisabled(ctx context.Context, channelID int64, keyIndex int, disabled bool) error {

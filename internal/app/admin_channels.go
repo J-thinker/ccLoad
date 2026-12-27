@@ -1383,7 +1383,8 @@ func (s *Server) HandleRestoreAutoDisabledKeys(c *gin.Context) {
 	if !s.requireMutableAPIKeys(c, id) {
 		return
 	}
-	if err := s.store.RestoreAutoDisabledKeys(c.Request.Context(), id); err != nil {
+	restored, err := s.store.RestoreAutoDisabledKeys(c.Request.Context(), id)
+	if err != nil {
 		RespondErrorMsg(c, http.StatusInternalServerError, "restore auto-disabled keys failed")
 		return
 	}
@@ -1391,7 +1392,7 @@ func (s *Server) HandleRestoreAutoDisabledKeys(c *gin.Context) {
 	if cache := s.getChannelCache(); cache != nil {
 		cache.RefreshChannelKeyCount(c.Request.Context(), id)
 	}
-	RespondJSON(c, http.StatusOK, gin.H{"ok": true})
+	RespondJSON(c, http.StatusOK, gin.H{"ok": true, "restored": restored})
 }
 
 /**
