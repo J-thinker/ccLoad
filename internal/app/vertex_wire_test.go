@@ -1018,7 +1018,7 @@ func TestProxy_VertexPublisherURLWithAPIKeyKeepsGoogleAPIKey(t *testing.T) {
 }
 
 /**
- * @brief 验证 Vertex 明确拒绝 topP 范围时只拒绝当前请求，其他异常保留原有故障切换。
+ * @brief 验证 Vertex topP 范围错误和通用 400 直返，403 仍冷却并换渠。
  * @param t 测试上下文。
  */
 func TestProxy_VertexTopPRangeRejection(t *testing.T) {
@@ -1036,15 +1036,14 @@ func TestProxy_VertexTopPRangeRejection(t *testing.T) {
 		ordinary   bool
 		chat       bool
 		bodyRule   bool
-		wantReturn bool
 	}{
-		{name: "express range message", status: 400, body: plain, wantReturn: true},
-		{name: "express structured violation", status: 400, body: structured, wantReturn: true},
-		{name: "express structured violation with ErrorInfo", status: 400, body: structuredWithErrorInfo, wantReturn: true},
-		{name: "service account range message", status: 400, body: plain, oauth: true, wantReturn: true},
-		{name: "express stream error", status: 400, body: plain, sse: true, wantReturn: true},
-		{name: "express stream structured violation with ErrorInfo", status: 400, body: structuredWithErrorInfo, sse: true, wantReturn: true},
-		{name: "Chat top_p translated to Vertex", status: 400, body: plain, chat: true, wantReturn: true},
+		{name: "express range message", status: 400, body: plain},
+		{name: "express structured violation", status: 400, body: structured},
+		{name: "express structured violation with ErrorInfo", status: 400, body: structuredWithErrorInfo},
+		{name: "service account range message", status: 400, body: plain, oauth: true},
+		{name: "express stream error", status: 400, body: plain, sse: true},
+		{name: "express stream structured violation with ErrorInfo", status: 400, body: structuredWithErrorInfo, sse: true},
+		{name: "Chat top_p translated to Vertex", status: 400, body: plain, chat: true},
 		{name: "topP invalid only after channel rule", status: 400, body: plain, bodyRule: true},
 		{name: "structured topP invalid only after channel rule", status: 400, body: structuredWithErrorInfo, bodyRule: true},
 		{name: "unknown invalid argument", status: 400, body: `{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"Request rejected"}}`},
@@ -1114,7 +1113,7 @@ func TestProxy_VertexTopPRangeRejection(t *testing.T) {
 				t.Fatalf("primary calls = %v, bodies = %q", calls, bodies)
 			}
 			otherCalls, _ := fallback.calls()
-			if tc.wantReturn {
+			if tc.status == http.StatusBadRequest {
 				if response.Code != http.StatusBadRequest || !bytes.Equal(response.Body.Bytes(), []byte(tc.body)) || len(otherCalls) != 0 {
 					t.Errorf("want original 400 and no retries, got status=%d body=%s fallback calls=%d", response.Code, response.Body.String(), len(otherCalls))
 				}
@@ -1128,10 +1127,9 @@ func TestProxy_VertexTopPRangeRejection(t *testing.T) {
 			if err := errors.Join(modelErr, keyErr, channelErr); err != nil {
 				t.Fatal(err)
 			}
-			wantModel := !tc.wantReturn && tc.status == http.StatusBadRequest
-			wantKey := !tc.wantReturn && tc.status == http.StatusForbidden
-			if (len(models) != 0) != wantModel || (len(keys) != 0) != wantKey || (len(channels) != 0) == tc.wantReturn {
-				t.Errorf("models=%v keys=%v channels=%v, want model/key/channel cooldown=%t/%t/%t", models, keys, channels, wantModel, wantKey, !tc.wantReturn)
+			wantCooldown := tc.status == http.StatusForbidden
+			if len(models) != 0 || (len(keys) != 0) != wantCooldown || (len(channels) != 0) != wantCooldown {
+				t.Errorf("models=%v keys=%v channels=%v, want no model cooldown and key/channel cooldown=%t", models, keys, channels, wantCooldown)
 			}
 		})
 	}

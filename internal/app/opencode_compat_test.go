@@ -1631,12 +1631,11 @@ func TestOpenCodeProtocolNegotiationScopeAndExhaustion(t *testing.T) {
 		name, endpoint, mode, errorBody string
 		protocols                       []string
 		wantAttempts                    int
-		wantNoCooldown                  bool
 	}{
-		{name: "exhausted auto", endpoint: "https://opencode.ai/zen", mode: model.ProtocolTransformModeAuto, errorBody: openCodeUnsupportedProtocolResponse, wantAttempts: 4, wantNoCooldown: true},
-		{name: "declared auto", endpoint: "https://opencode.ai/zen", mode: model.ProtocolTransformModeAuto, protocols: []string{"openai"}, errorBody: openCodeUnsupportedProtocolResponse, wantAttempts: 1, wantNoCooldown: true},
-		{name: "declared local", endpoint: "https://opencode.ai/zen/go", mode: model.ProtocolTransformModeLocal, protocols: []string{"openai"}, errorBody: openCodeUnsupportedProtocolResponse, wantAttempts: 1, wantNoCooldown: true},
-		{name: "upstream mode", endpoint: "https://opencode.ai/zen", mode: model.ProtocolTransformModeUpstream, errorBody: openCodeUnsupportedProtocolResponse, wantAttempts: 1, wantNoCooldown: true},
+		{name: "exhausted auto", endpoint: "https://opencode.ai/zen", mode: model.ProtocolTransformModeAuto, errorBody: openCodeUnsupportedProtocolResponse, wantAttempts: 4},
+		{name: "declared auto", endpoint: "https://opencode.ai/zen", mode: model.ProtocolTransformModeAuto, protocols: []string{"openai"}, errorBody: openCodeUnsupportedProtocolResponse, wantAttempts: 1},
+		{name: "declared local", endpoint: "https://opencode.ai/zen/go", mode: model.ProtocolTransformModeLocal, protocols: []string{"openai"}, errorBody: openCodeUnsupportedProtocolResponse, wantAttempts: 1},
+		{name: "upstream mode", endpoint: "https://opencode.ai/zen", mode: model.ProtocolTransformModeUpstream, errorBody: openCodeUnsupportedProtocolResponse, wantAttempts: 1},
 		{name: "other host", endpoint: "https://gateway.example/inference", mode: model.ProtocolTransformModeAuto, errorBody: openCodeUnsupportedProtocolResponse, wantAttempts: 1},
 		{name: "mixed URLs actual other host", endpoint: "https://gateway.example/inference", mode: model.ProtocolTransformModeAuto, errorBody: openCodeUnsupportedProtocolResponse, wantAttempts: 1},
 		{name: "ordinary data error", endpoint: "https://opencode.ai/zen", mode: model.ProtocolTransformModeAuto, errorBody: `{"error":{"type":"invalid_request_error","message":"ModelProtocolUnsupported in prompt is invalid"}}`, wantAttempts: 1},
@@ -1691,20 +1690,10 @@ func TestOpenCodeProtocolNegotiationScopeAndExhaustion(t *testing.T) {
 				if requests != tc.wantAttempts*repeats {
 					t.Fatalf("requests=%d, want %d", requests, tc.wantAttempts*repeats)
 				}
-				if tc.wantNoCooldown {
-					assertOpenCodeNoPersistedCooldown(t, env.server)
-					for _, stat := range env.server.urlSelector.GetURLStats(cfg.ID, cfg.GetURLs()) {
-						if stat.CooledDown {
-							t.Fatalf("protocol negotiation cooled URL: %+v", stat)
-						}
-					}
-				} else {
-					models, err := env.store.GetAllModelCooldowns(ctx)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if !models[cfg.ID]["model-free"].After(time.Now()) {
-						t.Fatalf("ordinary 400 classification changed: %v", models)
+				assertOpenCodeNoPersistedCooldown(t, env.server)
+				for _, stat := range env.server.urlSelector.GetURLStats(cfg.ID, cfg.GetURLs()) {
+					if stat.CooledDown {
+						t.Fatalf("HTTP 400 cooled URL: %+v", stat)
 					}
 				}
 			})

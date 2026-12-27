@@ -537,7 +537,6 @@ func TestHandleError_CoolsOnlyCurrentModel(t *testing.T) {
 		input ErrorInput
 	}
 	tests := []testCase{
-		{"http_400", ErrorInput{StatusCode: 400, ErrorBody: []byte(`{"error":{"message":"invalid request"}}`)}},
 		{"http_413", ErrorInput{StatusCode: 413, ErrorBody: []byte(`{"code":"RequestTooLarge","message":"Request body size exceeds maximum allowed size"}`)}},
 		{"upstream_499", ErrorInput{StatusCode: 499, ErrorBody: []byte(`{"error":"client closed request"}`)}},
 		{"sse_overloaded", ErrorInput{StatusCode: util.StatusSSEError, ErrorBody: []byte(`{"type":"error","error":{"type":"overloaded_error","message":"service overloaded"}}`)}},
@@ -695,6 +694,14 @@ func TestHandleErrorWithKeyFallback(t *testing.T) {
 				}}},
 			},
 			wantAction: ActionRetryKey, wantKeyCooldown: true, wantKeyCooldownFor: 2 * time.Minute,
+		},
+		{
+			name: "missing tool output ends the request without key fallback",
+			input: ErrorInput{
+				Model: "test-model", KeyIndex: 0, StatusCode: http.StatusBadRequest,
+				ErrorBody: []byte(`{"error":{"type":"invalid_request_error","code":"invalid_request_error","message":"No tool output found for tool call call_123."}}`),
+			},
+			wantAction: ActionReturnClient,
 		},
 		{
 			name: "cloudflare browser signature ends the request",

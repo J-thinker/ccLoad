@@ -413,6 +413,7 @@ func TestClassifyHTTPStatus(t *testing.T) {
 	}{
 		{200, ErrorLevelNone},
 		{201, ErrorLevelNone},
+		{400, ErrorLevelClient},
 		{401, ErrorLevelKey},
 		{402, ErrorLevelKey},
 		{403, ErrorLevelKey},
@@ -1247,7 +1248,11 @@ func TestClassifySSEErrorModelUnavailableIsModelScoped(t *testing.T) {
 	}
 }
 
-func TestClassifyHTTPResponse400IsModelScoped(t *testing.T) {
+/**
+ * @brief 通用 400 直接返回客户端，不冷却模型。
+ * @param t 测试上下文。
+ */
+func TestClassifyHTTPResponseGeneric400IsClientError(t *testing.T) {
 	tests := []struct {
 		name         string
 		responseBody []byte
@@ -1293,8 +1298,8 @@ func TestClassifyHTTPResponse400IsModelScoped(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			classification := ClassifyHTTPResponseWithMeta(400, nil, tt.responseBody)
-			if !classification.ModelScoped {
-				t.Fatalf("400 must be model-scoped, classification=%+v, body=%s", classification, tt.responseBody)
+			if classification.Level != ErrorLevelClient || classification.ModelScoped || !IsGenericRequestRejection(400, nil, tt.responseBody) {
+				t.Fatalf("expected generic client error, got %+v, body=%s", classification, tt.responseBody)
 			}
 		})
 	}
@@ -1375,7 +1380,7 @@ func TestClassifyHTTPResponseContextLengthExceededIsClientError(t *testing.T) {
 }
 
 /**
- * @brief Keeps unrelated failures that mention context or token counts on their existing cooldown paths.
+ * @brief Verifies that unrelated token count messages still reach the generic 400 fallback.
  * @param t Test context.
  */
 func TestClassifyHTTPResponseContextLengthMessageDoesNotHideServerError(t *testing.T) {
@@ -1407,9 +1412,8 @@ func TestClassifyHTTPResponseContextLengthMessageDoesNotHideServerError(t *testi
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			classification := ClassifyHTTPResponseWithMeta(http.StatusBadRequest, nil, tt.body)
-			if classification.Level == ErrorLevelClient || !classification.ModelScoped {
-				t.Fatalf("classification=%+v, want existing model-scoped handling", classification)
+			if !IsGenericRequestRejection(http.StatusBadRequest, nil, tt.body) {
+				t.Fatal("unrelated message must not be classified as context overflow")
 			}
 		})
 	}
@@ -1443,6 +1447,9 @@ func TestClassifyHTTPResponseRequestContentRejectionIsClientError(t *testing.T) 
 	for _, tt := range tests {
 		for _, status := range []int{StatusSSEError, http.StatusBadRequest} {
 			t.Run(fmt.Sprintf("%s/%d", tt.name, status), func(t *testing.T) {
+				if IsGenericRequestRejection(status, nil, []byte(tt.body)) {
+					t.Fatal("content rejection must not reach the generic 400 fallback")
+				}
 				classification := ClassifyHTTPResponseWithMeta(status, nil, []byte(tt.body))
 				if classification.Level != ErrorLevelClient || classification.ModelScoped {
 					t.Fatalf("classification=%+v, want client-level without model scope", classification)
@@ -1453,7 +1460,7 @@ func TestClassifyHTTPResponseRequestContentRejectionIsClientError(t *testing.T) 
 }
 
 /**
- * @brief 验证只是提到拦截文案或带其他错误码的失败保持原有冷却分类。
+ * @brief 验证只是提到拦截文案或带其他错误码的失败不误判为内容拦截。
  * @param t 测试上下文。
  */
 func TestClassifyHTTPResponseRequestContentRejectionKeepsOtherFailures(t *testing.T) {
@@ -1476,6 +1483,12 @@ func TestClassifyHTTPResponseRequestContentRejectionKeepsOtherFailures(t *testin
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			if tt.status == http.StatusBadRequest {
+				if !IsGenericRequestRejection(tt.status, nil, []byte(tt.body)) {
+					t.Fatal("expected generic 400, not content rejection")
+				}
+				return
+			}
 			classification := ClassifyHTTPResponseWithMeta(tt.status, nil, []byte(tt.body))
 			if classification.Level == ErrorLevelClient {
 				t.Fatalf("classification=%+v, want cooldown path", classification)

@@ -7825,8 +7825,8 @@ func TestProxy_AntigravityOAuthRejectsSignatureWithoutRewritingHistory(t *testin
 		t.Fatalf("status=%d attempts=%d body=%s", response.Code, attempts.Load(), response.Body.String())
 	}
 	cooldowns, err := env.store.GetAllModelCooldowns(context.Background())
-	if err != nil || len(cooldowns) != 1 {
-		t.Fatalf("signature validation 400 must use normal model cooldown: %v %v", cooldowns, err)
+	if err != nil || len(cooldowns) != 0 {
+		t.Fatalf("signature validation 400 must not cool models: %v %v", cooldowns, err)
 	}
 }
 
@@ -18210,7 +18210,7 @@ func TestProxy_CodexRejectedReasoning(t *testing.T) {
 	const unnamed = "The provider rejected this request."
 
 	// 每次发送记为“渠道 密文 effort”；S 表示仍带历史密文，- 表示缺失。
-	const original, stripped, backup = "a S high", "a - high", "b S high"
+	const original, stripped = "a S high", "a - high"
 	for _, tt := range []struct {
 		name       string
 		errorBody  string
@@ -18229,16 +18229,16 @@ func TestProxy_CodexRejectedReasoning(t *testing.T) {
 		{name: "detail wrapper", errorBody: `{"detail":"{\"stage\":\"prefill\",\"message\":{\"error\":{\"message\":\"Encrypted content is not supported.\",\"type\":\"BadRequestError\",\"code\":400}}}"}`, request: responses(reasoning, message), wantStatus: 200, wantSends: []string{original, stripped}},
 		{name: "translated from Claude", errorBody: rejected(unnamed), request: claude, wantStatus: 200, wantSends: []string{"a S medium", "a - medium"}},
 
-		{name: "still rejected fails over with original", errorBody: rejected(unnamed), request: responses(reasoning, message), alwaysFail: true, wantStatus: 200, wantSends: []string{original, stripped, backup}},
-		{name: "explicit still rejected keeps reasoning config", errorBody: rejected("invalid encrypted reasoning"), request: responses(reasoning, message), alwaysFail: true, wantStatus: 200, wantSends: []string{original, stripped, backup}},
-		{name: "compaction and agent task survive", errorBody: rejected("Encrypted content is not supported."), request: responses(reasoning, compaction, message, agentTask), alwaysFail: true, wantStatus: 200, wantSends: []string{original, stripped, backup}},
-		{name: "mixed blank ciphertext still fails over", errorBody: rejected(unnamed), retryError: rejected("invalid encrypted reasoning"), request: responses(reasoning, object{"type": "reasoning", "summary": []any{}, "encrypted_content": ""}, message), alwaysFail: true, wantStatus: 200, wantSends: []string{original, stripped, backup}},
+		{name: "still rejected returns last 400", errorBody: rejected(unnamed), request: responses(reasoning, message), alwaysFail: true, wantStatus: 400, wantSends: []string{original, stripped}},
+		{name: "explicit still rejected keeps reasoning config", errorBody: rejected("invalid encrypted reasoning"), request: responses(reasoning, message), alwaysFail: true, wantStatus: 400, wantSends: []string{original, stripped}},
+		{name: "compaction and agent task survive", errorBody: rejected("Encrypted content is not supported."), request: responses(reasoning, compaction, message, agentTask), alwaysFail: true, wantStatus: 400, wantSends: []string{original, stripped}},
+		{name: "mixed blank ciphertext returns last 400", errorBody: rejected(unnamed), retryError: rejected("invalid encrypted reasoning"), request: responses(reasoning, object{"type": "reasoning", "summary": []any{}, "encrypted_content": ""}, message), alwaysFail: true, wantStatus: 400, wantSends: []string{original, stripped}},
 		{name: "returns last rejection without backup", errorBody: rejected(unnamed), retryError: rejected("Bad Request"), request: responses(reasoning, message), alwaysFail: true, solo: true, wantStatus: 400, wantSends: []string{original, stripped}},
 
-		{name: "generic bad request", errorBody: rejected("Bad Request"), request: responses(reasoning, message), wantStatus: 200, wantSends: []string{original, backup}},
-		{name: "other param", errorBody: `{"error":{},"message":"The provider rejected this request.","param":"tools"}`, request: responses(reasoning, message), wantStatus: 200, wantSends: []string{original, backup}},
-		{name: "only reasoning", errorBody: rejected(unnamed), request: responses(reasoning), wantStatus: 200, wantSends: []string{original, backup}},
-		{name: "no sealed reasoning", errorBody: rejected(unnamed), request: responses(message), alwaysFail: true, wantStatus: 200, wantSends: []string{stripped, "b - high"}},
+		{name: "generic bad request", errorBody: rejected("Bad Request"), request: responses(reasoning, message), wantStatus: 400, wantSends: []string{original}},
+		{name: "other param", errorBody: `{"error":{},"message":"The provider rejected this request.","param":"tools"}`, request: responses(reasoning, message), wantStatus: 400, wantSends: []string{original}},
+		{name: "only reasoning", errorBody: rejected(unnamed), request: responses(reasoning), wantStatus: 400, wantSends: []string{original}},
+		{name: "no sealed reasoning", errorBody: rejected(unnamed), request: responses(message), alwaysFail: true, wantStatus: 400, wantSends: []string{stripped}},
 		{name: "include rejection keeps thinking repair", errorBody: rejected("Encrypted content is not supported. Remove reasoning.encrypted_content from include."), request: responses(message), alwaysFail: true, wantStatus: 400, wantSends: []string{stripped, "a - -"}},
 		{name: "include value rejection keeps thinking repair", errorBody: rejected("Encrypted content is not supported. Remove reasoning.encrypted_content."), request: responses(reasoning, message), alwaysFail: true, wantStatus: 400, wantSends: []string{original, "a - -"}},
 		{name: "blank ciphertext keeps thinking repair", errorBody: rejected("invalid encrypted reasoning"), request: responses(object{"type": "reasoning", "summary": []any{}, "encrypted_content": ""}, message), alwaysFail: true, wantStatus: 400, wantSends: []string{stripped, "a - -"}},
@@ -18300,7 +18300,7 @@ func TestProxy_CodexRejectedReasoning(t *testing.T) {
 			if w.Code != tt.wantStatus || !slices.Equal(sends, tt.wantSends) {
 				t.Fatalf("status=%d sends=%q, want %d %q: %s", w.Code, sends, tt.wantStatus, tt.wantSends, w.Body.String())
 			}
-			if tt.wantStatus == http.StatusBadRequest && !strings.Contains(w.Body.String(), gjson.Get(cmp.Or(tt.retryError, tt.errorBody), "error.message").String()) {
+			if tt.wantStatus == http.StatusBadRequest && w.Body.String() != cmp.Or(tt.retryError, tt.errorBody) {
 				t.Fatalf("client did not receive the upstream rejection: %s", w.Body.String())
 			}
 		})

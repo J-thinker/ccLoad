@@ -157,6 +157,7 @@ type HTTPResponseClassification struct {
 	ChannelCooldownUntil    time.Time
 	HasChannelCooldownUntil bool
 	ChannelCooldownReason   string
+	genericBadRequest       bool ///< 仅通用 400 置位，供请求体修复逻辑区分其他客户端错误。
 }
 
 // sseErrorResponse SSE error事件的通用JSON结构（兼容 error.type / error.code）
@@ -505,6 +506,7 @@ var statusCodeMetaMap = map[int]StatusCodeMeta{
 	StatusStreamIncomplete: {ErrorLevelChannel}, // Stream incomplete
 
 	// === 客户端错误：不冷却，直接返回 ===
+	400: {ErrorLevelClient}, // Bad Request：凭证等专门分类见 ClassifyHTTPResponseWithMeta
 	// 405 Method Not Allowed: 在代理场景下，这更可能意味着上游 endpoint/路由配置错误（方法不被支持）
 	// 作为渠道级故障处理：触发渠道冷却。
 	405: {ErrorLevelChannel}, // Method Not Allowed
@@ -590,7 +592,7 @@ func ClassifyHTTPStatus(statusCode int) ErrorLevel {
  * @param headers 上游响应头。
  * @param responseBody 上游错误正文。
  * @return 错误级别及已识别的冷却作用域与截止时间。
- * @details 1308 优先识别；401/403 在明确账户终态时影响整个渠道。400/413 默认只影响模型，
+ * @details 1308 优先识别；401/403 在明确账户终态时影响整个渠道。400 默认直返客户端，413 默认只影响模型，
  * 上下文超限、内容策略拦截、托管生图参数错误与图片无法处理原样直返。429 优先识别具体配额，普通限流按实际模型退避。
  */
 func ClassifyHTTPResponseWithMeta(statusCode int, headers map[string][]string, responseBody []byte) HTTPResponseClassification {
@@ -753,7 +755,7 @@ func classifyHTTPResponseWithMetaAt(statusCode int, headers map[string][]string,
 	// [INFO] 597 SSE error事件：解析实际错误类型动态判断级别
 	// SSE error JSON格式: {"type":"error","error":{"type":"api_error","message":"上游API返回错误: 500"}}
 	// 服务类错误切换渠道但只冷却当前模型；认证/限流类错误仍冷却 Key。
-	// 模型不可用（如 Codex WS 错误事件 "model is not supported"）与 HTTP 400 同口径：只冷却当前模型。
+	// 模型不可用（如 Codex WS 错误事件 "model is not supported"）只冷却当前模型。
 	if statusCode == StatusSSEError && IsTransientCapacityError(responseBody) {
 		statusCode = http.StatusTooManyRequests
 	}
@@ -845,11 +847,13 @@ func classifyHTTPResponseWithMetaAt(statusCode int, headers map[string][]string,
 		return HTTPResponseClassification{Level: ErrorLevelKeyCapability}
 	}
 
-	// 400/413 表示当前模型/上游无法接受该请求。切换渠道，但只冷却实际请求的模型。
-	// 413 必须与 400 同级：否则 auto 协议探测把 Anthropic 400 交给下一个候选后，
-	// 候选网关的 RequestTooLarge 会 ActionReturnClient，客户端直接中断、后面的匹配渠道进不去。
-	if statusCode == 400 || statusCode == http.StatusRequestEntityTooLarge {
-		return requestRejectedClassification
+	// 未命中专门分类的 400 通常是请求本身有误，换 Key 或渠道重放也无法修复。
+	if statusCode == http.StatusBadRequest {
+		return HTTPResponseClassification{Level: ErrorLevelClient, genericBadRequest: true}
+	}
+	// 普通 413 可能是当前上游的请求体大小限制，仍按模型换渠。
+	if statusCode == http.StatusRequestEntityTooLarge {
+		return HTTPResponseClassification{Level: ErrorLevelKey, ModelScoped: true}
 	}
 
 	// 410 Gone 通常表示资源已永久移除。只有响应明确指向模型退役时才切换渠道并
@@ -1377,15 +1381,16 @@ func AnthropicFastModeCreditsRequired(body []byte) bool {
  */
 const openAICodexPromoRestrictedCode = "codex_byok_restricted_by_api_credit_promo"
 
-// requestRejectedClassification 是 400/413 的通用兜底：当前模型/上游拒绝这份请求，
-// 响应体里没有凭证、配额、上下文或连接寿命等更具体的信号。
-var requestRejectedClassification = HTTPResponseClassification{Level: ErrorLevelKey, ModelScoped: true}
-
-// IsGenericRequestRejection 判断 400 是否只落到通用兜底分类。Key/凭证终态、
-// 配额、上下文超限等专门分类返回 false，调用方应按正常冷却路径处理。
+/**
+ * @brief 判断请求体修复后是否仍收到通用 400。
+ * @param statusCode 上游状态码。
+ * @param headers 上游响应头。
+ * @param responseBody 上游错误正文。
+ * @return 仅通用 400 返回 true，内容审核等明确分类即使同为客户端错误也返回 false。
+ */
 func IsGenericRequestRejection(statusCode int, headers map[string][]string, responseBody []byte) bool {
 	return statusCode == http.StatusBadRequest &&
-		ClassifyHTTPResponseWithMeta(statusCode, headers, responseBody) == requestRejectedClassification
+		ClassifyHTTPResponseWithMeta(statusCode, headers, responseBody).genericBadRequest
 }
 
 // anthropicAccountUnusable 识别 Anthropic 用 400 报告的账号终态：组织被禁用、

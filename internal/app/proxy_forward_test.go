@@ -1781,7 +1781,7 @@ func TestWebsocketErrorStatusAndHeaders_NestedHeaders(t *testing.T) {
 }
 
 /**
- * @brief 验证内容拒绝的 HTTP 和未提交 SSE 错误以 400 返回客户端，不换渠道、不写冷却。
+ * @brief 验证通用请求错误和内容拒绝以 400 返回客户端，不换渠道、不写冷却。
  * @param t 测试上下文。
  */
 func TestProxy_RequestContentRejectionReturns400WithoutRetryOrCooldown(t *testing.T) {
@@ -1796,6 +1796,12 @@ func TestProxy_RequestContentRejectionReturns400WithoutRetryOrCooldown(t *testin
 		upstreamBody     string            ///< 原始上游正文，SSE 包含事件边界。
 		wantFields       map[string]string ///< 客户端 HTTP 400 正文中应保留的错误字段。
 	}{
+		"missing_tool_output": {
+			upstreamProtocol: "codex",
+			upstreamStatus:   http.StatusBadRequest,
+			upstreamBody:     `{"error":{"type":"invalid_request_error","code":"invalid_request_error","message":"No tool output found for tool call call_123."}}`,
+			wantFields:       map[string]string{"error.type": "invalid_request_error", "error.code": "invalid_request_error", "error.message": "No tool output found for tool call call_123."},
+		},
 		"bio_policy_error": {
 			upstreamProtocol: "codex",
 			upstreamStatus:   http.StatusOK,
@@ -1859,9 +1865,15 @@ func TestProxy_RequestContentRejectionReturns400WithoutRetryOrCooldown(t *testin
 				}
 			}
 			env := setupProxyTestEnv(t, []testChannel{
-				{name: "policy-blocked", upstreamProtocol: tc.upstreamProtocol, models: modelName, apiKey: "sk-first", priority: 100},
+				{name: "policy-blocked", upstreamProtocol: tc.upstreamProtocol, models: modelName, apiKey: "sk-first", priority: 100, retryOtherKeysOnFailure: true},
 				{name: "must-not-run", upstreamProtocol: tc.upstreamProtocol, models: modelName, apiKey: "sk-second", priority: 50},
 			}, map[int]string{0: upstream1.URL, 1: upstream2.URL})
+
+			if err := env.store.CreateAPIKeysBatch(context.Background(), []*model.APIKey{{
+				ChannelID: 1, KeyIndex: 1, APIKey: "sk-backup", Priority: -1, KeyStrategy: model.KeyStrategySequential,
+			}}); err != nil {
+				t.Fatalf("create secondary key: %v", err)
+			}
 
 			w := doProxyRequest(t, env.engine, path, requestBody, nil)
 
