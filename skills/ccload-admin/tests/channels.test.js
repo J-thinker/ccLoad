@@ -11,12 +11,13 @@ const { promisify } = require('node:util');
  * @brief 通过实际命令行访问本地模拟接口，不继承外部管理凭据。
  * @param t 测试上下文，结束时关闭监听
  * @param respond 按请求 URL 构造数据
+ * @param count 模拟接口返回的日志总数，省略时不返回该字段
  * @return 使用指定密钥执行渠道命令并解析 JSON 的函数
  */
-async function cli(t, respond) {
+async function cli(t, respond, count) {
   const server = createServer((req, res) => {
     const data = respond(new URL(req.url, 'http://localhost'));
-    res.end(JSON.stringify({ success: true, data }));
+    res.end(JSON.stringify({ success: true, data, count }));
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -59,6 +60,13 @@ test('stats folds per channel after summing, without summing peaks or repeating 
   assert.equal((await stats('--top', 'all')).channels[0].models.length, 12);
   assert.equal((await stats('--model', 'm0')).channels[0].total, 1);
   await assert.rejects(stats('--top', '0'), /Expected integer/);
+});
+
+test('errors reports total and returned log counts before filtering out 2xx', async t => {
+  const run = await cli(t, () => [{ status_code: 200 }, { status_code: 429 }], 7);
+  assert.deepEqual(await run('ccskill_test', 'errors', '--limit', '2'), {
+    total: 7, returned: 2, errors: [{ status_code: 429 }],
+  });
 });
 
 test('list and health count disabled keys separately; zero filters and restore counts survive', async t => {

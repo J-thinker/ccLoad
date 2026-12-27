@@ -409,7 +409,7 @@ async function main() {
       query.set('log_source', 'all');
       const { data, count } = await request(`/dashboard/logs?${query}`);
       const errors = (data || []).filter(r => r.status_code < 200 || r.status_code >= 300);
-      return { total_logs: count, scanned: data?.length || 0, errors: errors.map(r => pick(r, 'id time channel_id channel_name log_source model status_code message')) };
+      return { total: count, returned: data?.length || 0, errors: errors.map(r => pick(r, 'id time channel_id channel_name log_source model status_code message')) };
     }
     case 'channels keys': {
       const { data } = await request(`${channels}/${id}/keys`);

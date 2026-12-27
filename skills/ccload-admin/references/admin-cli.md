@@ -43,7 +43,7 @@ node scripts/ccload-admin.js channels test 12 --model gpt-4o --protocol openai -
 - `health` 默认只列前 20 个异常渠道：窗口内有代理失败，或当前渠道、Key、模型有冷却，或渠道、Key 已禁用。`--limit N` 指定正整数上限；`--all` 取消默认异常筛选和默认上限，仍保留显式筛选和上限。顶层 `total` 是截取前匹配的渠道数。
 - `health` 在服务端按严重分（失败数 / (请求数 + 20)）降序排序后截取，`window_success_rate` 仍是窗口内代理 2xx 数 / 非 499 请求数（0–1）。同分按渠道 ID 升序；无流量为 `null`，排在最后。`--below 0.95` 只保留成功率严格低于 95% 的渠道，不含无流量渠道。`--model` 限定配置了该模型的渠道及该模型的统计，当前状态仍看整个渠道。`success_rate` 和 `effective_priority` 来自服务端健康度模式，可能缺省，和指定窗口不是同一口径。
 - `stats` 只统计代理流量，CLI 按渠道汇总成功、失败、总请求数、成功率（0–1）、Token 和费用。`channels[].models` 默认按请求数降序展示每个渠道前 10 个模型，保留模型时延和 RPM。`model_count` 是匹配模型数，`hidden_models` 是折叠数。`--top N`（正整数）和 `--top all` 只影响展示，不改变汇总；`--model NAME` 在服务端筛选后再汇总。最近请求与渠道峰值 RPM 只在渠道层展示。
-- `errors` 在一页日志中筛出非 2xx（包括状态 0），含手动测试、定时检测等来源；默认扫描 200 条，按 `scanned` 递增 `--offset` 直到覆盖 `total_logs`，不要将空页当作无错误。已知状态码可用 `--status-code` 在服务端过滤，例如 `--status-code 0` 只查网络错误；省略时不限制状态码。
+- `errors` 在一页日志中筛出非 2xx（包括状态 0），含手动测试、定时检测等来源；默认每页 200 条。`total` 是符合服务端查询条件的日志总数，`returned` 是本页筛选非 2xx 前的日志数。按 `returned` 递增 `--offset` 直到覆盖 `total`，不要因本页 `errors` 为空就停止翻页。已知状态码可用 `--status-code` 在服务端过滤，例如 `--status-code 0` 只查网络错误；省略时不限制状态码。
 - `--range` 默认 `last_24h`，也支持 `last_1h`、`last_6h`、`today`、`yesterday`、`this_week`、`last_week`、`this_month`、`last_month`。
 - `expiry` 分开显示 OAuth 访问令牌和 Codex 订阅的到期时间及过期判断，`null` 表示未知或不适用。结合 `codex_requires_reauthorization` 判断是否需要重新授权。`usage` 主动刷新单个 OAuth 渠道的上游额度。
 - `test` 默认 `openai`；按入口选 `anthropic`、`codex`、`gemini`，决策渠道传 `system_one`。`--key-index` 从 0 开始，省略由后端选 Key。测试失败即使 HTTP 200 也非零退出。
