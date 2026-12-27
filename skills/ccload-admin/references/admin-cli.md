@@ -2,14 +2,7 @@
 
 ## 配置与轮换
 
-在 `skills/ccload-admin` 下运行。Node.js 22+，不需要 npm install。推荐由管理员在运行 CLI 的环境中设置以下变量：
-
-- `CCLOAD_BASE_URL`：站点根地址，例如 `http://127.0.0.1:8080`，不带 `/admin`，远程使用 HTTPS。
-- `CCLOAD_SKILL_API_KEY`：日常巡检使用的 Skill Key。需要管理员权限时改用 `CCLOAD_ADMIN_API_KEY`，两者只设一项。
-
-配置后运行 `node scripts/ccload-admin.js whoami` 验证。
-
-不便设置环境变量时，可用 `~/.config/ccload-admin/config.json` 作为后备配置。请管理员先限制文件权限，再用本地编辑器填写：
+在 `skills/ccload-admin` 下运行。Node.js 22+，不需要 npm install。请管理员先创建配置文件并限制权限，再用本地编辑器填写：
 
 ```bash
 mkdir -p ~/.config/ccload-admin
@@ -17,34 +10,46 @@ mkdir -p ~/.config/ccload-admin
 chmod 600 ~/.config/ccload-admin/config.json
 ```
 
-示例中的占位符需替换。需要管理员权限时将 `skill_api_key` 换成 `admin_api_key` 并填写对应的 Key。
+日常巡检使用 Skill Key，示例中的占位符需替换：
 
 ```json
 {
-  "base_url": "https://ccload.example.com",
   "skill_api_key": "<SKILL_KEY>"
 }
 ```
 
-两种方式并用时，CLI 优先读取文件：
+环境变量只保留站点根地址（不带 `/admin`，远程使用 HTTPS）。迁移后从启动脚本中移除旧 Key 变量，并在当前终端执行：
+
+```bash
+unset CCLOAD_SKILL_API_KEY CCLOAD_ADMIN_API_KEY
+export CCLOAD_BASE_URL='http://127.0.0.1:8080'
+node scripts/ccload-admin.js whoami
+```
+
+需要管理员权限时改用 `admin_api_key`。URL 也可以一起放入文件，此时无需设置环境变量：
+
+```json
+{
+  "base_url": "https://ccload.example.com",
+  "admin_api_key": "<ADMIN_KEY>"
+}
+```
 
 - URL 优先取文件的 `base_url`，其次取 `CCLOAD_BASE_URL`。
 - Key 按 `skill_api_key` → `admin_api_key` → `CCLOAD_SKILL_API_KEY` → `CCLOAD_ADMIN_API_KEY` 选取。请求失败不换 Key。文件格式或权限错误时停止，不回退。
 
-管理员网页登录 → 设置 → 功能模块 → **Skill API Key**，按使用方命名并生成。密钥不自动过期；轮换时先生成新密钥，更新实际生效的环境变量或文件字段，用 `whoami` 验证后，再单独吊销旧密钥。
+管理员网页登录 → 设置 → 功能模块 → **Skill API Key**，按使用方命名并生成。密钥不自动过期；轮换时先生成新密钥，更新文件并用 `whoami` 验证后，再单独吊销旧密钥。
 
 CLI 只发 `X-Admin-API-Key`，不跟随重定向。管理 `/admin/api-key` 与 `/admin/skill-keys` 只接受管理员网页会话。下列命令中 `usage`、`priority`、`move`、`groups update/delete`、`import-oauth` 和 `export` 仅管理员可用。Skill Key 不可读取原始错误、上游凭据或编辑器配置。
 
 ## whoami 验证结果
 
-`whoami` 只报告状态，不修改配置。缺少配置时直接告诉用户缺哪一项，请用户自行补齐；不要翻环境变量、扫描磁盘或查看 shell 历史来找凭据。
-
 成功时 `connected` 和 `key_valid` 均为 `true`，`identity` 按 Key 前缀识别为 `admin` 或 `skill`。以下失败均以退出码 1 结束，stdout 输出 JSON，`identity` 为 `null`。调用方按 `error_code` 分支；`error` 是简短提示，不含 Key 或服务端响应正文。
 
 | `error_code` | `connected` | `key_valid` | `http_status` | 处理方式 |
 | --- | --- | --- | --- | --- |
-| `missing_base_url` | `false` | `null` | 无 | 请用户设置 `CCLOAD_BASE_URL`；两项都缺时先报此项 |
-| `missing_api_key` | `false` | `null` | 无 | 请用户设置 `CCLOAD_SKILL_API_KEY` 或 `CCLOAD_ADMIN_API_KEY` |
+| `missing_base_url` | `false` | `null` | 无 | 补齐 `base_url` 或 `CCLOAD_BASE_URL`；两项都缺时先报此项 |
+| `missing_api_key` | `false` | `null` | 无 | 配置 Skill 或 Admin API Key |
 | `network_error` | `false` | `null` | 无 | 未收到 HTTP 响应，检查地址和网络 |
 | `invalid_api_key` | `true` | `false` | `401` | 请管理员确认 Key 和轮换状态 |
 | `http_error` | `true` | `null` | 实际状态码 | 检查权限、服务状态或响应格式，不自动换 Key |
