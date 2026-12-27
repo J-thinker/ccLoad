@@ -354,7 +354,7 @@ async function batchUpdate(action, ids, opts) {
 /**
  * @brief 校验每个命令的选项、目标范围和必填参数后再请求服务。
  * @return 可序列化的命令结果；帮助模式不返回结果
- * @note whoami 验证失败时设置非零退出码，不回显服务端错误正文
+ * @note whoami 验证失败时设置非零退出码，只输出固定诊断和 HTTP 状态，不回显凭据或响应正文
  */
 async function main() {
   const [resource, ...args] = process.argv.slice(2);
@@ -404,15 +404,24 @@ async function main() {
   };
   switch (cmd) {
     case 'whoami': {
+      const { base, key } = connection;
+      const unverified = { connected: false, identity: null, key_valid: null };
+      if (!base || !key) {
+        process.exitCode = 1;
+        return !base
+          ? { ...unverified, error_code: 'missing_base_url', error: 'Configure base_url or CCLOAD_BASE_URL' }
+          : { ...unverified, error_code: 'missing_api_key', error: 'Configure a Skill or Admin API key' };
+      }
       try {
         await request(groups);
-        const { key } = connection;
         const identity = key.startsWith('ccadmin_') ? 'admin' : key.startsWith('ccskill_') ? 'skill' : null;
         return { connected: true, identity, key_valid: true };
       } catch (err) {
         process.exitCode = 1;
-        return { connected: !!err.status, identity: null, key_valid: err.status === 401 ? false : null,
-          error: err.status ? `HTTP ${err.status}` : 'Check base URL, API key configuration and connectivity' };
+        if (!err.status) return { ...unverified, error_code: 'network_error', error: 'Cannot connect to ccLoad' };
+        const unauthorized = err.status === 401;
+        return { connected: true, identity: null, key_valid: unauthorized ? false : null,
+          error_code: unauthorized ? 'invalid_api_key' : 'http_error', http_status: err.status, error: `HTTP ${err.status}` };
       }
     }
     case 'groups list': return (await request(groups)).data;

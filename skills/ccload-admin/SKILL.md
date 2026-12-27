@@ -7,6 +7,8 @@ description: 使用 ccLoad 管理 API 巡检和维护渠道。用户提到 ccLoa
 
 在本 skill 目录（Node.js 22+）先运行 `node scripts/ccload-admin.js whoami` 验证连接和身份。仅在 `connected` 和 `key_valid` 均为 `true` 时按 `identity` 的权限继续。
 
+`whoami` 验证失败时退出码为 1，不回显 Key。按 stdout JSON 的 `error_code` 处理：`missing_base_url` / `missing_api_key` 补齐对应配置，`network_error` 检查连接，`invalid_api_key`（401）请管理员核对 Key，`http_error` 查看 `http_status`。除 401 外，不要把验证失败当作 Key 无效。
+
 ## 安全边界
 
 - Skill Key 只允许脱敏巡检、测试、新增渠道或分组、追加 Key、批量启停、清冷却和恢复自动停用的 Key。新渠道默认启用，优先级不超过现有最高值（空库为 0）；CSV 仅新增，跳过同名渠道。

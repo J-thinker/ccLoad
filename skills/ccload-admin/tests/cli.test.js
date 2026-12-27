@@ -48,26 +48,42 @@ test('whoami checks the selected key and never prints reflected credentials', as
     assert.deepEqual(JSON.parse(stdout), { connected: true, identity, key_valid: true });
     assert.equal(stderr, '');
   }
-  for (const [key, status] of [['ccskill_bad', 401], ['ccskill_busy', 503]]) {
+  for (const [key, status, code] of [['ccskill_bad', 401, 'invalid_api_key'], ['ccskill_busy', 503, 'http_error']]) {
     await assert.rejects(run({ ...env, CCLOAD_SKILL_API_KEY: key }, 'whoami'), err => {
       assert.equal(err.code, 1);
       assert.equal(err.stderr, '');
-      assert.deepEqual(JSON.parse(err.stdout), { connected: true, identity: null, key_valid: status === 401 ? false : null, error: `HTTP ${status}` });
+      assert.deepEqual(JSON.parse(err.stdout), { connected: true, identity: null, key_valid: status === 401 ? false : null,
+        error_code: code, http_status: status, error: `HTTP ${status}` });
       return true;
     });
   }
 });
 
-test('whoami does not mark an unverified key invalid on connection failure', async () => {
-  const env = { CCLOAD_BASE_URL: 'http://127.0.0.1:0', CCLOAD_SKILL_API_KEY: 'ccskill_unverified' };
-  await assert.rejects(run(env, 'whoami'), err => {
-    const result = JSON.parse(err.stdout);
-    assert.equal(result.connected, false);
-    assert.equal(result.key_valid, null);
-    assert.equal(result.identity, null);
-    assert.doesNotMatch(err.stdout + err.stderr, /ccskill_unverified/);
-    return true;
-  });
+test('whoami distinguishes missing configuration from a refused connection', async t => {
+  const { HOME } = configHome(t);
+  const server = createServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const CCLOAD_BASE_URL = `http://127.0.0.1:${server.address().port}`;
+  server.close();
+  await once(server, 'close');
+  const CCLOAD_SKILL_API_KEY = 'ccskill_unverified';
+  for (const [env, code] of [
+    [{ CCLOAD_SKILL_API_KEY }, 'missing_base_url'],
+    [{}, 'missing_base_url'],
+    [{ CCLOAD_BASE_URL }, 'missing_api_key'],
+    [{ CCLOAD_BASE_URL, CCLOAD_SKILL_API_KEY }, 'network_error']
+  ]) {
+    await assert.rejects(run({ HOME, ...env }, 'whoami'), err => {
+      assert.equal(err.code, 1);
+      assert.equal(err.stderr, '');
+      assert.doesNotMatch(err.stdout, /ccskill_unverified/);
+      const { error, ...result } = JSON.parse(err.stdout);
+      assert.ok(error);
+      assert.deepEqual(result, { connected: false, identity: null, key_valid: null, error_code: code });
+      return true;
+    });
+  }
 });
 
 /**

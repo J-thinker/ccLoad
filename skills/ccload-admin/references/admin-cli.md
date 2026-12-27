@@ -37,11 +37,22 @@ node scripts/ccload-admin.js whoami
 
 - URL 优先取文件的 `base_url`，其次取 `CCLOAD_BASE_URL`。
 - Key 按 `skill_api_key` → `admin_api_key` → `CCLOAD_SKILL_API_KEY` → `CCLOAD_ADMIN_API_KEY` 选取。请求失败不换 Key。文件格式或权限错误时停止，不回退。
-- `whoami` 验证连接和身份。成功时 `identity` 为 `admin` 或 `skill`，取决于密钥本身。失败时退出码非零；401 表示 `key_valid: false`，连接或服务异常时为 `null`（无法验证）。
 
 管理员网页登录 → 设置 → 功能模块 → **Skill API Key**，按使用方命名并生成。密钥不自动过期；轮换时先生成新密钥，更新文件并用 `whoami` 验证后，再单独吊销旧密钥。
 
 CLI 只发 `X-Admin-API-Key`，不跟随重定向。管理 `/admin/api-key` 与 `/admin/skill-keys` 只接受管理员网页会话。下列命令中 `usage`、`priority`、`move`、`groups update/delete`、`import-oauth` 和 `export` 仅管理员可用。Skill Key 不可读取原始错误、上游凭据或编辑器配置。
+
+## whoami 验证结果
+
+成功时 `connected` 和 `key_valid` 均为 `true`，`identity` 按 Key 前缀识别为 `admin` 或 `skill`。以下失败均以退出码 1 结束，stdout 输出 JSON，`identity` 为 `null`。调用方按 `error_code` 分支；`error` 是简短提示，不含 Key 或服务端响应正文。
+
+| `error_code` | `connected` | `key_valid` | `http_status` | 处理方式 |
+| --- | --- | --- | --- | --- |
+| `missing_base_url` | `false` | `null` | 无 | 补齐 `base_url` 或 `CCLOAD_BASE_URL`；两项都缺时先报此项 |
+| `missing_api_key` | `false` | `null` | 无 | 配置 Skill 或 Admin API Key |
+| `network_error` | `false` | `null` | 无 | 未收到 HTTP 响应，检查地址和网络 |
+| `invalid_api_key` | `true` | `false` | `401` | 请管理员确认 Key 和轮换状态 |
+| `http_error` | `true` | `null` | 实际状态码 | 检查权限、服务状态或响应格式，不自动换 Key |
 
 ## 质量巡检
 
