@@ -10,11 +10,12 @@ const { setTimeout: sleep } = require('node:timers/promises');
  * @brief 每个命令只接受列出的选项，防止拼错筛选条件后误操作。
  */
 const commands = {
+  whoami: { help: 'Verify connectivity and API key identity without printing credentials.' },
   'channels list': { optional: ['search', 'status', 'group-id', 'auth-type', 'model', 'limit', 'offset'] },
-  'channels health': { optional: ['range', 'group-id', 'model', 'below', 'limit', 'all'] },
+  'channels health': { help: 'Default: top 20 issues by failures / (requests + 20), last_24h. --below filters success rate (0–1); --all removes both default restrictions.', optional: ['range', 'group-id', 'model', 'below', 'limit', 'all'] },
   'channels expiry': { optional: ['group-id'] },
   'channels stats': { optional: ['channel-id', 'range', 'model', 'top'] },
-  'channels errors': { optional: ['channel-id', 'range', 'model', 'status-code', 'limit', 'offset'] },
+  'channels errors': { help: 'Use --status-code 0 for network errors. Page through results with --limit and --offset.', optional: ['channel-id', 'range', 'model', 'status-code', 'limit', 'offset'] },
   'channels keys': { id: true },
   'channels append-keys': { id: true, required: ['file'] },
   'channels usage': { id: true },
@@ -25,7 +26,7 @@ const commands = {
   'channels clear-cooldowns': { required: ['ids'] },
   'channels restore-keys': { required: ['ids'] },
   'channels move': { required: ['ids', 'group-id'] },
-  'channels create': { required: ['file'] },
+  'channels create': { help: 'Read one channel JSON object from --file. See references/admin-cli.md for the schema.', required: ['file'] },
   'channels import-keys': { required: ['file', 'prefix', 'url', 'models'] },
   'channels import-csv': { required: ['file'] },
   'channels import-oauth': { required: ['file'], optional: ['provider'], multiFile: true },
@@ -85,7 +86,7 @@ function keyStatus(row) {
  * @param route 固定 API 路径（可含查询串）
  * @param body 可选 JSON 或上传表单
  * @param method 默认有请求体时用 POST，否则用 GET
- * @return ccLoad 响应信封或 CSV 字节
+ * @return ccLoad 响应信封或 CSV 字节；普通 HTTP 错误携带 status，便于区分认证与网络故障
  */
 async function request(route, body, method = body ? 'POST' : 'GET') {
   const base = process.env.CCLOAD_BASE_URL;
@@ -110,7 +111,7 @@ async function request(route, body, method = body ? 'POST' : 'GET') {
       throw Error('HTTP 403: Skill API Keys cannot export channels or credentials');
     }
     if (route.startsWith('/admin/channels/import') && result?.data?.rows) return result;
-    throw Error(`HTTP ${res.status}: ${result?.error || 'unexpected response'}`);
+    throw Object.assign(Error(`HTTP ${res.status}: ${result?.error || 'unexpected response'}`), { status: res.status });
   }
   return result;
 }
@@ -323,15 +324,24 @@ async function batchUpdate(action, ids, opts) {
 /**
  * @brief 校验每个命令的选项、目标范围和必填参数后再请求服务。
  * @return 可序列化的命令结果；帮助模式不返回结果
+ * @note whoami 验证失败时设置非零退出码，不回显服务端错误正文
  */
 async function main() {
-  const [resource, action, ...args] = process.argv.slice(2);
-  const cmd = `${resource} ${action}`;
-  if (!resource || process.argv.slice(2).includes('--help')) {
-    console.log('Usage: node scripts/ccload-admin.js <command>\n' + Object.keys(commands).map(usage).join('\n'));
+  const [resource, ...args] = process.argv.slice(2);
+  const action = resource === 'whoami' ? undefined : args.shift();
+  const cmd = action ? `${resource} ${action}` : resource;
+  if (!resource || resource === '--help' || action === '--help') {
+    const names = Object.keys(commands).filter(name => action !== '--help' || name.startsWith(`${resource} `));
+    if (!names.length) throw Error('Unknown command; see --help');
+    console.log('Usage: node scripts/ccload-admin.js <command>\n' + names.map(usage).join('\n'));
     return;
   }
   if (!Object.hasOwn(commands, cmd)) throw Error('Unknown command; see --help');
+  if (args.includes('--help')) {
+    console.log(`Usage: node scripts/ccload-admin.js ${usage(cmd)}`);
+    if (commands[cmd].help) console.log(commands[cmd].help);
+    return;
+  }
   const { required = [], optional = [], id: needsID, multiFile } = commands[cmd];
   const options = {};
   for (const name of [...required, ...optional]) {
@@ -358,6 +368,17 @@ async function main() {
   const groups = '/admin/channel-groups';
   if (o.name !== undefined && !o.name.trim()) throw Error('Invalid --name');
   switch (cmd) {
+    case 'whoami': {
+      try {
+        await request(groups);
+        const identity = key.startsWith('ccadmin_') ? 'admin' : key.startsWith('ccskill_') ? 'skill' : null;
+        return { connected: true, identity, key_valid: true };
+      } catch (err) {
+        process.exitCode = 1;
+        return { connected: !!err.status, identity: null, key_valid: err.status === 401 ? false : null,
+          error: err.status ? `HTTP ${err.status}` : 'Check CCLOAD_BASE_URL, API key configuration and connectivity' };
+      }
+    }
     case 'groups list': return (await request(groups)).data;
     case 'groups create': return (await request(groups, o)).data;
     case 'groups update':

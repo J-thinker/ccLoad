@@ -108,3 +108,29 @@ func TestChannelHealthStateOnly(t *testing.T) {
 		t.Fatalf("count=%d ids=%v", count, ids)
 	}
 }
+
+/**
+ * @brief 小样本全败不应挤掉高流量近全败渠道；同分按 ID 排序后才截断。
+ * @param t 测试上下文
+ */
+func TestChannelHealthSeverity(t *testing.T) {
+	q := channelHealthQuery{limit: 2, windows: map[int64]healthWindow{
+		1: {total: 1},
+		2: {total: 100, success: 4},
+		3: {total: 5, success: 4},
+		4: {total: 10, success: 9},
+		5: {total: 30, success: 28},
+	}}
+	cfgs := []*model.Config{{ID: 5}, {ID: 4}, {ID: 3}, {ID: 2}, {ID: 1}}
+	for _, want := range [][]int64{{2, 1}, {2, 1, 3, 5, 4}} {
+		rows, count := q.selectChannels(cfgs, channelCooldownSnapshot{}, nil, time.Now())
+		var ids []int64
+		for _, row := range rows {
+			ids = append(ids, row.ID)
+		}
+		if count != 5 || !slices.Equal(ids, want) {
+			t.Fatalf("count=%d ids=%v want=%v", count, ids, want)
+		}
+		q.limit = 0
+	}
+}

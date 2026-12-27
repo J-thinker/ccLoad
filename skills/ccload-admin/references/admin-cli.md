@@ -8,9 +8,11 @@
 export CCLOAD_BASE_URL='http://127.0.0.1:8080'
 read -rs -p 'Skill API Key: ' CCLOAD_SKILL_API_KEY; echo
 export CCLOAD_SKILL_API_KEY
-node scripts/ccload-admin.js --help
-node scripts/ccload-admin.js channels list --limit 1
+node scripts/ccload-admin.js whoami
+node scripts/ccload-admin.js channels health --help
 ```
+
+先用 `whoami`，不要用 `env` 等命令查看凭据。成功时 `identity` 为 `admin` 或 `skill`；失败时退出码非零，401 表示 `key_valid: false`，连接或服务异常时为 `null`（无法验证）。
 
 管理员网页登录 → 设置 → 功能模块 → **Skill API Key**，按使用方命名并生成，立即复制。密钥不自动过期；轮换时先生成新密钥，验证后单独吊销旧密钥。`CCLOAD_SKILL_API_KEY` 优先于兼容变量 `CCLOAD_ADMIN_API_KEY`，请求失败不回退。权限取决于密钥本身，不取决于变量名。
 
@@ -39,7 +41,7 @@ node scripts/ccload-admin.js channels test 12 --model gpt-4o --protocol openai -
 
 - `list` 默认全部；`--status enabled|disabled|cooldown`。指定分页时每页最多 1000，`total` 是过滤后总数；模型名最多预览 12 个，可用 `--model` 精确筛选。`list` 和 `health` 中，`total_key_count` 是 Key 总数，`enabled_key_count` 是未禁用数（包含冷却中，不等于立即可用数）。`key_issues` 仅列出冷却或停用的 Key 索引和状态。
 - `health` 默认只列前 20 个异常渠道：窗口内有代理失败，或当前渠道、Key、模型有冷却，或渠道、Key 已禁用。`--limit N` 指定正整数上限；`--all` 取消默认异常筛选和默认上限，仍保留显式筛选和上限。顶层 `total` 是截取前匹配的渠道数。
-- `health` 按 `window_success_rate`（窗口内代理 2xx 数 / 非 499 请求数，0–1）升序，同率按渠道 ID 升序；无流量为 `null`，排在最后。`--below 0.95` 只保留成功率严格低于 95% 的渠道，不含无流量渠道。`--model` 限定配置了该模型的渠道及该模型的统计，当前状态仍看整个渠道。`success_rate` 和 `effective_priority` 来自服务端健康度模式，可能缺省，和指定窗口不是同一口径。
+- `health` 在服务端按严重分（失败数 / (请求数 + 20)）降序排序后截取，`window_success_rate` 仍是窗口内代理 2xx 数 / 非 499 请求数（0–1）。同分按渠道 ID 升序；无流量为 `null`，排在最后。`--below 0.95` 只保留成功率严格低于 95% 的渠道，不含无流量渠道。`--model` 限定配置了该模型的渠道及该模型的统计，当前状态仍看整个渠道。`success_rate` 和 `effective_priority` 来自服务端健康度模式，可能缺省，和指定窗口不是同一口径。
 - `stats` 只统计代理流量，CLI 按渠道汇总成功、失败、总请求数、成功率（0–1）、Token 和费用。`channels[].models` 默认按请求数降序展示每个渠道前 10 个模型，保留模型时延和 RPM。`model_count` 是匹配模型数，`hidden_models` 是折叠数。`--top N`（正整数）和 `--top all` 只影响展示，不改变汇总；`--model NAME` 在服务端筛选后再汇总。最近请求与渠道峰值 RPM 只在渠道层展示。
 - `errors` 在一页日志中筛出非 2xx（包括状态 0），含手动测试、定时检测等来源；默认扫描 200 条，按 `scanned` 递增 `--offset` 直到覆盖 `total_logs`，不要将空页当作无错误。已知状态码可用 `--status-code` 在服务端过滤，例如 `--status-code 0` 只查网络错误；省略时不限制状态码。
 - `--range` 默认 `last_24h`，也支持 `last_1h`、`last_6h`、`today`、`yesterday`、`this_week`、`last_week`、`this_month`、`last_month`。
@@ -70,7 +72,7 @@ node scripts/ccload-admin.js channels restore-keys --ids 12
 
 ## 添加、导入与导出
 
-将示例凭据替换为自己的值，使用权限受限的本地文件。`create` 接受 `POST /admin/channels` 的单个 JSON 对象，例如 `channel.json`：
+用户未指定优先级时省略 `priority`。将示例凭据替换为自己的值，使用权限受限的本地文件。`create` 接受 `POST /admin/channels` 的单个 JSON 对象，例如 `channel.json`：
 
 ```json
 {
@@ -79,7 +81,6 @@ node scripts/ccload-admin.js channels restore-keys --ids 12
   "urls": [{"url": "https://api.openai.com", "protocols": ["openai"]}],
   "api_keys": [{"api_key": "sk-example-a"}, {"api_key": "sk-example-b"}],
   "models": [{"model": "gpt-4o"}, {"model": "gpt-4o-mini"}],
-  "priority": 80,
   "enabled": true
 }
 ```

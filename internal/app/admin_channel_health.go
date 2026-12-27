@@ -23,13 +23,24 @@ type healthWindow struct {
 
 /**
  * @brief 计算跨模型加权成功率。
- * @return 无流量返回正无穷，仅用于排序和阈值比较，输出时为 null
+ * @return 无流量返回正无穷，仅用于阈值比较，输出时为 null
  */
 func (w healthWindow) rate() float64 {
 	if w.total == 0 {
 		return math.Inf(1)
 	}
 	return float64(w.success) / float64(w.total)
+}
+
+/**
+ * @brief 按请求量折减小样本失败率，等价于失败率 × 请求数 / (请求数 + 20)。
+ * @return 严重分；无流量返回 -1，排在有请求且全成功的渠道之后
+ */
+func (w healthWindow) severity() float64 {
+	if w.total == 0 {
+		return -1
+	}
+	return float64(w.total-w.success) / (float64(w.total) + 20)
 }
 
 /**
@@ -101,7 +112,7 @@ func (s *Server) handleChannelHealth(c *gin.Context) {
 }
 
 /**
- * @brief 先筛异常和成功率，再按成功率、渠道 ID 升序截取；无样本仅凭状态入选异常。
+ * @brief 先筛异常和成功率，再按严重分降序、渠道 ID 升序截取；无样本仅凭状态入选异常。
  * @param cfgs 已按分组、模型等条件筛选的渠道
  * @param cooldowns 渠道、Key 和模型冷却快照
  * @param keys 渠道 Key 禁用状态
@@ -121,7 +132,7 @@ func (q *channelHealthQuery) selectChannels(cfgs []*model.Config, cooldowns chan
 		return slices.ContainsFunc(keys[cfg.ID], func(k *model.APIKey) bool { return k.Disabled || k.AutoDisabled })
 	})
 	slices.SortFunc(rows, func(a, b *model.Config) int {
-		return cmp.Or(cmp.Compare(q.windows[a.ID].rate(), q.windows[b.ID].rate()), cmp.Compare(a.ID, b.ID))
+		return cmp.Or(cmp.Compare(q.windows[b.ID].severity(), q.windows[a.ID].severity()), cmp.Compare(a.ID, b.ID))
 	})
 	count := len(rows)
 	if q.limit > 0 {
