@@ -81,6 +81,8 @@ func mysqlToSQLite(mysqlCol string) string {
 	col = replaceWord(col, "INT", "INTEGER")
 	col = strings.ReplaceAll(col, "DOUBLE", "REAL")
 
+	col = strings.ReplaceAll(col, "MEDIUMTEXT", "TEXT")
+	col = strings.ReplaceAll(col, "DEFAULT ('')", "DEFAULT ''")
 	// VARCHAR → TEXT
 	col = replaceVarchar(col)
 

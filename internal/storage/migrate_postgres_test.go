@@ -173,6 +173,11 @@ func TestPostgres(t *testing.T) {
 		assertCodexRefreshJournal(t, store)
 	})
 
+	t.Run("APIKeyModelScopes", func(t *testing.T) {
+		cleanupPostgresTables(t, env.db)
+		testAPIKeyModelScopeMigration(t, env.db, DialectPostgres)
+	})
+
 	t.Run("SequentialKeyPriorities", func(t *testing.T) {
 		cleanupPostgresTables(t, env.db)
 		testSequentialKeyPrioritiesMigration(t, env.db, DialectPostgres)

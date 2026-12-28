@@ -307,8 +307,6 @@ func migrate(ctx context.Context, db *sql.DB, dialect Dialect) error {
 			if err := ensureAPIKeysNote(ctx, db, dialect); err != nil {
 				return fmt.Errorf("migrate api_keys note: %w", err)
 			}
-			// 先把 detected_models 转成 TEXT，再放宽 allowed_models。
-			// 反过来会在「allowed 仍是 VARCHAR(2000)、detected 已是 VARCHAR(8000)」的半迁移库上再次超行长。
 			if err := ensureAPIKeysDetectedModels(ctx, db, dialect); err != nil {
 				return fmt.Errorf("migrate api_keys detected_models: %w", err)
 			}

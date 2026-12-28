@@ -186,6 +186,11 @@ func TestMySQL(t *testing.T) {
 	})
 
 	// 子测试共享同一个容器
+	t.Run("APIKeyModelScopes", func(t *testing.T) {
+		cleanupMySQLTables(t, env.db)
+		testAPIKeyModelScopeMigration(t, env.db, DialectMySQL)
+	})
+
 	t.Run("SequentialKeyPriorities", func(t *testing.T) {
 		cleanupMySQLTables(t, env.db)
 		testSequentialKeyPrioritiesMigration(t, env.db, DialectMySQL)

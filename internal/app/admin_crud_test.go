@@ -3492,3 +3492,81 @@ func TestChannelKeyWriteFailureRollsBackChannelAndKeys(t *testing.T) {
 		})
 	}
 }
+
+/**
+ * @brief 多 Key 保存大模型列表后，逻辑白名单和上游范围均须完整且不放宽权限
+ * @param t 测试上下文
+ */
+func TestHandleCreateChannelLargeKeyScopes(t *testing.T) {
+	for _, n := range []int{2000, 5000} {
+		t.Run(strconv.Itoa(n), func(t *testing.T) {
+			server, store, cleanup := setupAdminTestServer(t)
+			defer cleanup()
+			allowed, detected := make([]string, n), make([]string, n)
+			models := make([]model.ModelEntry, n+1)
+			for i := range n {
+				allowed[i] = fmt.Sprintf("logical-model-%05d", i)
+				detected[i] = fmt.Sprintf("upstream-model-%05d", i)
+				models[i] = model.ModelEntry{Model: allowed[i], RedirectModel: detected[i]}
+			}
+			models[n] = model.ModelEntry{Model: "outside"}
+			keys := []map[string]any{{"api_key": "unrestricted"}, {"api_key": "empty", "model_scope_empty": true}}
+			for i := range 4 {
+				keys = append(keys, map[string]any{"api_key": fmt.Sprintf("scoped-%d", i), "allowed_models": allowed, "detected_models": detected})
+			}
+			payload := map[string]any{"name": "large-scopes", "urls": model.ChannelURLs{{URL: "https://example.com"}}, "models": models, "api_keys": keys, "enabled": true}
+			c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/channels", payload))
+			server.handleCreateChannel(c)
+			if w.Code != http.StatusCreated {
+				t.Fatalf("create: %d %s", w.Code, w.Body.String())
+			}
+			created := mustParseAPIResponse[*model.Config](t, w.Body.Bytes()).Data
+			got, err := store.GetAPIKeys(t.Context(), created.ID)
+			if err != nil || len(got) != len(keys) {
+				t.Fatalf("read %d keys: %v", len(got), err)
+			}
+			if got[0].Disabled || !got[0].AllowsModel("outside") || !got[0].AllowsUpstreamModel("outside") {
+				t.Fatal("unrestricted key became restricted")
+			}
+			if !got[1].Disabled || got[1].AllowsModel(allowed[0]) {
+				t.Fatal("empty scope became usable")
+			}
+			for _, k := range got[2:] {
+				if k.Disabled || !slices.Equal(k.AllowedModels, allowed) || !slices.Equal(k.DetectedModels, detected) || !k.AllowsModel(allowed[n-1]) || !k.AllowsUpstreamModel(detected[n-1]) || k.AllowsModel("outside") || k.AllowsUpstreamModel("outside") {
+					t.Fatalf("key %d lost its model scope", k.KeyIndex)
+				}
+			}
+		})
+	}
+}
+
+/**
+ * @brief 两个 Key 范围按 JSON 字节数独立限长，恰好 1 MiB 可保存，多一字节拒绝
+ * @param t 测试上下文
+ */
+func TestChannelKeyScopeJSONLimit(t *testing.T) {
+	// JSON 数组长度为 1 + Σ(名称字节数 + 3)，首项缩短一字节后正好 1 MiB。
+	atLimit := make([]string, 8192)
+	for i := range atLimit {
+		atLimit[i] = fmt.Sprintf("m%0124d", i)
+	}
+	overLimit := slices.Clone(atLimit)
+	atLimit[0] = atLimit[0][:124]
+	for _, field := range []string{"", "allowed_models", "detected_models"} {
+		key := ChannelAPIKeyRequest{APIKey: "scoped", AllowedModels: atLimit, DetectedModels: atLimit}
+		switch field {
+		case "allowed_models":
+			key.AllowedModels = overLimit
+		case "detected_models":
+			key.DetectedModels = overLimit
+		}
+		req := ChannelRequest{Name: "limit", URLs: model.ChannelURLs{{URL: "https://example.com"}}, APIKeys: []ChannelAPIKeyRequest{key}}
+		for _, name := range key.AllowedModels {
+			req.Models = append(req.Models, model.ModelEntry{Model: name})
+		}
+		err := req.Validate()
+		if field == "" && err != nil || field != "" && (err == nil || !strings.Contains(err.Error(), field+" is too long")) {
+			t.Fatalf("over-limit field %q: %v", field, err)
+		}
+	}
+}

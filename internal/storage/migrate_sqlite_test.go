@@ -2819,3 +2819,63 @@ func TestMigrate_SQLite_RefreshJournalOwnerPreservesLegacyRecords(t *testing.T) 
 		t.Fatal(err)
 	}
 }
+
+/**
+ * @brief SQLite 重启不改写已有 Key 范围
+ * @param t 测试上下文
+ */
+func TestMigrateSQLite_APIKeyModelScopes(t *testing.T) {
+	testAPIKeyModelScopeMigration(t, openTestDB(t), DialectSQLite)
+}
+
+/**
+ * @brief 从旧列定义升级后再执行一次迁移，验证新旧范围和空值均逐字节保留
+ * @param t 测试上下文
+ * @param db 空测试库
+ * @param dialect 数据库方言
+ */
+func testAPIKeyModelScopeMigration(t *testing.T, db *sql.DB, dialect Dialect) {
+	t.Helper()
+	ctx := t.Context()
+	if _, err := db.ExecContext(ctx, `CREATE TABLE api_keys (id INT PRIMARY KEY,
+		allowed_models VARCHAR(8000) NOT NULL DEFAULT '', detected_models TEXT, model_scope_empty INT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO api_keys VALUES
+		(1, '', NULL, 0), (2, '[ "a" ]', '["b"]', 0), (3, '[]', NULL, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	ensure := func() {
+		t.Helper()
+		if err := ensureAPIKeysDetectedModels(ctx, db, dialect); err != nil {
+			t.Fatal(err)
+		}
+		if err := ensureAPIKeysAllowedModels(ctx, db, dialect); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ensure()
+	large := `["` + strings.Repeat("x", 1<<20-4) + `"]`
+	if _, err := db.ExecContext(ctx, rebindIfPostgres(dialect, `INSERT INTO api_keys VALUES (4, ?, ?, 0)`), large, large); err != nil {
+		t.Fatal(err)
+	}
+	ensure()
+	for i, want := range []struct {
+		allowed  string
+		detected sql.NullString
+		empty    int
+	}{
+		{"", sql.NullString{}, 0}, {`[ "a" ]`, sql.NullString{String: `["b"]`, Valid: true}, 0},
+		{"[]", sql.NullString{}, 1}, {large, sql.NullString{String: large, Valid: true}, 0},
+	} {
+		var allowed string
+		var detected sql.NullString
+		var empty int
+		if err := db.QueryRowContext(ctx, rebindIfPostgres(dialect, `SELECT allowed_models, detected_models, model_scope_empty FROM api_keys WHERE id=?`), i+1).Scan(&allowed, &detected, &empty); err != nil {
+			t.Fatal(err)
+		}
+		if allowed != want.allowed || detected != want.detected || empty != want.empty {
+			t.Fatalf("migration changed scope for key %d", i+1)
+		}
+	}
+}

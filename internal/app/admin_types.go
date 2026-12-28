@@ -188,9 +188,12 @@ func validateWeight(field string, weight *int) error {
 	return nil
 }
 
+/**
+ * @brief Key 备注与单个模型范围 JSON 的字节上限
+ */
 const (
 	maxAPIKeyNoteLength              = 512
-	maxAPIKeyAllowedModelsJSONLength = 8000
+	maxAPIKeyAllowedModelsJSONLength = 1 << 20 ///< allowed_models、detected_models 各 1 MiB
 )
 
 func (cr *ChannelRequest) normalizeAPIKeys() []ChannelAPIKeyRequest {

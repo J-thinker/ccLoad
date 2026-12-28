@@ -82,3 +82,21 @@ func TestDefineOAuthQuotaCostLedgerTable_BinaryMySQLKeys(t *testing.T) {
 		}
 	}
 }
+
+/**
+ * @brief 新库的两个 Key 范围列均须容纳 1 MiB，并保留白名单默认值和探测列可空语义
+ * @param t 测试上下文
+ */
+func TestAPIKeyModelScopeDDL(t *testing.T) {
+	table := DefineAPIKeysTable()
+	for _, tc := range []struct{ ddl, columnType, defaultValue string }{
+		{table.BuildMySQL(), "MEDIUMTEXT", "('')"},
+		{table.BuildPostgres(), "TEXT", "('')"},
+		{table.BuildSQLite(), "TEXT", "''"},
+	} {
+		if !strings.Contains(tc.ddl, "allowed_models "+tc.columnType+" NOT NULL DEFAULT "+tc.defaultValue+",") ||
+			!strings.Contains(tc.ddl, "detected_models "+tc.columnType+",") {
+			t.Fatalf("unexpected model scope columns: %s", tc.ddl)
+		}
+	}
+}

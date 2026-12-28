@@ -1012,56 +1012,71 @@ func ensureAPIKeysNote(ctx context.Context, db *sql.DB, dialect Dialect) error {
 		"TEXT NOT NULL DEFAULT ''")
 }
 
+/**
+ * @brief 扩容逻辑模型白名单，保留非空约束及空串默认值
+ * @param ctx 迁移上下文
+ * @param db 目标数据库
+ * @param dialect 数据库方言
+ * @return 检查或变更列失败时返回数据库错误，否则为 nil
+ */
 func ensureAPIKeysAllowedModels(ctx context.Context, db *sql.DB, dialect Dialect) error {
-	if err := ensureColumn(ctx, db, dialect, "api_keys", "allowed_models",
-		"VARCHAR(8000) NOT NULL DEFAULT ''",
-		"TEXT NOT NULL DEFAULT ''"); err != nil {
-		return err
-	}
-	// 历史列是 VARCHAR(2000)，放大到 VARCHAR(8000)。
-	return widenAPIKeysAllowedModels(ctx, db, dialect)
+	// MySQL 文本列的默认值须使用表达式。
+	return ensureAPIKeyModelColumn(ctx, db, dialect, "allowed_models", "MEDIUMTEXT NOT NULL DEFAULT ('')", "TEXT NOT NULL DEFAULT ''")
 }
 
-func widenAPIKeysAllowedModels(ctx context.Context, db *sql.DB, dialect Dialect) error {
+/**
+ * @brief 扩容上游探测范围，保留可空语义
+ * @param ctx 迁移上下文
+ * @param db 目标数据库
+ * @param dialect 数据库方言
+ * @return 检查或变更列失败时返回数据库错误，否则为 nil
+ */
+func ensureAPIKeysDetectedModels(ctx context.Context, db *sql.DB, dialect Dialect) error {
+	return ensureAPIKeyModelColumn(ctx, db, dialect, "detected_models", "MEDIUMTEXT", "TEXT")
+}
+
+/**
+ * @brief 补齐或扩容 Key 模型范围列，不改写已有权限数据
+ * @param ctx 迁移上下文
+ * @param db 目标数据库
+ * @param dialect 数据库方言
+ * @param column 仅由迁移入口传入 allowed_models 或 detected_models
+ * @param mysqlDef MySQL 列定义
+ * @param textDef PostgreSQL 和 SQLite 列定义
+ * @return 检查或变更列失败时返回数据库错误，否则为 nil
+ */
+func ensureAPIKeyModelColumn(ctx context.Context, db *sql.DB, dialect Dialect, column, mysqlDef, textDef string) error {
+	def := textDef
+	if dialect == DialectMySQL {
+		def = mysqlDef
+	}
+	if err := ensureColumn(ctx, db, dialect, "api_keys", column, def, textDef); err != nil {
+		return err
+	}
+	var query, alter, target string
 	switch dialect {
 	case DialectMySQL:
-		var charMaxLen sql.NullInt64
-		err := db.QueryRowContext(ctx, `
-			SELECT CHARACTER_MAXIMUM_LENGTH
-			FROM INFORMATION_SCHEMA.COLUMNS
-			WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='api_keys' AND COLUMN_NAME='allowed_models'
-		`).Scan(&charMaxLen)
-		if err != nil {
-			return fmt.Errorf("query api_keys.allowed_models column info: %w", err)
-		}
-		if charMaxLen.Valid && charMaxLen.Int64 >= 8000 {
-			return nil
-		}
-		if _, err := db.ExecContext(ctx,
-			"ALTER TABLE api_keys MODIFY COLUMN allowed_models VARCHAR(8000) NOT NULL DEFAULT ''"); err != nil {
-			return fmt.Errorf("widen allowed_models column: %w", err)
-		}
-		log.Printf("[MIGRATE] 已修改 api_keys.allowed_models: VARCHAR(%d) → VARCHAR(8000)", charMaxLen.Int64)
+		query = `SELECT DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS
+			WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='api_keys' AND COLUMN_NAME=?`
+		target = "mediumtext"
+		alter = "ALTER TABLE api_keys MODIFY COLUMN " + column + " " + def
 	case DialectPostgres:
-		var charMaxLen sql.NullInt64
-		err := db.QueryRowContext(ctx, `
-			SELECT character_maximum_length
-			FROM information_schema.columns
-			WHERE table_name='api_keys' AND column_name='allowed_models'
-		`).Scan(&charMaxLen)
-		if err != nil {
-			return fmt.Errorf("query api_keys.allowed_models column info: %w", err)
-		}
-		if !charMaxLen.Valid || charMaxLen.Int64 >= 8000 {
-			return nil // TEXT (null length) 或已足够大
-		}
-		if _, err := db.ExecContext(ctx,
-			"ALTER TABLE api_keys ALTER COLUMN allowed_models TYPE VARCHAR(8000)"); err != nil {
-			return fmt.Errorf("widen allowed_models column: %w", err)
-		}
-		log.Printf("[MIGRATE] 已修改 api_keys.allowed_models: VARCHAR(%d) → VARCHAR(8000)", charMaxLen.Int64)
+		query = `SELECT data_type FROM information_schema.columns
+			WHERE table_schema=current_schema() AND table_name='api_keys' AND column_name=$1`
+		target = "text"
+		alter = "ALTER TABLE api_keys ALTER COLUMN " + column + " TYPE TEXT"
+	default:
+		return nil
 	}
-	return nil
+	var dataType string
+	if err := db.QueryRowContext(ctx, query, column).Scan(&dataType); err != nil {
+		return fmt.Errorf("inspect column type: %w", err)
+	}
+	if strings.EqualFold(dataType, target) || (dialect == DialectMySQL && strings.EqualFold(dataType, "longtext")) {
+		return nil
+	}
+	_, err := db.ExecContext(ctx, alter)
+	return err
 }
 
 func ensureAPIKeysModelScopeEmpty(ctx context.Context, db *sql.DB, dialect Dialect) error {
@@ -1084,33 +1099,6 @@ func deleteWildcardChannelModels(ctx context.Context, db *sql.DB) error {
 	}
 	if _, err := db.ExecContext(ctx, `UPDATE channels SET scheduled_check_model = '' WHERE scheduled_check_model = '*'`); err != nil {
 		return fmt.Errorf("clear wildcard scheduled_check_model: %w", err)
-	}
-	return nil
-}
-
-func ensureAPIKeysDetectedModels(ctx context.Context, db *sql.DB, dialect Dialect) error {
-	// TEXT 不占满 65535 的行长上限。MySQL 的 TEXT 不能带字面默认值，读取时 COALESCE。
-	if err := ensureColumn(ctx, db, dialect, "api_keys", "detected_models",
-		"TEXT",
-		"TEXT"); err != nil {
-		return err
-	}
-	if dialect != DialectMySQL {
-		return nil
-	}
-	var dataType string
-	err := db.QueryRowContext(ctx, `
-		SELECT DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS
-		WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='api_keys' AND COLUMN_NAME='detected_models'
-	`).Scan(&dataType)
-	if err != nil {
-		return fmt.Errorf("query api_keys.detected_models column info: %w", err)
-	}
-	if strings.EqualFold(dataType, "text") {
-		return nil
-	}
-	if _, err := db.ExecContext(ctx, "ALTER TABLE api_keys MODIFY COLUMN detected_models TEXT"); err != nil {
-		return fmt.Errorf("convert detected_models to TEXT: %w", err)
 	}
 	return nil
 }
