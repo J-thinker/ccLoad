@@ -1992,7 +1992,7 @@ window.I18N_LOCALES['zh-CN'] = {
   'settings.skillKey.name': '名称',
   'settings.skillKey.lastUsed': '最后使用于 {time}',
   'settings.skillKey.never': '尚未使用',
-  'settings.adminKey.hint': '用于自动化管理，完整密钥仅显示一次。',
+  'settings.adminKey.hint': '用于自动化管理，完整密钥仅显示一次',
   'settings.adminKey.generatedAt': '生成于 {time}',
   'settings.adminKey.generate': '生成',
   'settings.adminKey.rotate': '轮换',
