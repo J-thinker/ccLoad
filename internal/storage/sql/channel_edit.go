@@ -244,8 +244,10 @@ func (s *SQLStore) updateChannelEditKeysTx(ctx context.Context, tx *sql.Tx, curr
  * @param current 事务中锁定的现有 Key。
  * @param edited 编辑器提交的替换 Key。
  * @return 带当前禁用状态的替换行，不修改调用方数据。
+ * @return 按新位置继承的创建秒，缺项才是新增，零秒仍保留。
  */
-func channelEditReplacementKeys(current, edited []*model.APIKey) []*model.APIKey {
+func channelEditReplacementKeys(current, edited []*model.APIKey) ([]*model.APIKey, map[int]int64) {
+	created := make(map[int]int64, len(current))
 	byValue := make(map[string][]*model.APIKey, len(current))
 	for _, key := range current {
 		byValue[key.APIKey] = append(byValue[key.APIKey], key)
@@ -258,6 +260,7 @@ func channelEditReplacementKeys(current, edited []*model.APIKey) []*model.APIKey
 		entry.CooldownUntil, entry.CooldownDurationMs = 0, 0
 		if states := byValue[key.APIKey]; len(states) > 0 {
 			old := states[0]
+			created[len(replacement)] = old.CreatedAt.Unix()
 			entry.Disabled = entry.Disabled || (old.Disabled && !old.ModelScopeEmpty) || old.AutoDisabled
 			entry.AutoDisabled = old.AutoDisabled
 			entry.CredentialStrikes, entry.ForbiddenStrikes = old.CredentialStrikes, old.ForbiddenStrikes
@@ -266,5 +269,5 @@ func channelEditReplacementKeys(current, edited []*model.APIKey) []*model.APIKey
 		}
 		replacement = append(replacement, &entry)
 	}
-	return replacement
+	return replacement, created
 }

@@ -54,6 +54,8 @@ node scripts/ccload-admin.js channels health --range last_24h
 node scripts/ccload-admin.js channels expiry
 ```
 
+按本实例添加时间巡检：`channels list --last 1h` 查渠道，`channels keys 12 --last 30m` 查单渠道，`channels keys --all --last 7d --limit 50` 跨渠道查 Key。只查当前仍存在的记录，不与全文搜索或冷却筛选组合。
+
 分组与 Key：
 
 - `groups create --name 备用` 创建分组。

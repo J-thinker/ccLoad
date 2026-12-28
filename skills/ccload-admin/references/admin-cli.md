@@ -54,6 +54,16 @@ CLI 只发 `X-Admin-API-Key`，不跟随重定向。管理 `/admin/api-key` 与 
 | `invalid_api_key` | `true` | `false` | `401` | 请管理员确认 Key 和轮换状态 |
 | `http_error` | `true` | `null` | 实际状态码 | 检查权限、服务状态或响应格式，不自动换 Key |
 
+## 最近添加（需后端支持 `--last`）
+
+```bash
+node scripts/ccload-admin.js channels list --last 1h
+node scripts/ccload-admin.js channels keys 12 --last 30m
+node scripts/ccload-admin.js channels keys --all --last 7d --limit 50
+```
+
+`--last` 接受正整数加 `m`、`h` 或 `d`（一天按 24 小时），CLI 按本机时间计算，含起止两秒。只查本实例当前仍存在的渠道或真实 Key，含停用记录；OAuth 只计渠道。查 Key 时 ID 与 `--all` 二选一。渠道可按分组、认证类型、精确模型、启用或停用筛选，不支持 `--search` 和 `--status cooldown`。默认逐页取完；指定 `--limit`（默认 50，最大 200）或 `--offset` 只取一页，按 `has_more` 判断是否还有结果。旧后端报错时先升级，不要当作零命中。
+
 ## 质量巡检
 
 ```bash

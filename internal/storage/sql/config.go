@@ -511,13 +511,14 @@ func (s *SQLStore) updateConfig(ctx context.Context, id int64, upd *model.Config
 		}
 		if replaceKeys {
 			replacement := keys
+			var created map[int]int64
 			if edit != nil {
-				replacement = channelEditReplacementKeys(currentKeys, keys)
+				replacement, created = channelEditReplacementKeys(currentKeys, keys)
 			}
 			if _, err := s.execTx(ctx, tx, `DELETE FROM api_keys WHERE channel_id = ?`, id); err != nil {
 				return err
 			}
-			if err := s.createAPIKeysBatchTx(ctx, tx, replacement); err != nil {
+			if err := s.insertAPIKeysBatchTx(ctx, tx, replacement, created); err != nil {
 				return err
 			}
 		}

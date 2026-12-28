@@ -1173,6 +1173,19 @@ type APIKey struct {
 	UpdatedAt JSONTime `json:"updated_at"`
 }
 
+/**
+ * @brief 巡检用真实 Key 摘要，不持有明文凭据。
+ */
+type KeyAddition struct {
+	ChannelID    int64  `json:"channel_id"`    ///< 当前所属渠道
+	ChannelName  string `json:"channel_name"`  ///< 渠道名
+	KeyIndex     int    `json:"key_index"`     ///< 当前零基索引
+	Mask         string `json:"mask"`          ///< 已遮蔽的凭据
+	Disabled     bool   `json:"disabled"`      ///< 是否禁用
+	AutoDisabled bool   `json:"auto_disabled"` ///< 是否因凭据三振禁用
+	CreatedAt    int64  `json:"created_at"`    ///< 本实例添加秒
+}
+
 // APIKeyModelScope is the persisted model authorization state for one API key.
 type APIKeyModelScope struct {
 	AllowedModels   []string

@@ -520,6 +520,23 @@ func (h *HybridStore) CleanupOrphanedURLStates(ctx context.Context, channelID in
 
 // === API Key Management ===
 
+/**
+ * @brief 分页读取真实 Key 的添加摘要，不加载模型范围或合成 OAuth 行。
+ * @param ctx 查询上下文
+ * @param id 单渠道 ID，零表示全部
+ * @param from 起始 Unix 秒（含）
+ * @param to 截止 Unix 秒（含）
+ * @param limit 页容量
+ * @param offset 跳过的行数
+ * @return 本页脱敏行，未命中为空数组
+ * @return 匹配总行数
+ * @return 单渠道认证类型，跨渠道为空
+ * @return 单渠道不存在返回 sql.ErrNoRows，查询或扫描失败返回数据库错误
+ */
+func (h *HybridStore) ListKeyAdditions(ctx context.Context, id, from, to int64, limit, offset int) ([]model.KeyAddition, int, string, error) {
+	return h.sqlite.ListKeyAdditions(ctx, id, from, to, limit, offset)
+}
+
 func (h *HybridStore) GetAPIKeys(ctx context.Context, channelID int64) ([]*model.APIKey, error) {
 	return h.sqlite.GetAPIKeys(ctx, channelID)
 }

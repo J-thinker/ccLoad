@@ -146,3 +146,89 @@ test('unsafe or malformed config fails without disclosing contents or using envi
   }
   assert.match((await run(env, '--help')).stdout, /whoami/);
 });
+
+test('--last freezes absolute seconds, validates every page and never exposes raw responses', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'additions-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const clock = path.join(home, 'clock.cjs');
+  fs.writeFileSync(clock, 'Date.now = () => 172800999;');
+  const secret = 'sk-private-secret';
+  const requests = [];
+  let mode;
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    requests.push(url);
+    const q = url.searchParams;
+    const offset = Number(q.get('offset'));
+    const limit = Number(q.get('limit'));
+    const total = 51;
+    const data = { kind: q.get('kind'), created_from: Number(q.get('created_from')), created_to: Number(q.get('created_to')),
+      limit, offset, total, ...(q.has('channel_id') ? { channel_id: 12, auth_type: 'api_key' } : { all: true }),
+      items: Array.from({ length: Math.max(0, Math.min(limit, total - offset)) }, (_, i) => ({ channel_id: 12,
+        channel_name: 'example', key_index: offset + i, mask: 'abc***def', disabled: false, auto_disabled: false,
+        created_at: offset ? 169200 : 172800, api_key: secret })) };
+    if (mode === 'channels') {
+      delete data.all;
+      data.total = 1;
+      data.items = [{ id: 1, name: 'example', group_id: 0, auth_type: 'api_key', enabled: false, created_at: 172800, models: [secret] }];
+    }
+    if (mode === 'missing') {
+      res.statusCode = 404;
+      return res.end(JSON.stringify({ error: secret, data: { code: 'channel_not_found' } }));
+    }
+    if (typeof mode === 'number') {
+      res.statusCode = mode;
+      return res.end(JSON.stringify({ error: secret }));
+    }
+    if (mode === 'html') return res.end(`<html>${secret}</html>`);
+    if (mode === 'wrong') data.items[0].channel_id++;
+    if (mode === 'target') delete data.all;
+    if (mode === 'range') data.created_to++;
+    if (mode === 'future') data.items[0].created_at++;
+    if (mode === 'duplicate' && offset) data.items[0].key_index = 0;
+    if (mode === 'changed' && offset) data.total++;
+    if (mode === 'empty' && offset) data.items = [];
+    res.end(JSON.stringify({ success: true, data: mode === 'old' ? [{ api_key: secret }] : mode === 'array' ? [] : data }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const env = { HOME: home, NODE_OPTIONS: `--require=${clock}`, CCLOAD_ADMIN_API_KEY: 'ccadmin_test', CCLOAD_BASE_URL: `http://127.0.0.1:${server.address().port}` };
+  const keys = (...args) => run(env, 'channels', 'keys', ...args);
+  for (const value of ['0h', '-1h', '1.5h', '1', '1h2m', '', '3d', '99999999999999999h']) {
+    await assert.rejects(keys('12', '--last', value));
+  }
+  for (const args of [['--all'], ['--last', '1h'], ['12', '--all', '--last', '1h'], ['12', '--last', '1h', '--limit', '201'], ['12', '--last', '1h', '--last', '1m']]) await assert.rejects(keys(...args));
+  for (const args of [['--search', 'x'], ['--status', 'cooldown']]) await assert.rejects(run(env, 'channels', 'list', '--last', '1h', ...args));
+  assert.equal(requests.length, 0);
+  const { stdout } = await keys('--all', '--last', '1h');
+  assert.ok(!stdout.includes(secret));
+  assert.equal(JSON.parse(stdout).returned, 51);
+  assert.deepEqual(requests.map(u => u.searchParams.get('offset')), ['0', '50']);
+  for (const u of requests) {
+    assert.equal(u.searchParams.get('created_from'), '169200');
+    assert.equal(u.searchParams.get('created_to'), '172800');
+    assert.equal(u.searchParams.has('last'), false);
+  }
+  const page = JSON.parse((await keys('12', '--last', '1d', '--limit', '2')).stdout);
+  assert.equal(page.from, 86400);
+  assert.equal(page.returned, 2);
+  assert.equal(page.has_more, true);
+  assert.equal(requests.length, 3);
+  for (mode of ['html', 'old', 'array', 'wrong', 'target', 'range', 'future', 'duplicate', 'changed', 'empty', 401, 403, 404, 405, 503]) {
+    const before = requests.length;
+    await assert.rejects(keys(mode === 'wrong' ? '12' : '--all', '--last', '1h'), err => err.code === 1 && !err.stdout && !err.stderr.includes(secret));
+    assert.equal(requests.length - before, ['duplicate', 'changed', 'empty'].includes(mode) ? 2 : 1);
+  }
+  mode = 'channels';
+  const result = await run(env, 'channels', 'list', '--last', '30m', '--group-id', '0', '--status', 'disabled', '--model', 'm');
+  assert.ok(!result.stdout.includes(secret));
+  assert.equal(JSON.parse(result.stdout).channels[0].id, 1);
+  assert.equal(requests.at(-1).searchParams.get('group_id'), '0');
+  assert.equal(requests.at(-1).searchParams.get('created_from'), '171000');
+  mode = 'missing';
+  await assert.rejects(keys('12', '--last', '1h'), /HTTP 404: channel not found/);
+  assert.ok(requests.every(u => u.pathname === '/admin/channel-additions'));
+  await new Promise(resolve => server.close(resolve));
+  await assert.rejects(keys('12', '--last', '1h'), /Network error/);
+});

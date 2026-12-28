@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"ccLoad/internal/model"
+	"ccLoad/internal/util"
 )
 
 // ==================== API Keys CRUD 实现 ====================
@@ -26,6 +27,65 @@ const apiKeysByChannelQuery = `
 		WHERE channel_id = ?
 		ORDER BY key_index ASC
 	`
+
+/**
+ * @brief 分页读取真实 Key 的添加摘要，不加载模型范围或合成 OAuth 行。
+ * @param ctx 查询上下文
+ * @param id 单渠道 ID，零表示全部
+ * @param from 起始 Unix 秒（含）
+ * @param to 截止 Unix 秒（含）
+ * @param limit 页容量
+ * @param offset 跳过的行数
+ * @return 本页脱敏行，未命中为空数组
+ * @return 匹配总行数
+ * @return 单渠道认证类型，跨渠道为空
+ * @return 单渠道不存在返回 sql.ErrNoRows，查询或扫描失败返回数据库错误
+ */
+func (s *SQLStore) ListKeyAdditions(ctx context.Context, id, from, to int64, limit, offset int) ([]model.KeyAddition, int, string, error) {
+	var auth string
+	items := make([]model.KeyAddition, 0, limit)
+	if id != 0 {
+		if err := s.QueryRowContext(ctx, `SELECT COALESCE(auth_type,'') FROM channels WHERE id=?`, id).Scan(&auth); err != nil {
+			return nil, 0, "", err
+		}
+		auth = model.NormalizeAuthType(auth)
+		if !model.UsesAPIKeyCredentials(auth) {
+			return items, 0, auth, nil
+		}
+	}
+	predicate := ` FROM api_keys k JOIN channels c ON c.id=k.channel_id
+		WHERE k.created_at > 0 AND k.created_at BETWEEN ? AND ?
+		AND LOWER(TRIM(COALESCE(c.auth_type, ''))) IN ('', ?, ?)`
+	args := []any{from, to, model.AuthTypeAPIKey, model.AuthTypeSystemOne}
+	if id != 0 {
+		predicate += ` AND k.channel_id=?`
+		args = append(args, id)
+	}
+	var total int
+	if err := s.QueryRowContext(ctx, `SELECT COUNT(*)`+predicate, args...).Scan(&total); err != nil {
+		return nil, 0, "", err
+	}
+	if offset >= total {
+		return items, total, auth, nil
+	}
+	rows, err := s.QueryContext(ctx, `SELECT k.channel_id,c.name,k.key_index,k.created_at,k.disabled,k.credential_strikes,k.api_key`+predicate+` ORDER BY k.created_at DESC,k.channel_id,k.key_index LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var row model.KeyAddition
+		var key string
+		var strikes int
+		if err := rows.Scan(&row.ChannelID, &row.ChannelName, &row.KeyIndex, &row.CreatedAt, &row.Disabled, &strikes, &key); err != nil {
+			return nil, 0, "", err
+		}
+		row.AutoDisabled = row.Disabled && strikes == 3
+		row.Mask = strings.Replace(util.MaskAPIKey(key), ".", "***", 1)
+		items = append(items, row)
+	}
+	return items, total, auth, rows.Err()
+}
 
 // GetAPIKeys 获取指定渠道的所有 API Key（按 key_index 升序）
 func (s *SQLStore) GetAPIKeys(ctx context.Context, channelID int64) ([]*model.APIKey, error) {
@@ -186,7 +246,26 @@ func (s *SQLStore) CreateAPIKeysBatch(ctx context.Context, keys []*model.APIKey)
 	})
 }
 
+/**
+ * @brief 普通批量创建不接受外部指定的创建时间。
+ * @param ctx 数据库上下文
+ * @param tx 当前写事务
+ * @param keys 按提交顺序排列的行
+ * @return 模型范围编码或批量写入失败时返回错误
+ */
 func (s *SQLStore) createAPIKeysBatchTx(ctx context.Context, tx *sql.Tx, keys []*model.APIKey) error {
+	return s.insertAPIKeysBatchTx(ctx, tx, keys, nil)
+}
+
+/**
+ * @brief 通用新增使用本地时间，只有编辑事务可传入旧行的创建时间。
+ * @param ctx 数据库上下文
+ * @param tx 当前写事务
+ * @param keys 按提交顺序排列的行
+ * @param created 全局位置到旧创建秒的映射，nil 表示全部新增
+ * @return 模型范围编码或批量写入失败时返回错误
+ */
+func (s *SQLStore) insertAPIKeysBatchTx(ctx context.Context, tx *sql.Tx, keys []*model.APIKey, created map[int]int64) error {
 	nowUnix := timeToUnix(time.Now())
 
 	// 构建批量插入语句（每批最多100条，避免SQL语句过长）
@@ -219,8 +298,12 @@ func (s *SQLStore) createAPIKeysBatchTx(ctx context.Context, tx *sql.Tx, keys []
 			if err != nil {
 				return fmt.Errorf("api key index %d detected models: %w", key.KeyIndex, err)
 			}
+			createdAt, ok := created[i+j]
+			if !ok {
+				createdAt = nowUnix
+			}
 			args = append(args, key.ChannelID, key.KeyIndex, key.APIKey, key.Note, allowedModelsJSON, detectedModelsJSON, key.ModelScopeEmpty, key.ModelScopeAuto, strategy,
-				key.CooldownUntil, key.CooldownDurationMs, key.ForbiddenStrikes, key.CredentialStrikes, key.Disabled, normalizeCostMultiplier(key.CostMultiplier), key.Priority, key.Weight, nowUnix, nowUnix)
+				key.CooldownUntil, key.CooldownDurationMs, key.ForbiddenStrikes, key.CredentialStrikes, key.Disabled, normalizeCostMultiplier(key.CostMultiplier), key.Priority, key.Weight, createdAt, nowUnix)
 		}
 
 		if _, err := s.execTx(ctx, tx, sb.String(), args...); err != nil {

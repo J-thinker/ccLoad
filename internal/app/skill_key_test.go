@@ -161,6 +161,17 @@ func TestSkillKeyPermissions(t *testing.T) {
 			t.Fatal(out)
 		}
 	}
+	const additions = "/admin/channel-additions?created_from=0&created_to=4102444800&kind="
+	request("ccskill_invalid", "GET", additions+"channels", "", 401)
+	for _, identity := range []string{first, admin} {
+		out := request(identity, "GET", additions+"keys&all=true", "", 200)
+		if !strings.Contains(out, `"total":2`) || !strings.Contains(out, "sk-***a1b") || strings.Contains(out, secret) || strings.Contains(out, "sk-appended-secret") {
+			t.Fatal("unsafe or incomplete additions")
+		}
+		if !strings.Contains(request(identity, "GET", additions+"keys&channel_id=999", "", 404), "channel_not_found") {
+			t.Fatal("missing channel error code")
+		}
+	}
 	if out := request(first, "GET", "/admin/channels/1/keys", "", 200); !strings.Contains(out, "sk-***a1b") {
 		t.Fatal(out)
 	}
@@ -198,6 +209,9 @@ added,sk-new-secret,"[{""url"":""https://new.example""}]",gpt-4,1000
 	if !strings.Contains(out, `"created":1`) || !strings.Contains(out, "duplicateName") {
 		t.Fatal(out)
 	}
+	if out := request(first, "GET", additions+"keys&channel_id=2", "", 200); !strings.Contains(out, `"total":1`) || strings.Contains(out, "sk-new-secret") {
+		t.Fatal("CSV insert missing or unmasked")
+	}
 	added, err := store.GetConfig(ctx, 2)
 	if err != nil || added.Priority != 0 || !added.Enabled {
 		t.Fatalf("import defaults: %v %v", added, err)
@@ -215,6 +229,15 @@ added,sk-new-secret,"[{""url"":""https://new.example""}]",gpt-4,1000
 	}
 	if err := store.AddLog(ctx, &model.LogEntry{Time: model.JSONTime{Time: time.Now()}, ChannelID: 1, Model: "gpt-4", StatusCode: 401, Message: secret, APIKeyHash: model.HashToken(secret)}); err != nil {
 		t.Fatal(err)
+	}
+	for _, identity := range []string{first, admin} {
+		out := request(identity, "GET", additions+"channels", "", 200)
+		if !strings.Contains(out, `"total":3`) || !strings.Contains(out, "codex_oauth") || strings.Contains(out, "codex-access") || strings.Contains(out, "codex-refresh") {
+			t.Fatal("invalid channel projection")
+		}
+		if !strings.Contains(request(identity, "GET", additions+"keys&channel_id=3", "", 200), `"items":[]`) {
+			t.Fatal("unexpected OAuth key")
+		}
 	}
 	for _, url := range []string{"/admin/channels", "/admin/channels?limit=10&models=preview", "/admin/channels/1", "/admin/channels/3", "/admin/channels/3/keys", "/dashboard/stats", "/dashboard/stats?view=health", "/dashboard/logs?log_source=all"} {
 		request(first, "GET", url, "", 200)

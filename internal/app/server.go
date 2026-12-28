@@ -1981,6 +1981,7 @@ func (s *Server) setupWebRoutes(r *gin.Engine) {
 	admin.Use(withSkillKey(s.authService.withAdminAPIKey(s.authService.RequireAdminAuth())))
 	{
 		// 渠道管理
+		admin.GET("/channel-additions", s.handleChannelAdditions)
 		admin.GET("/channels", s.HandleChannels)
 		admin.POST("/channels", s.HandleChannels)
 		admin.GET("/channels/filter-options", s.HandleChannelsFilterOptions)

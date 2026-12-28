@@ -11,12 +11,12 @@ const { setTimeout: sleep } = require('node:timers/promises');
  */
 const commands = {
   whoami: { help: 'Verify connectivity and API key identity without printing credentials.' },
-  'channels list': { optional: ['search', 'status', 'group-id', 'auth-type', 'model', 'limit', 'offset'] },
+  'channels list': { help: '--last 30m|1h|7d excludes search and cooldown.', optional: ['last', 'search', 'status', 'group-id', 'auth-type', 'model', 'limit', 'offset'] },
   'channels health': { help: 'Default: top 20 issues by failures / (requests + 20), last_24h. --below filters success rate (0–1); --all removes both default restrictions.', optional: ['range', 'group-id', 'model', 'below', 'limit', 'all'] },
   'channels expiry': { optional: ['group-id'] },
   'channels stats': { optional: ['channel-id', 'range', 'model', 'top'] },
   'channels errors': { help: 'Use --status-code 0 for network errors. Page through results with --limit and --offset.', optional: ['channel-id', 'range', 'model', 'status-code', 'limit', 'offset'] },
-  'channels keys': { id: true },
+  'channels keys': { id: true, help: 'Use ID or --all with --last 30m|1h|7d.', optional: ['last', 'all', 'limit', 'offset'] },
   'channels append-keys': { id: true, required: ['file'] },
   'channels usage': { id: true },
   'channels test': { id: true, required: ['model'], optional: ['protocol', 'key-index'] },
@@ -44,6 +44,7 @@ const commands = {
  * @return 用法摘要
  */
 function usage(cmd) {
+  if (cmd === 'channels keys') return 'channels keys ID | channels keys (ID | --all) --last DURATION [--limit N] [--offset N]';
   const { id, required = [], optional = [], multiFile } = commands[cmd];
   return [cmd, ...(id ? ['ID'] : []), ...required.map(k => `--${k} VALUE`),
     ...(multiFile ? ['[--file VALUE ...]'] : []), ...optional.map(k => k === 'all' ? '[--all]' : `[--${k} VALUE]`)].join(' ');
@@ -130,14 +131,23 @@ async function request(route, body, method = body ? 'POST' : 'GET') {
     headers['Content-Type'] = 'application/json';
     body = JSON.stringify(body);
   }
+  const windowRequest = route.startsWith('/admin/channel-additions?');
   const res = await fetch(base.replace(/\/+$/, '') + route, {
     method, headers, body, redirect: 'error', signal: AbortSignal.timeout(180000)
+  }).catch(err => {
+    if (windowRequest) throw Error('Network error requesting channel additions');
+    throw err;
   });
   if (res.ok && route.startsWith('/admin/channels/export') && res.headers.get('content-type')?.startsWith('application/json')) {
     return Buffer.from(await res.arrayBuffer());
   }
   const result = await res.json().catch(() => null);
   if (!res.ok || result?.success !== true) {
+    if (windowRequest) {
+      if (res.status === 404 && result?.data?.code === 'channel_not_found') throw Error('HTTP 404: channel not found');
+      if (res.status === 403) throw Error('HTTP 403: check permissions and backend support for --last');
+      throw Error(`HTTP ${res.status}: ${[404, 405].includes(res.status) || res.ok ? 'check backend support for --last' : 'additions request failed'}`);
+    }
     if (res.status === 403 && route.startsWith('/admin/channels/export')) {
       throw Error('HTTP 403: Skill API Keys cannot export channels or credentials');
     }
@@ -145,6 +155,68 @@ async function request(route, body, method = body ? 'POST' : 'GET') {
     throw Object.assign(Error(`HTTP ${res.status}: ${result?.error || 'unexpected response'}`), { status: res.status });
   }
   return result;
+}
+
+/**
+ * @brief 固定命令启动时的闭区间，逐页验证后才返回脱敏结果。
+ * @param kind channels 或 keys
+ * @param id 单渠道目标，跨渠道时未定义
+ * @param opts 已解析的命令行选项
+ * @param query 已验证的筛选参数，原位补入窗口和分页
+ * @return 已确认的当前记录摘要，契约不符或跨页不一致时失败
+ */
+async function additions(kind, id, opts, query) {
+  const match = /^([1-9]\d*)([mhd])$/.exec(opts.last);
+  const to = Math.floor(Date.now() / 1000);
+  const seconds = match && Number(match[1]) * { m: 60, h: 3600, d: 86400 }[match[2]];
+  if (!Number.isSafeInteger(seconds) || seconds > to) throw Error('Invalid --last; use a positive duration like 30m, 1h or 7d');
+  if (opts.search !== undefined || opts.status === 'cooldown') throw Error('--last does not support --search or cooldown');
+  for (const name of ['status', 'model', 'auth-type']) {
+    if (opts[name] !== undefined && !opts[name].trim()) throw Error(`Invalid --${name}`);
+  }
+  const from = to - seconds;
+  const singlePage = query.has('limit') || query.has('offset');
+  const limit = Number(query.get('limit') ?? 50);
+  let offset = Number(query.get('offset') ?? 0);
+  if (limit > 200) throw Error('--limit must be at most 200');
+  const scope = kind === 'channels' ? {} : id ? { channel_id: id } : { all: true };
+  const expected = { kind, created_from: from, created_to: to, ...scope, limit };
+  for (const [name, value] of Object.entries(expected)) query.set(name, value);
+  const items = [];
+  const seen = new Set();
+  const invalid = Error('Invalid or inconsistent additions response; check backend support and retry');
+  const natural = n => Number.isSafeInteger(n) && n >= 0;
+  let total, auth;
+  do {
+    query.set('offset', offset);
+    const { data } = await request(`/admin/channel-additions?${query}`);
+    if (!data || Object.entries(expected).some(([k, v]) => data[k] !== v) || data.offset !== offset ||
+        data.channel_id !== scope.channel_id || data.all !== scope.all || !natural(data.total) ||
+        (total !== undefined && total !== data.total) || !Array.isArray(data.items) ||
+        data.items.length !== Math.max(0, Math.min(limit, data.total - offset))) throw invalid;
+    if (id && (!data.auth_type || typeof data.auth_type !== 'string' || (auth && auth !== data.auth_type))) throw invalid;
+    auth = data.auth_type;
+    total = data.total;
+    for (const row of data.items) {
+      if (!natural(row?.created_at) || !row.created_at || row.created_at < from || row.created_at > to) throw invalid;
+      const channel = kind === 'channels';
+      const channelID = channel ? row.id : row.channel_id;
+      const identity = channel ? channelID : `${channelID}:${row.key_index}`;
+      if (!natural(channelID) || !channelID || (id && id !== channelID) || seen.has(identity)) throw invalid;
+      seen.add(identity);
+      if (channel) {
+        if (typeof row.name !== 'string' || !natural(row.group_id) || typeof row.enabled !== 'boolean' ||
+            typeof row.auth_type !== 'string' || !row.auth_type) throw invalid;
+        items.push(pick(row, 'id name group_id auth_type enabled created_at'));
+      } else {
+        if (!natural(row.key_index) || typeof row.channel_name !== 'string' || typeof row.mask !== 'string' ||
+            (row.mask !== '****' && !(row.mask.length <= 9 && row.mask.includes('***'))) || typeof row.disabled !== 'boolean' || typeof row.auto_disabled !== 'boolean') throw invalid;
+        items.push(pick(row, 'channel_id channel_name key_index mask disabled auto_disabled created_at'));
+      }
+    }
+    offset += data.items.length;
+  } while (!singlePage && offset < total);
+  return { from, to, ...scope, ...(id ? { auth_type: auth } : {}), total, returned: items.length, has_more: offset < total, [kind]: items };
 }
 
 /**
@@ -380,11 +452,15 @@ async function main() {
   for (const name of [...required, ...optional]) {
     options[name] = { type: name === 'all' ? 'boolean' : 'string', multiple: !!multiFile && name === 'file' };
   }
-  const { values: o, positionals } = parseArgs({ args, options, allowPositionals: true });
+  const { values: o, positionals, tokens } = parseArgs({ args, options, allowPositionals: true, tokens: true });
+  if (o.last !== undefined && tokens.filter(t => t.kind === 'option').length !== Object.keys(o).length) {
+    throw Error('Duplicate option with --last');
+  }
   for (const name of required) {
     if (!o[name]?.length) throw Error(`Missing --${name}`);
   }
-  if (positionals.length !== (needsID ? 1 : 0)) throw Error(`Usage: ${usage(cmd)}`);
+  if (cmd === 'channels keys' && o.last === undefined && (o.all || o.limit !== undefined || o.offset !== undefined)) throw Error('Requires --last');
+  if (positionals.length !== (needsID && !o.all ? 1 : 0)) throw Error(`Usage: ${usage(cmd)}`);
   const id = positionals.length ? integer(positionals[0], 1) : undefined;
   const ids = o.ids !== undefined ? [...new Set(o.ids.split(',').map(v => integer(v, 1)))] : undefined;
   const query = new URLSearchParams();
@@ -405,6 +481,7 @@ async function main() {
     base: config.base_url || process.env.CCLOAD_BASE_URL,
     key: config.skill_api_key || config.admin_api_key || process.env.CCLOAD_SKILL_API_KEY || process.env.CCLOAD_ADMIN_API_KEY
   };
+  if (o.last !== undefined) return additions(action === 'list' ? 'channels' : 'keys', id, o, query);
   switch (cmd) {
     case 'whoami': {
       const { base, key } = connection;
