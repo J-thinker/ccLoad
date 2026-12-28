@@ -23,7 +23,7 @@ function setupImportExport() {
   }
 }
 
-async function exportSelectedChannelsCSV() {
+async function exportSelectedChannelsJSON() {
   const channelIDs = typeof getSelectedChannelIDs === 'function' ? getSelectedChannelIDs() : [];
   if (channelIDs.length === 0) {
     if (window.showWarning) window.showWarning(window.t('channels.batchNoSelection'));
@@ -44,7 +44,7 @@ async function exportSelectedChannelsCSV() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `channels-${formatTimestampForFilename()}.csv`;
+    link.download = `channels-${formatTimestampForFilename()}.json`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -52,7 +52,7 @@ async function exportSelectedChannelsCSV() {
 
     if (window.showSuccess) window.showSuccess(window.t('channels.msg.exportSuccess'));
   } catch (err) {
-    console.error('Export CSV failed', err);
+    console.error('Export JSON failed', err);
     if (window.showError) window.showError(err.message || window.t('channels.msg.exportFailed'));
   } finally {
     if (exportButton) exportButton.removeAttribute('aria-busy');
@@ -163,8 +163,64 @@ async function handleImportCSV(event, importBtn) {
 }
 
 /**
+ * @brief 逐行展示脱敏差异；编辑后的名称须重新预览。
+ * @param plan 服务端生成的合并计划
+ * @return 取消返回 null，否则仅返回本次编辑的名称
+ */
+function previewChannelMigration(plan) {
+  const dialog = document.getElementById('migrationDialog');
+  const rows = document.getElementById('migrationRows');
+  const edits = new Map();
+  rows.replaceChildren();
+  document.getElementById('migrationSummary').textContent = window.t('channels.import.plan', plan);
+  for (const row of plan.rows || []) {
+    const item = document.createElement('div');
+    const status = window.t(`channels.import.${row.status}`);
+    item.textContent = [window.t('channels.import.line', { line: row.line, status }), row.name, row.error].filter(Boolean).join(' · ');
+    if (row.status === 'rename') {
+      const input = document.createElement('input');
+      input.className = 'form-input';
+      input.value = row.target;
+      input.setAttribute('aria-label', `${status}: ${row.name}`);
+      input.required = true;
+      input.maxLength = 191;
+      item.append(input);
+      edits.set(row, input);
+    } else if (row.target && row.name !== row.target) item.append(` → ${row.target}`);
+    if (row.target) {
+      const delta = document.createElement('small');
+      delta.textContent = window.t('channels.import.delta', { keys: row.added_keys, models: row.added_models });
+      if (row.conflicts?.length) delta.append(' · ', window.t('channels.import.keep', { fields: row.conflicts.join(', ') }));
+      item.append(delta);
+    }
+    rows.append(item);
+  }
+  dialog.returnValue = '';
+  dialog.querySelector('.close-btn').onclick = dialog.querySelector('form button[type="button"]').onclick = () => dialog.close('cancel');
+  const submit = dialog.querySelector('[type="submit"]');
+  submit.disabled = !(plan.created || plan.updated);
+  const updateLabel = () => {
+    const changed = [...edits].some(([row, input]) => input.value.trim() !== row.target);
+    submit.textContent = window.t(changed ? 'channels.import.preview' : 'channels.import.confirm');
+  };
+  for (const input of edits.values()) input.oninput = updateLabel;
+  updateLabel();
+  return new Promise(resolve => {
+    dialog.addEventListener('close', () => {
+      const changes = {};
+      for (const [row, input] of edits) {
+        if (input.value.trim() !== row.target) changes[row.line] = input.value.trim();
+      }
+      rows.replaceChildren();
+      resolve(dialog.returnValue === 'confirm' ? changes : null);
+    }, { once: true });
+    dialog.showModal();
+  });
+}
+
+/**
  * @brief 文件与粘贴共用上传、统计和列表刷新，粘贴时展示每行结果。
- * @param file 渠道 CSV 文件
+ * @param file JSON 迁移文件或兼容 CSV
  * @param importBtn 上传期间禁用的按钮
  * @param mode 粘贴格式，文件导入时为空
  * @param results 粘贴结果区域
@@ -182,15 +238,30 @@ async function importChannelsCSV(file, importBtn, mode = '', results = null) {
   }
 
   try {
-    const resp = await fetchAPIWithAuth('/admin/channels/import' + (mode ? `?paste=${mode}` : ''), {
+    const upload = () => fetchAPIWithAuth('/admin/channels/import' + (mode ? `?paste=${mode}` : ''), {
       method: 'POST',
       body: formData
     });
 
+    let resp = await upload();
+    const renames = {};
+    while (resp.success && resp.data?.revision) {
+      const edits = await previewChannelMigration(resp.data);
+      if (!edits) {
+        if (output) output.textContent = '';
+        if (!results) document.getElementById('csvImportProgress').hidden = true;
+        return;
+      }
+      if (Object.keys(edits).length) {
+        Object.assign(renames, edits);
+        formData.set('renames', JSON.stringify(renames));
+      } else formData.set('revision', resp.data.revision);
+      resp = await upload();
+    }
     const summary = resp.data || {};
     const rows = summary.rows || [];
     const failed = rows.filter(row => row.status === 'failed' || row.status === 'invalidKey').length;
-    const skipped = rows.length ? rows.filter(row => row.status === 'duplicate' || row.status === 'empty').length : summary.skipped || 0;
+    const skipped = Math.max(0, (summary.skipped || 0) - failed);
     const message = resp.success ? window.t('channels.import.summary', {
       created: summary.created || 0, updated: summary.updated || 0, skipped, failed
     }) : resp.error || window.t('channels.msg.importFailed');
@@ -199,7 +270,7 @@ async function importChannelsCSV(file, importBtn, mode = '', results = null) {
         const status = window.t(`channels.import.${row.status}`);
         const reason = row.reason ? window.t(`channels.import.${row.reason}`) : '';
         const expiry = row.expires_at && oauthExpiryLabel(row.expires_at);
-        return [window.t('channels.import.line', { line: row.line, status }), reason, row.error, expiry?.text].filter(Boolean).join(' · ');
+        return [window.t('channels.import.line', { line: row.line, status }), row.target, reason, row.error, expiry?.text].filter(Boolean).join(' · ');
       });
       output.textContent = [message, ...lines].join('\n');
     }
@@ -222,5 +293,5 @@ async function importChannelsCSV(file, importBtn, mode = '', results = null) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { setupImportExport, setupChannelPaste, exportSelectedChannelsCSV, handleImportCSV };
+  module.exports = { setupImportExport, setupChannelPaste, exportSelectedChannelsJSON, handleImportCSV };
 }

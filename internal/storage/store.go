@@ -165,6 +165,13 @@ type Store interface {
 	 */
 	ListChannelGroups(ctx context.Context) ([]*model.ChannelGroup, error)
 	/**
+	 * @brief 读取冲突改名的来源名称。
+	 * @param ctx 查询上下文
+	 * @return 渠道编号到原始名称的映射
+	 * @return 查询失败时返回错误
+	 */
+	MigrationSources(ctx context.Context) (map[int64]string, error)
+	/**
 	 * @brief 修改标签属性，不改渠道归属。
 	 * @param ctx 数据库操作上下文
 	 * @param group 含编号的分组

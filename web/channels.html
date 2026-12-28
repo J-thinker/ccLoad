@@ -205,8 +205,8 @@
                     <button id="importCsvBtn" type="button" class="channel-page-menu__item" role="menuitem">
                       <span class="channel-page-menu__icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h5"/></svg></span>
                       <span class="channel-page-menu__text">
-                        <span class="channel-page-menu__title" data-i18n="channels.importCsv">导入 CSV</span>
-                        <span class="channel-page-menu__desc" data-i18n="channels.menu.importCsvDesc">批量导入渠道配置，格式与「导出 CSV」一致</span>
+                        <span class="channel-page-menu__title" data-i18n="channels.importCsv">导入渠道</span>
+                        <span class="channel-page-menu__desc" data-i18n="channels.menu.importCsvDesc">JSON 迁移或兼容 CSV</span>
                       </span>
                     </button>
                     <button id="pasteChannelsBtn" type="button" class="channel-page-menu__item" role="menuitem">
@@ -248,11 +248,11 @@
                     </button>
                   </div>
                 </div>
-                <input type="file" id="importCsvInput" accept=".csv" style="display: none;" />
+                <input type="file" id="importCsvInput" accept=".json,.csv" style="display: none;" />
               </div>
               <div id="csvImportProgress" class="csv-import-progress" hidden>
                 <div class="csv-import-progress-header">
-                  <strong id="csvImportProgressLabel" data-i18n="channels.import.progressTitle">CSV 导入进度</strong>
+                  <strong id="csvImportProgressLabel" data-i18n="channels.import.progressTitle">渠道导入进度</strong>
                   <span id="csvImportProgressDetail" role="status" aria-live="polite"></span>
                 </div>
                 <progress id="csvImportProgressBar" max="1" value="0"
@@ -706,6 +706,21 @@
             <p id="oauthLoginDialogStatus" class="oauth-dialog-status" role="status"
               aria-live="polite" hidden></p>
           </div>
+        </dialog>
+
+        <dialog id="migrationDialog" class="oauth-dialog" aria-labelledby="migrationTitle">
+          <div class="oauth-dialog-header">
+            <h2 id="migrationTitle" data-i18n="channels.import.preview">导入预览</h2>
+            <button type="button" class="close-btn" data-i18n-aria-label="common.close" aria-label="关闭">&times;</button>
+          </div>
+          <form method="dialog" class="oauth-dialog-body">
+            <strong id="migrationSummary"></strong>
+            <div id="migrationRows"></div>
+            <div class="oauth-actions">
+              <button type="button" class="btn btn-secondary" data-i18n="common.cancel">取消</button>
+              <button type="submit" class="btn btn-primary" value="confirm" data-i18n="channels.import.confirm">确认导入</button>
+            </div>
+          </form>
         </dialog>
 
         <dialog id="pasteChannelsDialog" class="oauth-dialog" aria-labelledby="pasteChannelsTitle">
@@ -1263,7 +1278,7 @@
               <button id="batchExportChannelsBtn" type="button"
                 class="btn btn-sm channel-batch-action channel-batch-action--export"
                 data-action="batch-export-channels"
-                data-i18n-title="channels.batchExportChannelsTitle" title="导出选中渠道为CSV" disabled>
+                data-i18n-title="channels.batchExportChannelsTitle" title="导出选中渠道为 JSON" disabled>
                 <span class="channel-batch-action__icon" aria-hidden="true">
                   <svg width="16" height="16" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
                     <path d="M10 3.4V12.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
@@ -1273,7 +1288,7 @@
                       stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
                   </svg>
                 </span>
-                <span data-i18n="channels.batchExportChannels">导出</span>
+                <span data-i18n="channels.batchExportChannels">导出 JSON</span>
               </button>
               <button id="batchDeleteChannelsBtn" type="button"
                 class="btn btn-sm channel-batch-action channel-batch-action--delete"

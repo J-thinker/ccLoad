@@ -358,8 +358,8 @@ func TestProxy_ZAITrialReauthorizationInFlight(t *testing.T) {
 		admin        bool   ///< 通过管理检测入口发送。
 		risk         bool   ///< 旧响应为账号风控，必须保留保护。
 		newFailure   bool   ///< 新 JWT 也被拒绝，必须正常冷却。
-		csv          bool   ///< 使用 CSV 覆盖授权。
-		csvOverwrite bool   ///< CSV 后续行覆盖前行，前行 JWT 不应成为有效授权。
+		csv          bool   ///< CSV 迁移不覆盖授权。
+		csvOverwrite bool   ///< 同名不同账号应独立创建，禁用行不发布授权。
 		paid         bool   ///< 普通模型允许既有付费回退。
 	}{
 		{name: "unauthorized", status: 401},
@@ -443,7 +443,8 @@ func TestProxy_ZAITrialReauthorizationInFlight(t *testing.T) {
 					{cfg.Name, `[{"url":"https://zcode.z.ai/api/v1/ultra-zai/anthropic"}]`, "GLM-5.3-Flash-Trial", model.AuthTypeZAIOAuth, `{"jwt_token":"new-jwt","user_id":"a"}`, "true"},
 				}
 				if tc.csvOverwrite {
-					rows[1][0] = "overwritten"
+					rows[1][0] = "independent"
+					rows[1][5] = "false"
 					last := append([]string(nil), rows[1]...)
 					last[4] = `{"jwt_token":"other-jwt","user_id":"other"}`
 					rows = append(rows, last)
@@ -465,8 +466,9 @@ func TestProxy_ZAITrialReauthorizationInFlight(t *testing.T) {
 				req := newRequest(http.MethodPost, "/admin/channels/import", &body)
 				req.Header.Set("Content-Type", writer.FormDataContentType())
 				c, result := newTestContext(t, req)
-				env.server.HandleImportChannelsCSV(c)
-				if result.Code != 200 || mustParseAPIResponse[ChannelImportSummary](t, result.Body.Bytes()).Data.Updated != 1 {
+				confirmTestMigration(t, env.server, c)
+				report := mustParseAPIResponse[ChannelImportSummary](t, result.Body.Bytes()).Data
+				if result.Code != 200 || report.Updated != 0 || report.Created != len(rows)-1 || report.Rows[len(report.Rows)-1].Status != "rename" {
 					t.Fatalf("CSV import: %s", result.Body.String())
 				}
 			} else {
@@ -489,7 +491,7 @@ func TestProxy_ZAITrialReauthorizationInFlight(t *testing.T) {
 				t.Fatal("old request did not finish")
 			}
 			response := request()
-			recovered := !tc.risk && !tc.csvOverwrite && (tc.status == 401 || tc.status == 403)
+			recovered := !tc.risk && !tc.csv && (tc.status == 401 || tc.status == 403)
 			wantCalls := int32(1)
 			if recovered {
 				wantCalls = 2
@@ -507,7 +509,7 @@ func TestProxy_ZAITrialReauthorizationInFlight(t *testing.T) {
 			if success != (recovered && !tc.newFailure) || calls.Load() != wantCalls {
 				t.Fatalf("after late failure: status=%d calls=%d body=%s", response.Code, calls.Load(), response.Body.String())
 			}
-			if tc.newFailure {
+			if tc.newFailure && !tc.csv {
 				response = request()
 				remaining, err := strconv.Atoi(response.Header().Get("Retry-After"))
 				if response.Code != 429 || calls.Load() != 2 || err != nil || remaining <= 0 {

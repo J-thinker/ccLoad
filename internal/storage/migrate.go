@@ -215,6 +215,9 @@ func migrate(ctx context.Context, db *sql.DB, dialect Dialect) error {
 			if err := ensureChannelsRPMLimit(ctx, db, dialect); err != nil {
 				return fmt.Errorf("migrate channels rpm_limit: %w", err)
 			}
+			if err := ensureColumn(ctx, db, dialect, "channels", "migration_source", "VARCHAR(191) NOT NULL DEFAULT ''", "TEXT NOT NULL DEFAULT ''"); err != nil {
+				return err
+			}
 			if err := ensureChannelsGroupID(ctx, db, dialect); err != nil {
 				return err
 			}

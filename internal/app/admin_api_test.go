@@ -25,8 +25,8 @@ import (
 
 // ==================== Admin API 集成测试 ====================
 
-// TestAdminAPI_ExportChannelsCSV 测试CSV导出功能
-func TestAdminAPI_ExportChannelsCSV(t *testing.T) {
+// TestAdminAPI_ExportChannelsJSON 测试CSV导出功能
+func TestAdminAPI_ExportChannelsJSON(t *testing.T) {
 	// 创建测试环境
 	server := newCSVTestServer(t)
 
@@ -81,86 +81,27 @@ func TestAdminAPI_ExportChannelsCSV(t *testing.T) {
 	c, w := newTestContext(t, newRequest(http.MethodGet, "/admin/channels/export", nil))
 
 	// 调用handler
-	server.HandleExportChannelsCSV(c)
+	server.HandleExportChannelsJSON(c)
 
 	// 验证响应
 	if w.Code != http.StatusOK {
 		t.Fatalf("期望状态码 200, 实际 %d", w.Code)
 	}
 
-	// 验证Content-Type
-	contentType := w.Header().Get("Content-Type")
-	if !strings.Contains(contentType, "text/csv") {
-		t.Errorf("期望 Content-Type 包含 text/csv, 实际: %s", contentType)
+	if !strings.Contains(w.Header().Get("Content-Type"), "application/json") || !strings.Contains(w.Header().Get("Content-Disposition"), ".json") {
+		t.Fatal(w.Header())
 	}
-
-	// 验证Content-Disposition
-	disposition := w.Header().Get("Content-Disposition")
-	if !strings.Contains(disposition, "attachment") || !strings.Contains(disposition, "channels-") {
-		t.Errorf("期望 Content-Disposition 包含 attachment 和 channels-, 实际: %s", disposition)
+	var file migrationFile
+	if json.Unmarshal(w.Body.Bytes(), &file) != nil || file.Version != 1 || len(file.Channels) != 2 {
+		t.Fatal("invalid migration file")
 	}
-
-	// 解析CSV内容
-	csvReader := csv.NewReader(w.Body)
-	records, err := csvReader.ReadAll()
-	if err != nil {
-		t.Fatalf("解析CSV失败: %v", err)
-	}
-
-	if len(records) < 3 { // 至少header + 2行数据
-		t.Fatalf("期望至少3行记录（含header），实际: %d", len(records))
-	}
-
-	// 验证CSV header（实际格式：带UTF-8 BOM + 包含api_key和key_strategy）
-	header := records[0]
-	// 移除BOM前缀（如果存在）
-	if len(header) > 0 {
-		header[0] = strings.TrimPrefix(header[0], "\ufeff")
-	}
-
-	expectedHeaders := []string{"id", "name", "api_key", "api_key_allowed_models", "api_key_detected_models", "api_key_cost_multipliers", "api_key_priorities", "api_key_weights", "api_key_model_scope_empty", "api_key_model_scope_auto", "urls", "priority", "rpm_limit", "max_concurrency", "model_entries_json", "protocol_transform_mode", "key_strategy", "enabled", "scheduled_check_enabled", "scheduled_check_model", "cooldown_detection_rules", "retry_other_keys_on_failure", "auth_type", "oauth_credential", "management_daily_checkin_enabled", "management_daily_checkin_time", "websockets", "oauth_quota_passthrough", "scheduled_check_interval_minutes", "scheduled_check_start_time", "same_channel_retries", "weight", "reachability_enabled", "reachability_interval_minutes", "group_name"}
-	if len(header) != len(expectedHeaders) {
-		t.Fatalf("Header字段数量不匹配: 期望 %d, 实际: %d\nHeader: %v", len(expectedHeaders), len(header), header)
-	}
-
-	for i, expected := range expectedHeaders {
-		if i >= len(header) || header[i] != expected {
-			t.Errorf("Header[%d] 期望 %s, 实际: %s", i, expected, header[i])
-		}
-	}
-
-	if len(records[1]) < len(expectedHeaders) {
-		t.Errorf("数据行字段不足，期望至少%d个字段，实际: %d", len(expectedHeaders), len(records[1]))
-	}
-	retryIndex := slices.Index(header, "retry_other_keys_on_failure")
-	if retryIndex < 0 || records[1][retryIndex] != "true" {
-		t.Errorf("retry_other_keys_on_failure 导出值错误: row=%v", records[1])
-	}
-	sameChannelRetriesIndex := slices.Index(header, "same_channel_retries")
-	if sameChannelRetriesIndex < 0 || records[1][sameChannelRetriesIndex] != "3" {
-		t.Errorf("same_channel_retries 导出值错误: row=%v", records[1])
-	}
-	if weightIndex := slices.Index(header, "weight"); records[1][weightIndex] != "6" {
-		t.Errorf("weight 导出值错误: row=%v", records[1])
-	}
-	if keyWeightsIndex := slices.Index(header, "api_key_weights"); records[1][keyWeightsIndex] != "[3]" {
-		t.Errorf("api_key_weights 导出值错误: row=%v", records[1])
-	}
-	allowedModelsIndex := slices.Index(header, "api_key_allowed_models")
-	if allowedModelsIndex < 0 || records[1][allowedModelsIndex] != `[["model-1"]]` {
-		t.Errorf("api_key_allowed_models 导出值错误: row=%v", records[1])
-	}
-	detectedModelsIndex := slices.Index(header, "api_key_detected_models")
-	if detectedModelsIndex < 0 || records[1][detectedModelsIndex] != `[["model-1"]]` {
-		t.Errorf("api_key_detected_models 导出值错误: row=%v", records[1])
-	}
-	websocketsIndex := slices.Index(header, "websockets")
-	if websocketsIndex < 0 || records[1][websocketsIndex] != "true" {
-		t.Errorf("websockets 导出值错误: row=%v", records[1])
+	row := file.Channels[0]
+	if !row.Config.Websockets || !row.Config.RetryOtherKeysOnFailure || row.Config.SameChannelRetries != 3 || row.Config.Weight != 6 || len(row.Keys) != 1 || row.Keys[0].Weight != 3 || !slices.Equal(row.Keys[0].AllowedModels, []string{"model-1"}) || !slices.Equal(row.Keys[0].DetectedModels, []string{"model-1"}) {
+		t.Fatal("missing channel or key settings")
 	}
 }
 
-func TestAdminAPI_ExportChannelsCSVSelectedIDs(t *testing.T) {
+func TestAdminAPI_ExportChannelsJSONSelectedIDs(t *testing.T) {
 	t.Parallel()
 	server := newCSVTestServer(t)
 	ctx := context.Background()
@@ -181,20 +122,16 @@ func TestAdminAPI_ExportChannelsCSVSelectedIDs(t *testing.T) {
 
 	target := fmt.Sprintf("/admin/channels/export?ids=%d,%d", ids[0], ids[2])
 	c, w := newTestContext(t, newRequest(http.MethodGet, target, nil))
-	server.HandleExportChannelsCSV(c)
+	server.HandleExportChannelsJSON(c)
 	if w.Code != http.StatusOK {
 		t.Fatalf("export status=%d, want 200", w.Code)
 	}
 
-	records, err := csv.NewReader(bytes.NewReader(w.Body.Bytes())).ReadAll()
-	if err != nil {
-		t.Fatalf("parse exported CSV: %v", err)
+	var file migrationFile
+	if json.Unmarshal(w.Body.Bytes(), &file) != nil || len(file.Channels) != 2 {
+		t.Fatal("expected two channels")
 	}
-	if len(records) != 3 {
-		t.Fatalf("exported row count=%d, want header plus two selected channels", len(records))
-	}
-	headerIndex := buildCSVColumnIndex(records[0])
-	exported := []string{records[1][headerIndex["name"]], records[2][headerIndex["name"]]}
+	exported := []string{file.Channels[0].Config.Name, file.Channels[1].Config.Name}
 	if !slices.Contains(exported, "Selected-A") || !slices.Contains(exported, "Selected-C") {
 		t.Fatalf("exported channels=%v, want Selected-A and Selected-C", exported)
 	}
@@ -203,13 +140,13 @@ func TestAdminAPI_ExportChannelsCSVSelectedIDs(t *testing.T) {
 	}
 
 	badC, badW := newTestContext(t, newRequest(http.MethodGet, "/admin/channels/export?ids=abc", nil))
-	server.HandleExportChannelsCSV(badC)
+	server.HandleExportChannelsJSON(badC)
 	if badW.Code != http.StatusBadRequest {
 		t.Fatalf("invalid ids status=%d, want 400", badW.Code)
 	}
 }
 
-func TestAdminAPI_CSVExportImportsChannelManagementEnvelope(t *testing.T) {
+func TestAdminAPI_JSONExportImportsChannelManagementEnvelope(t *testing.T) {
 	t.Parallel()
 	server := newCSVTestServer(t)
 	ctx := context.Background()
@@ -245,41 +182,21 @@ func TestAdminAPI_CSVExportImportsChannelManagementEnvelope(t *testing.T) {
 
 	target := fmt.Sprintf("/admin/channels/export?ids=%d,%d", managed.ID, oauth.ID)
 	c, w := newTestContext(t, newRequest(http.MethodGet, target, nil))
-	server.HandleExportChannelsCSV(c)
+	server.HandleExportChannelsJSON(c)
 	if w.Code != http.StatusOK {
 		t.Fatalf("export status=%d, want 200", w.Code)
 	}
-	records, err := csv.NewReader(bytes.NewReader(w.Body.Bytes())).ReadAll()
-	if err != nil {
-		t.Fatalf("parse exported CSV: %v", err)
+	var file migrationFile
+	if json.Unmarshal(w.Body.Bytes(), &file) != nil || len(file.Channels) != 2 {
+		t.Fatal("expected two channels")
 	}
-	if len(records) != 3 {
-		t.Fatalf("exported row count=%d, want header plus two channels", len(records))
+	credentials := map[string]string{}
+	for _, ch := range file.Channels {
+		credentials[ch.Config.Name] = ch.Credential
 	}
-	headerIndex := buildCSVColumnIndex(records[0])
-	rowsByName := map[string][]string{
-		records[1][headerIndex["name"]]: records[1],
-		records[2][headerIndex["name"]]: records[2],
+	if credentials[managed.Name] != managementEnvelope || credentials[oauth.Name] != oauthCredential {
+		t.Fatal("missing private envelopes")
 	}
-	if got := rowsByName[managed.Name][headerIndex["oauth_credential"]]; got != managementEnvelope {
-		t.Fatalf("API Key management envelope=%q, want exported envelope", got)
-	}
-	if got := rowsByName[managed.Name][headerIndex["management_daily_checkin_enabled"]]; got != "true" {
-		t.Fatalf("management_daily_checkin_enabled=%q, want true", got)
-	}
-	if got := rowsByName[managed.Name][headerIndex["management_daily_checkin_time"]]; got != "09:30" {
-		t.Fatalf("management_daily_checkin_time=%q, want 09:30", got)
-	}
-	if got := rowsByName[oauth.Name][headerIndex["oauth_credential"]]; got != oauthCredential {
-		t.Fatalf("OAuth oauth_credential=%q, want original credential", got)
-	}
-	if got := rowsByName[oauth.Name][headerIndex["management_daily_checkin_enabled"]]; got != "" {
-		t.Fatalf("OAuth management_daily_checkin_enabled=%q, want empty", got)
-	}
-	if got := rowsByName[oauth.Name][headerIndex["management_daily_checkin_time"]]; got != "" {
-		t.Fatalf("OAuth management_daily_checkin_time=%q, want empty", got)
-	}
-
 	importCSV := func(fileName string, header, row []string) (int, string) {
 		t.Helper()
 		var csvBody bytes.Buffer
@@ -310,7 +227,7 @@ func TestAdminAPI_CSVExportImportsChannelManagementEnvelope(t *testing.T) {
 		request := newRequest(http.MethodPost, "/admin/channels/import", bytes.NewReader(body.Bytes()))
 		request.Header.Set("Content-Type", writer.FormDataContentType())
 		importC, importW := newTestContext(t, request)
-		server.HandleImportChannelsCSV(importC)
+		confirmTestMigration(t, server, importC)
 		return importW.Code, importW.Body.String()
 	}
 	baseHeader := []string{"name", "api_key", "urls", "models", "auth_type"}
@@ -322,16 +239,22 @@ func TestAdminAPI_CSVExportImportsChannelManagementEnvelope(t *testing.T) {
 	if err != nil || persisted.OAuthCredential != managementEnvelope {
 		t.Fatalf("legacy CSV changed management account: credential=%q err=%v", persisted.OAuthCredential, err)
 	}
-	if updated, err := server.store.CompareAndSwapChannelManagement(ctx, managed.ID, managementEnvelope, ""); err != nil || !updated {
-		t.Fatalf("clear target management envelope = (%v, %v)", updated, err)
+	if err := server.store.DeleteConfig(ctx, managed.ID); err != nil {
+		t.Fatal(err)
 	}
-	migrationStatus, migrationBody := importCSV("migration.csv", records[0], rowsByName[managed.Name])
-	if migrationStatus != http.StatusOK {
-		t.Fatalf("migration import status=%d body=%s", migrationStatus, migrationBody)
+	migrationStatus, migrationBody := importCSV("migration.csv", append(baseHeader, "oauth_credential"), append(baseRow, managementEnvelope))
+	if migrationStatus != 200 {
+		t.Fatal(migrationBody)
 	}
-	persisted, err = server.store.GetConfig(ctx, managed.ID)
+	cfgs, err := server.store.ListConfigs(ctx)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, cfg := range cfgs {
+		if cfg.Name == managed.Name {
+			persisted = cfg
+			managed.ID = cfg.ID
+		}
 	}
 	persistedManagement, err := model.ParseChannelManagementEnvelope(persisted.OAuthCredential)
 	if err != nil {
@@ -360,7 +283,7 @@ func TestAdminAPI_CSVExportImportsChannelManagementEnvelope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse cleared management account: %v", err)
 	}
-	if persistedManagement.Settings.DailyCheckinEnabled || persistedManagement.Settings.DailyCheckinTime != "" {
+	if !persistedManagement.Settings.DailyCheckinEnabled || persistedManagement.Settings.DailyCheckinTime != "09:30" {
 		t.Fatalf("explicit empty checkin settings=%+v", persistedManagement.Settings)
 	}
 	if persistedManagement.Settings.AccessToken != "management-export-token" ||
@@ -369,7 +292,7 @@ func TestAdminAPI_CSVExportImportsChannelManagementEnvelope(t *testing.T) {
 	}
 }
 
-func TestAdminAPI_CSVExportImportOAuthChannelWithFilters(t *testing.T) {
+func TestAdminAPI_JSONExportImportOAuthChannelWithFilters(t *testing.T) {
 	server := newCSVTestServer(t)
 	ctx := context.Background()
 	const desiredCredential = `{"type":"codex","access_token":"wanted-access","refresh_token":"wanted-refresh","expired":"2030-01-01T00:00:00Z"}`
@@ -415,34 +338,18 @@ func TestAdminAPI_CSVExportImportOAuthChannelWithFilters(t *testing.T) {
 
 	exportRequest := newRequest(http.MethodGet, "/admin/channels/export?search=needle&status=enabled&auth_type=codex_oauth&model=grok-4.5", nil)
 	exportC, exportW := newTestContext(t, exportRequest)
-	server.HandleExportChannelsCSV(exportC)
+	server.HandleExportChannelsJSON(exportC)
 	if exportW.Code != http.StatusOK {
 		t.Fatalf("export status=%d", exportW.Code)
 	}
-	records, err := csv.NewReader(bytes.NewReader(exportW.Body.Bytes())).ReadAll()
-	if err != nil {
-		t.Fatalf("parse exported CSV: %v", err)
+	var file migrationFile
+	if json.Unmarshal(exportW.Body.Bytes(), &file) != nil || len(file.Channels) != 1 {
+		t.Fatal("expected one filtered channel")
 	}
-	if len(records) != 2 {
-		t.Fatalf("exported row count=%d, want header plus one matching channel", len(records))
+	row := file.Channels[0]
+	if row.Config.Name != "Needle Codex" || !row.Config.UsesCodexOAuth() || !row.Config.Websockets || row.Credential == "" || len(row.Keys) != 0 {
+		t.Fatal("invalid OAuth export")
 	}
-	headerIndex := buildCSVColumnIndex(records[0])
-	for _, column := range []string{"auth_type", "oauth_credential", "api_key", "websockets"} {
-		if _, exists := headerIndex[column]; !exists {
-			t.Fatalf("exported CSV is missing %s", column)
-		}
-	}
-	row := records[1]
-	if row[headerIndex["name"]] != "Needle Codex" || row[headerIndex["auth_type"]] != model.AuthTypeCodexOAuth {
-		t.Fatal("exported CSV did not contain the matching Codex OAuth channel")
-	}
-	if row[headerIndex["api_key"]] != "" || row[headerIndex["oauth_credential"]] == "" {
-		t.Fatal("exported OAuth credential columns are inconsistent")
-	}
-	if row[headerIndex["websockets"]] != "true" {
-		t.Fatal("exported OAuth channel lost its websockets setting")
-	}
-
 	if err := server.store.DeleteConfig(ctx, desiredID); err != nil {
 		t.Fatalf("delete exported channel: %v", err)
 	}
@@ -461,7 +368,7 @@ func TestAdminAPI_CSVExportImportOAuthChannelWithFilters(t *testing.T) {
 	importRequest := newRequest(http.MethodPost, "/admin/channels/import", bytes.NewReader(body.Bytes()))
 	importRequest.Header.Set("Content-Type", writer.FormDataContentType())
 	importC, importW := newTestContext(t, importRequest)
-	server.HandleImportChannelsCSV(importC)
+	confirmTestMigration(t, server, importC)
 	if importW.Code != http.StatusOK {
 		t.Fatalf("import status=%d", importW.Code)
 	}
@@ -499,7 +406,7 @@ func TestAdminAPI_CSVExportImportOAuthChannelWithFilters(t *testing.T) {
 	}
 }
 
-func TestAdminAPI_CSVExportImportRoundtripsAPIKeyCostMultipliers(t *testing.T) {
+func TestAdminAPI_JSONExportImportRoundtripsAPIKeyCostMultipliers(t *testing.T) {
 	source := newCSVTestServer(t)
 	ctx := context.Background()
 
@@ -526,7 +433,7 @@ func TestAdminAPI_CSVExportImportRoundtripsAPIKeyCostMultipliers(t *testing.T) {
 	}
 
 	exportC, exportW := newTestContext(t, newRequest(http.MethodGet, "/admin/channels/export", nil))
-	source.HandleExportChannelsCSV(exportC)
+	source.HandleExportChannelsJSON(exportC)
 	if exportW.Code != http.StatusOK {
 		t.Fatalf("export status=%d", exportW.Code)
 	}
@@ -547,7 +454,7 @@ func TestAdminAPI_CSVExportImportRoundtripsAPIKeyCostMultipliers(t *testing.T) {
 	request := newRequest(http.MethodPost, "/admin/channels/import", bytes.NewReader(body.Bytes()))
 	request.Header.Set("Content-Type", writer.FormDataContentType())
 	importC, importW := newTestContext(t, request)
-	target.HandleImportChannelsCSV(importC)
+	confirmTestMigration(t, target, importC)
 	if importW.Code != http.StatusOK {
 		t.Fatalf("import status=%d", importW.Code)
 	}
@@ -589,7 +496,7 @@ func TestAdminAPI_CSVExportImportRoundtripsAPIKeyCostMultipliers(t *testing.T) {
 	}
 }
 
-func TestAdminAPI_CSVRoundTripsModelVariants(t *testing.T) {
+func TestAdminAPI_JSONRoundTripsModelVariants(t *testing.T) {
 	source := newCSVTestServer(t)
 	ctx := context.Background()
 	entries := []model.ModelEntry{
@@ -607,7 +514,7 @@ func TestAdminAPI_CSVRoundTripsModelVariants(t *testing.T) {
 		t.Fatal(err)
 	}
 	exportC, exportW := newTestContext(t, newRequest(http.MethodGet, "/admin/channels/export", nil))
-	source.HandleExportChannelsCSV(exportC)
+	source.HandleExportChannelsJSON(exportC)
 	if exportW.Code != http.StatusOK {
 		t.Fatalf("export status=%d", exportW.Code)
 	}
@@ -627,7 +534,7 @@ func TestAdminAPI_CSVRoundTripsModelVariants(t *testing.T) {
 	request := newRequest(http.MethodPost, "/admin/channels/import", bytes.NewReader(body.Bytes()))
 	request.Header.Set("Content-Type", writer.FormDataContentType())
 	importC, importW := newTestContext(t, request)
-	target.HandleImportChannelsCSV(importC)
+	confirmTestMigration(t, target, importC)
 	if importW.Code != http.StatusOK {
 		t.Fatalf("import status=%d body=%s", importW.Code, importW.Body.String())
 	}
@@ -647,7 +554,7 @@ func TestAdminAPI_CSVRoundTripsModelVariants(t *testing.T) {
  * @param t 当前测试上下文。
  * @note 使用独立内存数据库；Loomy 同时验证签到、任务及额度快照完整保留。
  */
-func TestAdminAPI_CSVExportImportSupportsEveryOAuthType(t *testing.T) {
+func TestAdminAPI_JSONExportImportSupportsEveryOAuthType(t *testing.T) {
 	source := newCSVTestServer(t)
 	ctx := context.Background()
 	testChannels := []*model.Config{
@@ -689,7 +596,7 @@ func TestAdminAPI_CSVExportImportSupportsEveryOAuthType(t *testing.T) {
 	}
 
 	exportC, exportW := newTestContext(t, newRequest(http.MethodGet, "/admin/channels/export", nil))
-	source.HandleExportChannelsCSV(exportC)
+	source.HandleExportChannelsJSON(exportC)
 	if exportW.Code != http.StatusOK {
 		t.Fatalf("export status=%d", exportW.Code)
 	}
@@ -710,7 +617,7 @@ func TestAdminAPI_CSVExportImportSupportsEveryOAuthType(t *testing.T) {
 	request := newRequest(http.MethodPost, "/admin/channels/import", bytes.NewReader(body.Bytes()))
 	request.Header.Set("Content-Type", writer.FormDataContentType())
 	importC, importW := newTestContext(t, request)
-	target.HandleImportChannelsCSV(importC)
+	confirmTestMigration(t, target, importC)
 	if importW.Code != http.StatusOK {
 		t.Fatalf("import status=%d", importW.Code)
 	}
@@ -750,7 +657,7 @@ func TestAdminAPI_CSVExportImportSupportsEveryOAuthType(t *testing.T) {
 	}
 }
 
-func TestAdminAPI_ImportChannelsCSVValidatesExistingOAuthBeforeUpdate(t *testing.T) {
+func TestAdminAPI_ImportChannelsCSVRetainsExistingOAuthOnURLConflict(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		client     func() *http.Client
@@ -759,8 +666,8 @@ func TestAdminAPI_ImportChannelsCSVValidatesExistingOAuthBeforeUpdate(t *testing
 		wantModel  string
 	}{
 		{
-			name: "accepted credential updates channel", client: newAcceptedCodexImportClient,
-			wantStatus: http.StatusOK, wantToken: "at-imported", wantModel: "gpt-imported",
+			name: "accepted credential kept separately", client: newAcceptedCodexImportClient,
+			wantStatus: http.StatusOK, wantToken: "at-original", wantModel: "gpt-original",
 		},
 		{
 			name: "rejected credential preserves channel",
@@ -773,7 +680,7 @@ func TestAdminAPI_ImportChannelsCSVValidatesExistingOAuthBeforeUpdate(t *testing
 					}, nil
 				})}
 			},
-			wantStatus: http.StatusBadRequest, wantToken: "at-original", wantModel: "gpt-original",
+			wantStatus: http.StatusOK, wantToken: "at-original", wantModel: "gpt-original",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -828,11 +735,20 @@ func TestAdminAPI_ImportChannelsCSVValidatesExistingOAuthBeforeUpdate(t *testing
 			request := newRequest(http.MethodPost, "/admin/channels/import", bytes.NewReader(body.Bytes()))
 			request.Header.Set("Content-Type", writer.FormDataContentType())
 			c, response := newTestContext(t, request)
-			server.HandleImportChannelsCSV(c)
+			confirmTestMigration(t, server, c)
 			if response.Code != tc.wantStatus {
 				t.Fatalf("import status=%d, want %d; body=%s", response.Code, tc.wantStatus, response.Body.String())
 			}
 
+			configs, err := server.store.ListConfigs(ctx)
+			if err != nil || len(configs) != 2 {
+				t.Fatal("missing renamed account")
+			}
+			for _, cfg := range configs {
+				if cfg.ID != created.ID && (cfg.Enabled || !cfg.SupportsModel("gpt-imported")) {
+					t.Fatal("renamed channel must be disabled")
+				}
+			}
 			persisted, err := server.store.GetConfig(ctx, created.ID)
 			if err != nil {
 				t.Fatal(err)
@@ -886,7 +802,7 @@ Import-Test-2,"[{""url"":""https://import2.example.com"",""exact"":true}]",5,0,0
 	c, w := newTestContext(t, req)
 
 	// 调用handler
-	server.HandleImportChannelsCSV(c)
+	confirmTestMigration(t, server, c)
 
 	// 验证响应
 	if w.Code != http.StatusOK {
@@ -1043,7 +959,7 @@ func TestAdminAPI_ImportChannelsCSV_IgnoresIDAndMatchesByName(t *testing.T) {
 	}
 	if err := csvWriter.Write([]string{
 		strconv.FormatInt(IDOwner.ID, 10), "Import-Name-Match", model.AuthTypeAPIKey, "",
-		`[{"url":"https://name-new.example.com"}]`, "20", "name-new-model", "{}", "true", "sk-name-new", model.KeyStrategySequential, "false", "false",
+		`[{"url":"https://name-old.example.com"}]`, "20", "name-new-model", "{}", "true", "sk-name-new", model.KeyStrategySequential, "false", "false",
 	}); err != nil {
 		t.Fatalf("写入名称匹配行失败: %v", err)
 	}
@@ -1076,7 +992,7 @@ func TestAdminAPI_ImportChannelsCSV_IgnoresIDAndMatchesByName(t *testing.T) {
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	c, w := newTestContext(t, req)
 
-	server.HandleImportChannelsCSV(c)
+	confirmTestMigration(t, server, c)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("期望状态码 200, 实际 %d, 响应: %s", w.Code, w.Body.String())
@@ -1095,23 +1011,23 @@ func TestAdminAPI_ImportChannelsCSV_IgnoresIDAndMatchesByName(t *testing.T) {
 	if updated.Name != "Import-Name-Match" {
 		t.Fatalf("名称匹配渠道被错误改名为 %q", updated.Name)
 	}
-	if urls := updated.GetURLs(); len(urls) != 1 || urls[0] != "https://name-new.example.com" {
+	if urls := updated.GetURLs(); len(urls) != 1 || urls[0] != "https://name-old.example.com" {
 		t.Fatalf("期望按名称更新 URL，实际为 %v", urls)
 	}
-	if len(updated.ModelEntries) != 1 || updated.ModelEntries[0].Model != "name-new-model" {
+	if len(updated.ModelEntries) != 2 || updated.ModelEntries[1].Model != "name-new-model" {
 		t.Fatalf("期望按名称更新模型，实际为 %+v", updated.ModelEntries)
 	}
-	if updated.OAuthQuotaPassthrough {
-		t.Fatal("CSV explicit false must disable quota passthrough")
+	if !updated.OAuthQuotaPassthrough {
+		t.Fatal("CSV must preserve target quota passthrough")
 	}
-	if updated.Websockets {
-		t.Fatal("CSV 中显式 websockets=false 应覆盖已有 true")
+	if !updated.Websockets {
+		t.Fatal("CSV 不得覆盖目标 WebSocket 配置")
 	}
 	keys, err := server.store.GetAPIKeys(ctx, nameMatch.ID)
 	if err != nil {
 		t.Fatalf("查询按名称更新后的 key 失败: %v", err)
 	}
-	if len(keys) != 1 || keys[0].APIKey != "sk-name-new" {
+	if len(keys) != 2 || keys[0].APIKey != "sk-name-old" || keys[1].APIKey != "sk-name-new" {
 		t.Fatalf("期望按名称更新 key，实际为 %+v", keys)
 	}
 
@@ -1200,7 +1116,7 @@ func TestAdminAPI_ImportChannelsCSV_MissingScheduledCheckColumnPreservesExisting
 	}
 
 	csvContent := `name,urls,priority,models,model_redirects,enabled,api_key,key_strategy
-Import-Preserve-Scheduled,"[{""url"":""https://new.example.com""}]",20,"old-model,new-model",{},true,sk-old-key,sequential
+Import-Preserve-Scheduled,"[{""url"":""https://old.example.com""}]",20,"old-model,new-model",{},true,sk-old-key,sequential
 `
 
 	body := &bytes.Buffer{}
@@ -1220,7 +1136,7 @@ Import-Preserve-Scheduled,"[{""url"":""https://new.example.com""}]",20,"old-mode
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	c, w := newTestContext(t, req)
 
-	server.HandleImportChannelsCSV(c)
+	confirmTestMigration(t, server, c)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("期望状态码 200, 实际 %d, 响应: %s", w.Code, w.Body.String())
@@ -1266,8 +1182,8 @@ Import-Preserve-Scheduled,"[{""url"":""https://new.example.com""}]",20,"old-mode
 	if !updated.Websockets {
 		t.Fatal("缺少 websockets 列时应保留旧值 true")
 	}
-	if urls := updated.GetURLs(); len(urls) != 1 || urls[0] != "https://new.example.com" {
-		t.Fatalf("期望 URL 已更新，实际为 %v", urls)
+	if urls := updated.GetURLs(); len(urls) != 1 || urls[0] != "https://old.example.com" {
+		t.Fatalf("期望目标 URL 不变，实际为 %v", urls)
 	}
 	if len(updated.ModelEntries) != 2 || updated.ModelEntries[0].Model != "old-model" || updated.ModelEntries[1].Model != "new-model" {
 		t.Fatalf("期望模型已更新，实际为 %+v", updated.ModelEntries)
@@ -1281,7 +1197,7 @@ Import-Preserve-Scheduled,"[{""url"":""https://new.example.com""}]",20,"old-mode
 	}
 }
 
-func TestAdminAPI_ImportChannelsCSV_MissingScheduledCheckColumnClearsInvalidLegacyValue(t *testing.T) {
+func TestAdminAPI_ImportChannelsCSV_MissingScheduledCheckColumnKeepsTargetModel(t *testing.T) {
 	server := newCSVTestServer(t)
 	ctx := context.Background()
 
@@ -1307,7 +1223,7 @@ func TestAdminAPI_ImportChannelsCSV_MissingScheduledCheckColumnClearsInvalidLega
 	}
 
 	csvContent := `name,urls,priority,models,model_redirects,enabled,api_key,key_strategy
-Import-Clear-Scheduled,"[{""url"":""https://new.example.com""}]",20,new-model,{},true,sk-new-key,sequential
+Import-Clear-Scheduled,"[{""url"":""https://old.example.com""}]",20,new-model,{},true,sk-new-key,sequential
 `
 
 	body := &bytes.Buffer{}
@@ -1327,7 +1243,7 @@ Import-Clear-Scheduled,"[{""url"":""https://new.example.com""}]",20,new-model,{}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	c, w := newTestContext(t, req)
 
-	server.HandleImportChannelsCSV(c)
+	confirmTestMigration(t, server, c)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("期望状态码 200, 实际 %d, 响应: %s", w.Code, w.Body.String())
@@ -1343,8 +1259,8 @@ Import-Clear-Scheduled,"[{""url"":""https://new.example.com""}]",20,new-model,{}
 	if err != nil {
 		t.Fatalf("查询更新后的渠道失败: %v", err)
 	}
-	if updated.ScheduledCheckModel != "" {
-		t.Fatalf("缺少 scheduled_check_model 列且旧值失效时应清空，实际为 %q", updated.ScheduledCheckModel)
+	if updated.ScheduledCheckModel != "old-model" {
+		t.Fatalf("目标检测模型应保留，实际为 %q", updated.ScheduledCheckModel)
 	}
 }
 
@@ -1373,7 +1289,7 @@ Good-URL,"[{""url"":""https://good.example.com""}]",10,test-model,{},true,sk-imp
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	c, w := newTestContext(t, req)
 
-	server.HandleImportChannelsCSV(c)
+	confirmTestMigration(t, server, c)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("期望状态码 200, 实际 %d, 响应: %s", w.Code, w.Body.String())
@@ -1441,7 +1357,7 @@ Bad-Scheduled-Model,"[{""url"":""https://bad.example.com""}]",10,test-model,{},t
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	c, w := newTestContext(t, req)
 
-	server.HandleImportChannelsCSV(c)
+	confirmTestMigration(t, server, c)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("期望状态码 200, 实际 %d, 响应: %s", w.Code, w.Body.String())
@@ -1482,7 +1398,7 @@ Good-Transforms,"[{""url"":""https://good.example.com""}]",10,test-model,{},open
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	c, w := newTestContext(t, req)
 
-	server.HandleImportChannelsCSV(c)
+	confirmTestMigration(t, server, c)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("期望状态码 200, 实际 %d, 响应: %s", w.Code, w.Body.String())
@@ -1514,7 +1430,7 @@ Good-Transforms,"[{""url"":""https://good.example.com""}]",10,test-model,{},open
 	}
 }
 
-func TestAdminAPI_ImportChannelsCSV_PrunesURLSelectorStateForUpdatedChannel(t *testing.T) {
+func TestAdminAPI_ImportChannelsCSV_RetainsURLSelectorStateOnRename(t *testing.T) {
 	server := newCSVTestServer(t)
 	ctx := context.Background()
 
@@ -1574,7 +1490,7 @@ Import-Prune-Target,"[{""url"":""https://keep-import.example.com""}]",10,m1,{},t
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	c, w := newTestContext(t, req)
 
-	server.HandleImportChannelsCSV(c)
+	confirmTestMigration(t, server, c)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("期望状态码 200, 实际 %d, 响应: %s", w.Code, w.Body.String())
@@ -1582,15 +1498,15 @@ Import-Prune-Target,"[{""url"":""https://keep-import.example.com""}]",10,m1,{},t
 
 	var summary ChannelImportSummary
 	mustUnmarshalAPIResponseData(t, w.Body.Bytes(), &summary)
-	if summary.Updated < 1 {
-		t.Fatalf("期望至少更新1条记录，实际 summary=%+v", summary)
+	if summary.Updated != 0 || summary.Created != 1 || summary.Rows[0].Status != "rename" {
+		t.Fatalf("期望改名新增，实际 summary=%+v", summary)
 	}
 
-	if _, ok := server.urlSelector.latencies[urlKey{channelID: targetCfg.ID, url: "https://old-import.example.com"}]; ok {
-		t.Fatalf("期望导入更新后旧URL latency状态被清理")
+	if _, ok := server.urlSelector.latencies[urlKey{channelID: targetCfg.ID, url: "https://old-import.example.com"}]; !ok {
+		t.Fatalf("期望导入更新后旧URL latency状态被保留")
 	}
-	if _, ok := server.urlSelector.cooldowns[urlKey{channelID: targetCfg.ID, url: "https://old-import.example.com"}]; ok {
-		t.Fatalf("期望导入更新后旧URL cooldown状态被清理")
+	if _, ok := server.urlSelector.cooldowns[urlKey{channelID: targetCfg.ID, url: "https://old-import.example.com"}]; !ok {
+		t.Fatalf("期望导入更新后旧URL cooldown状态被保留")
 	}
 	if _, ok := server.urlSelector.latencies[urlKey{channelID: targetCfg.ID, url: "https://keep-import.example.com"}]; !ok {
 		t.Fatalf("期望保留更新后URL的状态")
@@ -1600,7 +1516,7 @@ Import-Prune-Target,"[{""url"":""https://keep-import.example.com""}]",10,m1,{},t
 	}
 }
 
-func TestAdminAPI_ImportChannelsCSV_CleansOrphanedURLDisabledStateForNameUpdate(t *testing.T) {
+func TestAdminAPI_ImportChannelsCSV_RetainsDisabledURLsOnRename(t *testing.T) {
 	server := newCSVTestServer(t)
 	ctx := context.Background()
 
@@ -1665,7 +1581,7 @@ Import-URL-State,"[{""url"":""https://keep-import-state.example.com""}]",10,m1,{
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	c, w := newTestContext(t, req)
 
-	server.HandleImportChannelsCSV(c)
+	confirmTestMigration(t, server, c)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("期望状态码 200, 实际 %d, 响应: %s", w.Code, w.Body.String())
@@ -1673,16 +1589,16 @@ Import-URL-State,"[{""url"":""https://keep-import-state.example.com""}]",10,m1,{
 
 	var summary ChannelImportSummary
 	mustUnmarshalAPIResponseData(t, w.Body.Bytes(), &summary)
-	if summary.Updated < 1 {
-		t.Fatalf("期望按名称更新已有渠道，实际 summary=%+v", summary)
+	if summary.Updated != 0 || summary.Created != 1 || summary.Rows[0].Status != "rename" {
+		t.Fatalf("期望改名新增，实际 summary=%+v", summary)
 	}
 
 	disabledURLs, err := server.store.LoadDisabledURLs(ctx)
 	if err != nil {
 		t.Fatalf("加载禁用 URL 状态失败: %v", err)
 	}
-	if slices.Contains(disabledURLs[targetCfg.ID], "https://old-import-state.example.com") {
-		t.Fatalf("期望 CSV 更新后旧 URL 禁用状态被清理")
+	if !slices.Contains(disabledURLs[targetCfg.ID], "https://old-import-state.example.com") {
+		t.Fatalf("期望 CSV 更新后旧 URL 禁用状态被保留")
 	}
 	if !slices.Contains(disabledURLs[targetCfg.ID], "https://keep-import-state.example.com") {
 		t.Fatalf("期望保留 URL 的禁用状态仍存在")
@@ -1749,7 +1665,7 @@ func TestAdminAPI_ExportImportRoundTrip(t *testing.T) {
 	}
 	// 步骤2：导出CSV
 	exportC, exportW := newTestContext(t, newRequest(http.MethodGet, "/admin/channels/export", nil))
-	server.HandleExportChannelsCSV(exportC)
+	server.HandleExportChannelsJSON(exportC)
 
 	if exportW.Code != http.StatusOK {
 		t.Fatalf("导出失败，状态码: %d", exportW.Code)
@@ -1780,7 +1696,7 @@ func TestAdminAPI_ExportImportRoundTrip(t *testing.T) {
 	importReq := newRequest(http.MethodPost, "/admin/channels/import", bytes.NewReader(body.Bytes()))
 	importReq.Header.Set("Content-Type", writer.FormDataContentType())
 	importC, importW := newTestContext(t, importReq)
-	server.HandleImportChannelsCSV(importC)
+	confirmTestMigration(t, server, importC)
 
 	if importW.Code != http.StatusOK {
 		t.Fatalf("导入失败，状态码: %d, 响应: %s", importW.Code, importW.Body.String())
@@ -1868,7 +1784,7 @@ Test-Invalid,"[{""url"":""https://invalid.com""}]"
 	req := newRequest(http.MethodPost, "/admin/channels/import", bytes.NewReader(body.Bytes()))
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	c, w := newTestContext(t, req)
-	server.HandleImportChannelsCSV(c)
+	confirmTestMigration(t, server, c)
 
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("期望状态码 400, 实际 %d, 响应: %s", w.Code, w.Body.String())
@@ -1882,27 +1798,20 @@ Test-Invalid,"[{""url"":""https://invalid.com""}]"
 	}
 }
 
-// TestAdminAPI_ExportCSV_EmptyDatabase 测试空数据库导出
-func TestAdminAPI_ExportCSV_EmptyDatabase(t *testing.T) {
+// TestAdminAPI_ExportJSON_EmptyDatabase 测试空数据库导出
+func TestAdminAPI_ExportJSON_EmptyDatabase(t *testing.T) {
 	server := newCSVTestServer(t)
 
 	c, w := newTestContext(t, newRequest(http.MethodGet, "/admin/channels/export", nil))
-	server.HandleExportChannelsCSV(c)
+	server.HandleExportChannelsJSON(c)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("期望状态码 200, 实际 %d", w.Code)
 	}
 
-	// 解析CSV
-	csvReader := csv.NewReader(w.Body)
-	records, err := csvReader.ReadAll()
-	if err != nil {
-		t.Fatalf("解析CSV失败: %v", err)
-	}
-
-	// 空数据库应该只有header行
-	if len(records) != 1 {
-		t.Errorf("空数据库导出应该只有1行（header），实际: %d", len(records))
+	var file migrationFile
+	if json.Unmarshal(w.Body.Bytes(), &file) != nil || file.Version != 1 || len(file.Channels) != 0 {
+		t.Fatal("expected empty migration file")
 	}
 }
 
@@ -1966,7 +1875,7 @@ func TestAdminAPI_CSVKeyPriorityValidation(t *testing.T) {
 		req := newRequest(http.MethodPost, "/admin/channels/import", &body)
 		req.Header.Set("Content-Type", writer.FormDataContentType())
 		c, w := newTestContext(t, req)
-		server.HandleImportChannelsCSV(c)
+		confirmTestMigration(t, server, c)
 		if w.Code != http.StatusOK {
 			t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 		}
@@ -2010,17 +1919,17 @@ func TestAdminAPI_CSVReorderedKeysRetainDiscovery(t *testing.T) {
 	req := newRequest(http.MethodPost, "/admin/channels/import", body)
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	c, w := newTestContext(t, req)
-	server.HandleImportChannelsCSV(c)
+	confirmTestMigration(t, server, c)
 	var summary ChannelImportSummary
 	mustUnmarshalAPIResponseData(t, w.Body.Bytes(), &summary)
-	if summary.Updated != 1 {
+	if summary.Updated != 0 || summary.Skipped != 1 {
 		t.Fatalf("import: %s", w.Body.String())
 	}
 	keys, err := server.store.GetAPIKeys(ctx, cfg.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(keys) != 2 || !slices.Equal(keys[0].DetectedModels, []string{"b"}) || !slices.Equal(keys[1].DetectedModels, []string{"a"}) {
+	if len(keys) != 2 || !slices.Equal(keys[0].DetectedModels, []string{"a"}) || !slices.Equal(keys[1].DetectedModels, []string{"b"}) {
 		t.Fatalf("lost detection: key0=%+v key1=%+v", keys[0], keys[1])
 	}
 }

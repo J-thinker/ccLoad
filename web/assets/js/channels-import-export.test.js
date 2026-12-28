@@ -21,7 +21,7 @@ function withGlobals(overrides, run) {
   })();
 }
 
-test('CSV export requests only the selected channel ids', async () => {
+test('JSON export requests only the selected channel ids', async () => {
   const NativeURL = global.URL;
   let requestedURL = '';
   let clicked = false;
@@ -43,8 +43,8 @@ test('CSV export requests only the selected channel ids', async () => {
       static createObjectURL() { return 'blob:test'; }
       static revokeObjectURL() {}
     }
-  }, async ({ exportSelectedChannelsCSV }) => {
-    await exportSelectedChannelsCSV();
+  }, async ({ exportSelectedChannelsJSON }) => {
+    await exportSelectedChannelsJSON();
 
     const parsed = new NativeURL(requestedURL, 'http://localhost');
     assert.equal(parsed.pathname, '/admin/channels/export');
@@ -53,7 +53,7 @@ test('CSV export requests only the selected channel ids', async () => {
   });
 });
 
-test('CSV export aborts without hitting the API when nothing is selected', async () => {
+test('JSON export aborts without hitting the API when nothing is selected', async () => {
   let requested = false;
   let warned = '';
 
@@ -65,8 +65,8 @@ test('CSV export aborts without hitting the API when nothing is selected', async
       return { ok: true, blob: async () => ({}) };
     },
     document: { getElementById: () => null }
-  }, async ({ exportSelectedChannelsCSV }) => {
-    await exportSelectedChannelsCSV();
+  }, async ({ exportSelectedChannelsJSON }) => {
+    await exportSelectedChannelsJSON();
 
     assert.equal(requested, false);
     assert.equal(warned, 'channels.batchNoSelection');
@@ -129,5 +129,44 @@ test('CSV file keeps individual errors and uncommitted rows on batch failure', a
   }, async ({ handleImportCSV }) => {
     await handleImportCSV({ target: { files: [new File([''], 'test.csv')] } });
     assert.equal(output.textContent, 'validation failed\n2:channels.import.failed · channels.import.notCommitted\n4:channels.import.failed · missing models');
+  });
+});
+
+test('file migration re-previews renamed rows and confirms only the resulting revision', async () => {
+  const requests = [];
+  const nodes = {};
+  let input;
+  const node = id => nodes[id] ??= { replaceChildren() {}, append() {}, setAttribute() {} };
+  const dialog = node('migrationDialog');
+  dialog.querySelector = node;
+  dialog.addEventListener = (name, fn) => { dialog.handler = fn; };
+  dialog.showModal = () => {
+    if (requests.length === 1) input.value = 'my copy';
+    dialog.returnValue = 'confirm';
+    dialog.handler();
+  };
+  await withGlobals({
+    document: {
+      getElementById: node,
+      createElement: tag => {
+        const el = node(tag);
+        if (tag === 'input') input = el;
+        return el;
+      }
+    },
+    window: { t: key => key, showError: assert.fail },
+    reloadChannelsList: async () => {},
+    fetchAPIWithAuth: async (url, { body }) => {
+      requests.push([body.get('revision'), body.get('renames')]);
+      const target = requests.length === 1 ? 'demo (2)' : 'my copy';
+      return { success: true, data: { created: 1, revision: requests.length < 3 ? `r${requests.length}` : '', rows: [
+        { status: 'rename', line: 1, name: 'demo', target, added_keys: 2, added_models: 3 }
+      ] } };
+    }
+  }, async ({ handleImportCSV }) => {
+    node('csvImportProgress').dataset = {};
+    node('csvImportProgressBar').removeAttribute = () => {};
+    await handleImportCSV({ target: { files: [new File(['{}'], 'test.json')] } });
+    assert.deepEqual(requests, [[null, null], [null, '{"1":"my copy"}'], ['r2', '{"1":"my copy"}']]);
   });
 });

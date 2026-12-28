@@ -58,6 +58,15 @@ func TestSkillKeyPermissions(t *testing.T) {
 		}
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
+		if strings.HasPrefix(url, "/admin/channels/import") && w.Code == 200 && req.URL.Query().Get("paste") != "keys" {
+			result := mustParseAPIResponse[ChannelImportSummary](t, w.Body.Bytes()).Data
+			if result.Revision == "" {
+				t.Fatal("missing preview")
+			}
+			req.PostForm.Set("revision", result.Revision)
+			w = httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+		}
 		out := w.Body.String()
 		if w.Code != status {
 			t.Fatalf("%s %s got %d want %d: %s", method, url, w.Code, status, out)

@@ -349,7 +349,7 @@ func (s *SQLStore) ImportChannelBatch(ctx context.Context, channels []*model.Cha
 	// 预加载现有渠道名称集合（用于区分创建/更新）
 	createOnly := channels[0] != nil && channels[0].CreateOnly
 	for _, row := range channels {
-		if row != nil && (row.CreateOnly != createOnly || (createOnly && row.Config != nil && row.Config.ID != 0)) {
+		if row != nil && (row.CreateOnly != createOnly || (createOnly && row.Config != nil && row.Config.ID != 0 && row.Expected == nil)) {
 			return 0, 0, errors.New("create-only import requires new channels without IDs")
 		}
 	}
@@ -376,7 +376,7 @@ func (s *SQLStore) ImportChannelBatch(ctx context.Context, channels []*model.Cha
 	importedIDs := make([]int64, 0, len(channels))
 	hasExplicitID := false
 	for _, cwk := range channels {
-		if cwk != nil && cwk.Config != nil && cwk.Config.ID != 0 {
+		if cwk != nil && cwk.Expected == nil && cwk.Config != nil && cwk.Config.ID != 0 {
 			hasExplicitID = true
 			break
 		}
@@ -532,6 +532,13 @@ func (s *SQLStore) ImportChannelBatch(ctx context.Context, channels []*model.Cha
 		// 批量导入渠道
 		for _, cwk := range channels {
 			config := cwk.Config
+			if cwk.Expected != nil {
+				if err := s.appendMigrationTx(ctx, tx, cwk); err != nil {
+					return err
+				}
+				updated++
+				continue
+			}
 			if cwk.GroupName != "" {
 				id, ok := groupIDs[cwk.GroupName]
 				if !ok {
@@ -630,6 +637,15 @@ func (s *SQLStore) ImportChannelBatch(ctx context.Context, channels []*model.Cha
 			}
 
 			config.ID = channelID
+			if createOnly {
+				rules, err := marshalCustomRequestRules(config.CustomRequestRules)
+				if err != nil {
+					return err
+				}
+				if _, err = s.execTx(ctx, tx, `UPDATE channels SET migration_source=?, cooldown_until=?, cooldown_duration_ms=?, daily_cost_limit=?, cost_multiplier=?, custom_request_rules=?, proxy_url=?, available_time_start=?, available_time_end=? WHERE id=?`, cwk.MigrationSource, config.CooldownUntil, config.CooldownDurationMs, config.DailyCostLimit, normalizeCostMultiplier(config.CostMultiplier), rules, config.ProxyURL, config.AvailableTimeStart, config.AvailableTimeEnd, channelID); err != nil {
+					return err
+				}
+			}
 			importedIDs = append(importedIDs, channelID)
 			var persistedAuthType string
 			if err := s.queryRowTx(ctx, tx, `SELECT auth_type FROM channels WHERE id = ?`, channelID).Scan(&persistedAuthType); err != nil {

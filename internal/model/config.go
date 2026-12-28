@@ -1226,6 +1226,11 @@ func (k *APIKey) AllowsUpstreamModel(actual string) bool {
 // ChannelWithKeys 渠道和API Keys的完整数据
 // 用于批量导入导出等需要完整渠道数据的场景
 type ChannelWithKeys struct {
+	CSVColumns      map[string]int `json:"-"` ///< 仅 CSV 记录显式列，缺失字段不报告为冲突。
+	MigrationSource string         `json:"-"` ///< 冲突改名时记录原名，复迁不按 URL 猜测。
+	Expected        *Config        `json:"-"` ///< 追加前须在事务内核对的目标快照。
+	ExpectedKeys    []*APIKey      `json:"-"` ///< 目标 Key 快照，包含禁用行。
+
 	CreateOnly bool     `json:"-"` ///< 粘贴导入只允许按名称新建，禁止覆盖。
 	GroupName  string   `json:"-"` ///< CSV 跨库按名称解析，不复用来源 ID。
 	Config     *Config  `json:"config"`

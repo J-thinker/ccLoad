@@ -66,3 +66,33 @@ test('skill key takes precedence, append is insert-only and export never retries
     ['skill', 'GET', '/admin/channels/export', '']
   ]);
 });
+
+test('migration exports private JSON and waits for an explicit revision before committing', async t => {
+  const fs = require('node:fs');
+  const dir = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'ccload-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const snapshot = JSON.stringify({ version: 1, channels: [{ oauth_credential: 'private' }] });
+  const uploads = [];
+  const server = createServer(async (req, res) => {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    if (req.url === '/admin/channels/export') return res.end(snapshot);
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    uploads.push(body);
+    res.end(JSON.stringify({ success: true, data: { revision: uploads.length === 1 ? 'preview' : '', rows: [{ line: 1, status: 'create' }] } }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const env = { HOME: dir, CCLOAD_BASE_URL: `http://127.0.0.1:${server.address().port}`, CCLOAD_ADMIN_API_KEY: 'admin' };
+  const run = (...args) => promisify(execFile)(process.execPath, [require.resolve('../scripts/ccload-admin.js'), 'channels', ...args], { env, cwd: dir });
+  const exported = await run('export', '--file', 'channels.json');
+  assert.ok(!exported.stdout.includes('private'));
+  assert.equal(fs.readFileSync(`${dir}/channels.json`, 'utf8'), snapshot);
+  assert.equal(fs.statSync(`${dir}/channels.json`).mode & 0o777, 0o600);
+  const preview = await run('import', '--file', 'channels.json');
+  assert.equal(uploads.length, 1);
+  assert.ok(!uploads[0].includes('name="revision"'));
+  await run('import', '--file', 'channels.json', '--revision', JSON.parse(preview.stdout).revision);
+  assert.match(uploads[1], /name="revision"\r\n\r\npreview/);
+});

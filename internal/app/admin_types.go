@@ -359,7 +359,15 @@ func validateChannelURLConfigs(urls model.ChannelURLs, authType string) (model.C
  * @return 请求无效时返回可用于管理端错误响应的原因。
  * @note 在请求上归一化可编辑字段。
  */
-func (cr *ChannelRequest) Validate() error {
+func (cr *ChannelRequest) Validate() error { return cr.validateChannel(false) }
+
+/**
+ * @brief 共用管理端字段校验，管理员迁移允许恢复暂未配置 Key 或模型的渠道。
+ * @param restore 是否为管理员恢复完整快照
+ * @return 配置不合法时返回校验错误
+ * @note 原地归一化字段。
+ */
+func (cr *ChannelRequest) validateChannel(restore bool) error {
 	// 必填字段校验（现有逻辑保留）
 	if strings.TrimSpace(cr.Name) == "" {
 		return fmt.Errorf("name cannot be empty")
@@ -374,7 +382,7 @@ func (cr *ChannelRequest) Validate() error {
 		return err
 	}
 	apiKeys := cr.normalizeAPIKeys()
-	if model.UsesAPIKeyCredentials(authType) && len(apiKeys) == 0 {
+	if !restore && model.UsesAPIKeyCredentials(authType) && len(apiKeys) == 0 {
 		return fmt.Errorf("api_key cannot be empty")
 	}
 	// OAuth 渠道最多携带一条合成 Key 行（管理页现场合成），只用来回传倍率，永不落库。
@@ -412,7 +420,7 @@ func (cr *ChannelRequest) Validate() error {
 			return fmt.Errorf("api_keys[%d].cost_multiplier must be finite and >= 0 (got %v)", i, *key.CostMultiplier)
 		}
 	}
-	if len(cr.Models) == 0 && authType != model.AuthTypeZAIOAuth {
+	if !restore && len(cr.Models) == 0 && authType != model.AuthTypeZAIOAuth {
 		return fmt.Errorf("models cannot be empty")
 	}
 	normalizedModels, validationErr := model.ValidateModelEntries(cr.Models)
@@ -835,6 +843,12 @@ type ChannelWithCooldown struct {
  * @brief 粘贴导入按原始行号返回结果，不回显凭证。
  */
 type channelImportRow struct {
+	Name        string   `json:"name,omitempty"`      ///< 来源名称。
+	Target      string   `json:"target,omitempty"`    ///< 实际写入名称。
+	AddedKeys   int      `json:"added_keys"`          ///< 新增密钥数，不返回密钥内容。
+	AddedModels int      `json:"added_models"`        ///< 新增模型条目数。
+	Conflicts   []string `json:"conflicts,omitempty"` ///< 保留目标配置的字段名。
+
 	Line      int    `json:"line"`                 ///< 文本行号。
 	Status    string `json:"status"`               ///< 创建、保存、重复、格式错误或失败。
 	Reason    string `json:"reason,omitempty"`     ///< 固定原因键，避免回显凭证。
@@ -846,6 +860,8 @@ type channelImportRow struct {
  * @brief CSV 导入结果统计。
  */
 type ChannelImportSummary struct {
+	Revision string `json:"revision,omitempty"` ///< 确认时重传的预览签名。
+
 	Rows      []channelImportRow `json:"rows,omitempty"` ///< 按原始记录顺序逐条返回。
 	Created   int                `json:"created"`
 	Updated   int                `json:"updated"`

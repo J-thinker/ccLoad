@@ -109,3 +109,13 @@ func (h *HybridStore) BatchUpdateChannelGroup(ctx context.Context, ids []int64, 
 	}
 	return n, err
 }
+
+/**
+ * @brief 从权威库读取改名来源。
+ * @param ctx 查询上下文
+ * @return 渠道编号到原名的映射
+ * @return 查询失败时返回错误
+ */
+func (h *HybridStore) MigrationSources(ctx context.Context) (map[int64]string, error) {
+	return h.sqlite.MigrationSources(ctx)
+}

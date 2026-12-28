@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+
 	"math"
 	"net/http"
 	"strconv"
@@ -33,9 +33,6 @@ import (
 	"github.com/bytedance/sonic"
 	"github.com/gin-gonic/gin"
 )
-
-// ==================== CSV导入导出 ====================
-// 从admin.go拆分CSV功能,遵循SRP原则
 
 // parseChannelIDsQuery 解析 ids=1,2,3 形式的渠道筛选参数。
 // 空参数返回 nil（不过滤）；含非法 ID 时直接报错，避免静默导出到错误的集合。
@@ -67,7 +64,7 @@ func parseChannelIDsQuery(raw string) (map[int64]struct{}, error) {
  * @param c 管理请求与响应上下文，ids 可限制范围，省略时按列表条件筛选。
  * @note 处理 GET /admin/channels/export，响应含私有凭据。
  */
-func (s *Server) HandleExportChannelsCSV(c *gin.Context) {
+func (s *Server) HandleExportChannelsJSON(c *gin.Context) {
 	selectedIDs, err := parseChannelIDsQuery(c.Query("ids"))
 	if err != nil {
 		RespondError(c, http.StatusBadRequest, err)
@@ -84,8 +81,8 @@ func (s *Server) HandleExportChannelsCSV(c *gin.Context) {
 	// 批量查询所有API Keys，消除 N+1
 	allAPIKeys, err := s.store.GetAllAPIKeys(c.Request.Context())
 	if err != nil {
-		log.Printf("[WARN] 批量查询API Keys失败: %v", err)
-		allAPIKeys = make(map[int64][]*model.APIKey) // 降级:使用空map
+		RespondErrorMsg(c, 500, "读取渠道凭据失败")
+		return
 	}
 
 	cfgs = applyChannelListFilters(cfgs, c, cooldowns, now, allAPIKeys)
@@ -101,194 +98,30 @@ func (s *Server) HandleExportChannelsCSV(c *gin.Context) {
 		RespondError(c, http.StatusInternalServerError, err)
 		return
 	}
-	buf := &bytes.Buffer{}
-	// 添加 UTF-8 BOM,兼容 Excel 等工具
-	buf.WriteString("\ufeff")
-
-	writer := csv.NewWriter(buf)
-	defer writer.Flush()
-
-	header := []string{"id", "name", "api_key", "api_key_allowed_models", "api_key_detected_models", "api_key_cost_multipliers", "api_key_priorities", "api_key_weights", "api_key_model_scope_empty", "api_key_model_scope_auto", "urls", "priority", "rpm_limit", "max_concurrency", "model_entries_json", "protocol_transform_mode", "key_strategy", "enabled", "scheduled_check_enabled", "scheduled_check_model", "cooldown_detection_rules", "retry_other_keys_on_failure", "auth_type", "oauth_credential", "management_daily_checkin_enabled", "management_daily_checkin_time", "websockets", "oauth_quota_passthrough", "scheduled_check_interval_minutes", "scheduled_check_start_time", "same_channel_retries", "weight", "reachability_enabled", "reachability_interval_minutes", "group_name"}
-	if err := writer.Write(header); err != nil {
-		RespondError(c, http.StatusInternalServerError, err)
-		return
-	}
-
+	file := migrationFile{Version: 1, Channels: make([]migrationChannel, 0, len(cfgs))}
 	for _, cfg := range cfgs {
-		// 从预加载的map中获取API Keys,O(1)查找
-		apiKeys := allAPIKeys[cfg.ID]
-
-		// 格式化API Keys为逗号分隔字符串
-		apiKeyStrs := make([]string, 0, len(apiKeys))
-		for _, key := range apiKeys {
-			apiKeyStrs = append(apiKeyStrs, key.APIKey)
-		}
-		apiKeyStr := strings.Join(apiKeyStrs, ",")
-		apiKeyAllowedModels := make([][]string, len(apiKeys))
-		apiKeyDetectedModels := make([][]string, len(apiKeys))
-		apiKeyModelScopeEmpty := make([]bool, len(apiKeys))
-		apiKeyModelScopeAuto := make([]bool, len(apiKeys))
-		for i, key := range apiKeys {
-			apiKeyAllowedModels[i] = append([]string(nil), key.AllowedModels...)
-			apiKeyDetectedModels[i] = append([]string(nil), key.DetectedModels...)
-			apiKeyModelScopeEmpty[i] = key.ModelScopeEmpty
-			apiKeyModelScopeAuto[i] = key.ModelScopeAuto
-		}
-		apiKeyAllowedModelsJSON, err := sonic.Marshal(apiKeyAllowedModels)
-		if err != nil {
-			RespondError(c, http.StatusInternalServerError, fmt.Errorf("serialize API key model scopes for channel %d: %w", cfg.ID, err))
-			return
-		}
-		apiKeyDetectedModelsJSON, err := sonic.Marshal(apiKeyDetectedModels)
-		if err != nil {
-			RespondError(c, http.StatusInternalServerError, fmt.Errorf("serialize API key detected models for channel %d: %w", cfg.ID, err))
-			return
-		}
-		apiKeyModelScopeEmptyJSON, err := sonic.Marshal(apiKeyModelScopeEmpty)
-		if err != nil {
-			RespondError(c, http.StatusInternalServerError, fmt.Errorf("serialize API key empty model scopes for channel %d: %w", cfg.ID, err))
-			return
-		}
-		apiKeyModelScopeAutoJSON, err := sonic.Marshal(apiKeyModelScopeAuto)
-		if err != nil {
-			RespondError(c, http.StatusInternalServerError, fmt.Errorf("serialize API key model scope sources for channel %d: %w", cfg.ID, err))
-			return
-		}
-		apiKeyPriorities := make([]int, len(apiKeys))
-		apiKeyWeights := make([]int, len(apiKeys))
-		for i, key := range apiKeys {
-			apiKeyPriorities[i] = key.Priority
-			apiKeyWeights[i] = key.Weight
-		}
-		apiKeyPrioritiesJSON, err := sonic.Marshal(apiKeyPriorities)
-		if err != nil {
-			RespondError(c, http.StatusInternalServerError, err)
-			return
-		}
-		apiKeyWeightsJSON, err := sonic.Marshal(apiKeyWeights)
-		if err != nil {
-			RespondError(c, http.StatusInternalServerError, err)
-			return
-		}
-		apiKeyCostMultipliers := make([]float64, len(apiKeys))
-		for i, key := range apiKeys {
-			apiKeyCostMultipliers[i] = key.CostMultiplier
-		}
-		apiKeyCostMultipliersJSON, err := sonic.Marshal(apiKeyCostMultipliers)
-		if err != nil {
-			RespondError(c, http.StatusInternalServerError, fmt.Errorf("serialize API key cost multipliers for channel %d: %w", cfg.ID, err))
-			return
-		}
-
-		// 获取Key策略(从第一个Key)
-		keyStrategy := model.KeyStrategySequential // 默认值
-		if len(apiKeys) > 0 && apiKeys[0].KeyStrategy != "" {
-			keyStrategy = apiKeys[0].KeyStrategy
-		}
-
-		modelEntries := cfg.ModelEntries
-		// ZAI 可暂时没有套餐模型，空目录导出为 []；其他渠道沿用原表示。
-		if cfg.UsesZAIOAuth() && modelEntries == nil {
-			modelEntries = []model.ModelEntry{}
-		}
-		modelEntriesJSON, err := json.Marshal(modelEntries)
-		if err != nil {
-			RespondError(c, http.StatusInternalServerError, fmt.Errorf("serialize model entries for channel %d: %w", cfg.ID, err))
-			return
-		}
-		cooldownDetectionRulesJSON := ""
-		if cfg.CooldownDetectionRules != nil && !cfg.CooldownDetectionRules.IsEmpty() {
-			jsonBytes, err := sonic.Marshal(cfg.CooldownDetectionRules)
-			if err != nil {
-				RespondError(c, http.StatusInternalServerError, fmt.Errorf("serialize cooldown detection rules for channel %d: %w", cfg.ID, err))
-				return
-			}
-			cooldownDetectionRulesJSON = string(jsonBytes)
-		}
-		urlsJSON, err := sonic.Marshal(cfg.URLs)
-		if err != nil {
-			RespondError(c, http.StatusInternalServerError, fmt.Errorf("serialize urls for channel %d: %w", cfg.ID, err))
-			return
-		}
-
-		// OAuth credentials and API-key channel management envelopes are both
-		// private credentials required for a faithful cross-instance migration.
-		// CSV export is an authenticated admin operation, so preserve the full
-		// payload instead of silently dropping the management account.
-		oauthCredential := cfg.OAuthCredential
-		managementCheckinEnabled, managementCheckinTime, err := exportChannelManagementCheckin(cfg)
-		if err != nil {
-			RespondError(c, http.StatusInternalServerError, fmt.Errorf("serialize management checkin for channel %d: %w", cfg.ID, err))
-			return
-		}
-
-		record := []string{
-			strconv.FormatInt(cfg.ID, 10),
-			cfg.Name,
-			apiKeyStr,
-			string(apiKeyAllowedModelsJSON),
-			string(apiKeyDetectedModelsJSON),
-			string(apiKeyCostMultipliersJSON),
-			string(apiKeyPrioritiesJSON),
-			string(apiKeyWeightsJSON),
-			string(apiKeyModelScopeEmptyJSON),
-			string(apiKeyModelScopeAutoJSON),
-			string(urlsJSON),
-			strconv.Itoa(cfg.Priority),
-			strconv.Itoa(cfg.RPMLimit),
-			strconv.Itoa(cfg.MaxConcurrency),
-			string(modelEntriesJSON),
-			cfg.GetProtocolTransformMode(),
-			keyStrategy,
-			strconv.FormatBool(cfg.Enabled),
-			strconv.FormatBool(cfg.ScheduledCheckEnabled),
-			cfg.ScheduledCheckModel,
-			cooldownDetectionRulesJSON,
-			strconv.FormatBool(cfg.RetryOtherKeysOnFailure),
-			cfg.GetAuthType(),
-			oauthCredential,
-			managementCheckinEnabled,
-			managementCheckinTime,
-			strconv.FormatBool(cfg.Websockets),
-			strconv.FormatBool(cfg.OAuthQuotaPassthrough),
-			strconv.Itoa(cfg.ScheduledCheckIntervalMinutes),
-			cfg.ScheduledCheckStartTime,
-			strconv.Itoa(cfg.SameChannelRetries),
-			strconv.Itoa(cfg.Weight),
-			strconv.FormatBool(cfg.ReachabilityEnabled),
-			strconv.Itoa(cfg.ReachabilityIntervalMinutes),
-		}
+		row := migrationChannel{Config: cfg, Credential: cfg.OAuthCredential}
 		if group := groups[cfg.GroupID]; group != nil {
-			record = append(record, group.Name)
-		} else {
-			record = append(record, "")
+			row.GroupName = group.Name
 		}
-		if err := writer.Write(record); err != nil {
-			RespondError(c, http.StatusInternalServerError, err)
-			return
+		for _, key := range allAPIKeys[cfg.ID] {
+			row.Keys = append(row.Keys, migrationKey{APIKey: *key, CredentialStrikes: key.CredentialStrikes, ForbiddenStrikes: key.ForbiddenStrikes})
 		}
+		file.Channels = append(file.Channels, row)
 	}
-
-	writer.Flush()
-	if err := writer.Error(); err != nil {
-		RespondError(c, http.StatusInternalServerError, err)
-		return
-	}
-
-	filename := fmt.Sprintf("channels-%s.csv", time.Now().Format("20060102-150405"))
-	c.Header("Content-Type", "text/csv; charset=utf-8")
-	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", filename))
-	c.Header("Cache-Control", "no-cache")
-	c.String(http.StatusOK, buf.String())
+	c.Header("Content-Disposition", `attachment; filename="channels-`+now.Format("20060102-150405")+`.json"`)
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, file)
 }
 
 /**
- * @brief 通过 POST /admin/channels/import 校验并批量导入渠道 CSV。
+ * @brief 通过 POST /admin/channels/import 预览或确认 JSON 和 CSV 迁移。
  * @param c 包含 file 表单文件的 HTTP 上下文；返回导入统计或验证、存储错误。
- * @details paste=keys/csv 只新建 API Key 渠道，每条独立提交；普通文件继续整批更新。
+ * @details 单 Key 粘贴保留独立的去重语义。
  * @note 成功后失效渠道相关缓存；ZAI JWT 的落库与授权恢复串行发布。
  */
-func (s *Server) HandleImportChannelsCSV(c *gin.Context) {
+func (s *Server) HandleImportChannels(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<20)
 	fileHeader, err := c.FormFile("file")
 	if err != nil {
 		RespondErrorMsg(c, http.StatusBadRequest, "缺少上传文件")
@@ -302,7 +135,17 @@ func (s *Server) HandleImportChannelsCSV(c *gin.Context) {
 	}
 	defer func() { _ = src.Close() }()
 
-	reader := csv.NewReader(src)
+	raw, err := io.ReadAll(src)
+	if err != nil {
+		RespondErrorMsg(c, 400, "读取文件失败")
+		return
+	}
+	raw = bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))
+	if bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) {
+		s.importMigrationJSON(c, raw)
+		return
+	}
+	reader := csv.NewReader(bytes.NewReader(raw))
 	reader.TrimLeadingSpace = true
 
 	headerRow, err := reader.Read()
@@ -316,7 +159,7 @@ func (s *Server) HandleImportChannelsCSV(c *gin.Context) {
 	}
 
 	format := c.Query("paste")
-	paste := format == "keys" || format == "csv" || isSkill(c)
+	paste := format == "keys"
 	var priorityLimit int
 	columnIndex := buildCSVColumnIndex(headerRow)
 	required := []string{"name", "urls"}
@@ -339,66 +182,25 @@ func (s *Server) HandleImportChannelsCSV(c *gin.Context) {
 		return
 	}
 
-	_, hasScheduledCheckColumn := columnIndex["scheduled_check_enabled"]
-	_, hasScheduledCheckModelColumn := columnIndex["scheduled_check_model"]
-	_, hasCooldownDetectionRulesColumn := columnIndex["cooldown_detection_rules"]
-	_, hasRetryOtherKeysOnFailureColumn := columnIndex["retry_other_keys_on_failure"]
-	_, hasWebsocketsColumn := columnIndex["websockets"]
-	_, hasOAuthQuotaPassthroughColumn := columnIndex["oauth_quota_passthrough"]
-	_, hasAPIKeyAllowedModelsColumn := columnIndex["api_key_allowed_models"]
-	_, hasAPIKeyDetectedModelsColumn := columnIndex["api_key_detected_models"]
-	_, hasAPIKeyPrioritiesColumn := columnIndex["api_key_priorities"]
-	_, hasAPIKeyCostMultipliersColumn := columnIndex["api_key_cost_multipliers"]
-	_, hasAPIKeyModelScopeEmptyColumn := columnIndex["api_key_model_scope_empty"]
-	_, hasAPIKeyModelScopeAutoColumn := columnIndex["api_key_model_scope_auto"]
-	_, hasModelPricingColumn := columnIndex["model_pricing"]
-	_, hasReachabilityEnabled := columnIndex["reachability_enabled"]
-	_, hasReachabilityInterval := columnIndex["reachability_interval_minutes"]
-	existingScheduledCheckByName := make(map[string]bool)
-	existingScheduledCheckModelByName := make(map[string]string)
 	existingSchedulesByName := make(map[string]*model.Config)
-	_, hasInterval := columnIndex["scheduled_check_interval_minutes"]
-	_, hasStart := columnIndex["scheduled_check_start_time"]
-	_, hasSameChannelRetries := columnIndex["same_channel_retries"]
-	_, hasWeightColumn := columnIndex["weight"]
-	_, hasAPIKeyWeightsColumn := columnIndex["api_key_weights"]
-	existingCooldownDetectionRulesByName := make(map[string]*model.CooldownDetectionRules)
-	existingRetryOtherKeysOnFailureByName := make(map[string]bool)
-	existingWebsocketsByName := make(map[string]bool)
-	existingOAuthQuotaPassthroughByName := make(map[string]bool)
 	existingAPIKeysByName := make(map[string][]*model.APIKey)
-	existingModelEntriesByName := make(map[string][]model.ModelEntry)
-	if paste || !hasInterval || !hasStart || !hasSameChannelRetries || !hasWeightColumn || !hasAPIKeyWeightsColumn || !hasScheduledCheckColumn || !hasScheduledCheckModelColumn || !hasCooldownDetectionRulesColumn || !hasRetryOtherKeysOnFailureColumn || !hasWebsocketsColumn || !hasOAuthQuotaPassthroughColumn || !hasAPIKeyAllowedModelsColumn || !hasAPIKeyDetectedModelsColumn || !hasAPIKeyCostMultipliersColumn || !hasAPIKeyPrioritiesColumn || !hasAPIKeyModelScopeEmptyColumn || !hasAPIKeyModelScopeAutoColumn || !hasModelPricingColumn || !hasReachabilityEnabled || !hasReachabilityInterval {
+	if paste {
 		existingConfigs, err := s.store.ListConfigs(c.Request.Context())
 		if err != nil {
-			RespondError(c, http.StatusInternalServerError, err)
+			RespondErrorMsg(c, 500, "读取渠道失败")
 			return
 		}
-		if isSkill(c) {
-			priorityLimit = skillPriorityLimit(existingConfigs)
+		priorityLimit = skillPriorityLimit(existingConfigs)
+		allKeys, err := s.store.GetAllAPIKeys(c.Request.Context())
+		if err != nil {
+			RespondErrorMsg(c, 500, "读取渠道失败")
+			return
 		}
 		for _, cfg := range existingConfigs {
 			existingSchedulesByName[cfg.Name] = cfg
-			existingScheduledCheckByName[cfg.Name] = cfg.ScheduledCheckEnabled
-			existingScheduledCheckModelByName[cfg.Name] = cfg.ScheduledCheckModel
-			existingCooldownDetectionRulesByName[cfg.Name] = cfg.CooldownDetectionRules.Clone()
-			existingRetryOtherKeysOnFailureByName[cfg.Name] = cfg.RetryOtherKeysOnFailure
-			existingWebsocketsByName[cfg.Name] = cfg.Websockets
-			existingOAuthQuotaPassthroughByName[cfg.Name] = cfg.OAuthQuotaPassthrough
-			existingModelEntriesByName[cfg.Name] = cfg.ModelEntries
-		}
-		if format == "keys" || !hasAPIKeyAllowedModelsColumn || !hasAPIKeyDetectedModelsColumn || !hasAPIKeyCostMultipliersColumn || !hasAPIKeyPrioritiesColumn || !hasAPIKeyWeightsColumn || !hasAPIKeyModelScopeEmptyColumn || !hasAPIKeyModelScopeAutoColumn {
-			allAPIKeys, err := s.store.GetAllAPIKeys(c.Request.Context())
-			if err != nil {
-				RespondError(c, http.StatusInternalServerError, err)
-				return
-			}
-			for _, cfg := range existingConfigs {
-				existingAPIKeysByName[cfg.Name] = allAPIKeys[cfg.ID]
-			}
+			existingAPIKeysByName[cfg.Name] = allKeys[cfg.ID]
 		}
 	}
-
 	seenKeys := make(map[[2]string]bool)
 	if format == "keys" {
 		for name, keys := range existingAPIKeysByName {
@@ -441,36 +243,15 @@ func (s *Server) HandleImportChannelsCSV(c *gin.Context) {
 			continue
 		}
 
-		channel, errMsg, skip := s.parseChannelImportRow(
-			record,
-			columnIndex,
-			lineNo,
-			hasScheduledCheckColumn,
-			hasScheduledCheckModelColumn,
-			hasCooldownDetectionRulesColumn,
-			hasRetryOtherKeysOnFailureColumn,
-			hasWebsocketsColumn,
-			hasOAuthQuotaPassthroughColumn,
-			hasAPIKeyAllowedModelsColumn,
-			hasAPIKeyCostMultipliersColumn,
-			hasAPIKeyPrioritiesColumn,
-			hasAPIKeyModelScopeEmptyColumn,
-			hasModelPricingColumn,
-			existingScheduledCheckByName,
-			existingScheduledCheckModelByName,
-			existingCooldownDetectionRulesByName,
-			existingRetryOtherKeysOnFailureByName,
-			existingWebsocketsByName,
-			existingOAuthQuotaPassthroughByName,
-			existingAPIKeysByName,
-			existingSchedulesByName,
-			existingModelEntriesByName,
-		)
+		channel, errMsg, skip := parseChannelImportRow(record, columnIndex, lineNo)
 		if skip {
 			if errMsg == "" {
 				result.Status = "empty"
 			} else {
 				errMsg = safeCSVImportError(errMsg, record, columnIndex)
+				if isSkill(c) {
+					errMsg = "invalid channel"
+				}
 				result.Error = strings.TrimSpace(strings.TrimPrefix(errMsg, fmt.Sprintf("第%d行", lineNo)))
 				if !paste {
 					summary.Errors = append(summary.Errors, errMsg)
@@ -481,13 +262,15 @@ func (s *Server) HandleImportChannelsCSV(c *gin.Context) {
 		}
 
 		if paste {
+			if channel.Config.OAuthCredential != "" {
+				result.Status = "invalidKey"
+				summary.Skipped++
+				continue
+			}
 			if isSkill(c) {
 				channel.Config.Priority = min(channel.Config.Priority, priorityLimit)
 			}
-			s.createPastedChannel(c.Request.Context(), channel, result, existingSchedulesByName, seenKeys, format == "keys")
-			if result.Error != "" {
-				result.Error = safeCSVImportError(result.Error, record, columnIndex)
-			}
+			s.createPastedChannel(c.Request.Context(), channel, result, existingSchedulesByName, seenKeys)
 			if result.Status == "created" {
 				summary.Created++
 			} else {
@@ -501,86 +284,15 @@ func (s *Server) HandleImportChannelsCSV(c *gin.Context) {
 		validChannels = append(validChannels, channel)
 	}
 
-	// 批量导入所有有效记录(单事务 + 预编译语句)
-	if len(validChannels) > 0 {
-		if err := s.prepareCSVImportOAuthCredentials(c.Request.Context(), validChannels); err != nil {
-			message := safeCSVBatchError(err, validChannels)
-			summary.Errors = append(summary.Errors, "批量导入失败: "+message)
-			RespondErrorWithData(c, http.StatusBadRequest, message, summary)
-			return
-		}
-		created, updated, err := s.persistCSVImport(c.Request.Context(), validChannels)
-		if err != nil {
-			message := safeCSVBatchError(err, validChannels)
-			summary.Errors = append(summary.Errors, "批量导入失败: "+message)
-			RespondErrorWithData(c, http.StatusInternalServerError, message, summary)
-			return
-		}
-		summary.Created = created
-		summary.Updated = updated
-		for i, channel := range validChannels {
-			row := &summary.Rows[validRows[i]]
-			row.Status, row.Reason = "saved", ""
-			if channel == nil || channel.Config == nil {
-				continue
-			}
-			if channel.Config.UsesOAuth() {
-				row.ExpiresAt = oauthAccessExpiry(channel.Config.OAuthCredential)
-			}
-			if !channel.ChannelManagementCheckinSet {
-				continue
-			}
-			if err := s.applyImportedChannelManagementCheckin(c.Request.Context(), channel); err != nil {
-				row.Error = "签到设置导入失败: " + safeCSVBatchError(err, []*model.ChannelWithKeys{channel})
-				summary.Errors = append(summary.Errors, fmt.Sprintf("第%d行%s", row.Line, row.Error))
-			}
-		}
-
-		// 导入会更新渠道URL，立即清理 URLSelector 中失效URL状态，避免旧状态长期残留。
-		seenIDs := make(map[int64]struct{}, len(validChannels))
-		for _, channel := range validChannels {
-			if channel == nil || channel.Config == nil || channel.Config.ID <= 0 {
-				continue
-			}
-			seenIDs[channel.Config.ID] = struct{}{}
-		}
-		for channelID := range seenIDs {
-			cfg, getErr := s.store.GetConfig(c.Request.Context(), channelID)
-			if getErr != nil || cfg == nil {
-				continue
-			}
-			s.urlSelector.PruneChannel(channelID, cfg.GetURLs())
-			// 同步清理数据库中已移除URL的禁用状态记录
-			s.cleanupOrphanedURLStates(c.Request.Context(), channelID, cfg.GetURLs())
-		}
-		importedIDs := make([]int64, 0, len(validChannels))
-		for _, channel := range validChannels {
-			if channel == nil || channel.Config == nil {
-				continue
-			}
-			importedIDs = append(importedIDs, channel.Config.ID)
-			if channel.Config.UsesOAuth() {
-				s.invalidateOAuthCredential(channel.Config.ID, channel.Config.GetAuthType())
-			}
-		}
-		// 导入可能覆盖已有渠道的 URL/协议配置，只重新探测被导入的渠道。
-		s.protocolCapabilities.clearChannels(importedIDs...)
+	if !paste {
+		s.runMigration(c, raw, validChannels, validRows, &summary)
+		return
 	}
-
-	summary.Processed = summary.Created + summary.Updated + summary.Skipped
-
-	if summary.Created+summary.Updated > 0 {
+	summary.Processed = len(summary.Rows)
+	if summary.Created > 0 {
 		s.InvalidateChannelListCache()
 		s.InvalidateAllAPIKeysCache()
 		s.invalidateCooldownCache()
-	}
-
-	if isSkill(c) {
-		for i := range summary.Rows {
-			if summary.Rows[i].Error != "" {
-				summary.Rows[i].Error = "import failed"
-			}
-		}
 	}
 	RespondJSON(c, http.StatusOK, summary)
 }
@@ -610,47 +322,24 @@ func safeCSVImportError(message string, record []string, columns map[string]int)
 }
 
 /**
- * @brief 整批失败时上游或存储错误可能包含任意一行的凭证。
- * @param err 事务或预检错误
- * @param channels 本次提交的渠道
- * @return 脱敏后的批次错误
- */
-func safeCSVBatchError(err error, channels []*model.ChannelWithKeys) string {
-	result := oauthCredentialImportResult{Error: err.Error()}
-	for _, channel := range channels {
-		for _, key := range channel.APIKeys {
-			if key.APIKey != "" {
-				result.Error = strings.ReplaceAll(result.Error, key.APIKey, "[redacted]")
-			}
-		}
-		sanitizeImportResult(&result, []byte(channel.Config.OAuthCredential))
-	}
-	return result.Error
-}
-
-/**
  * @brief 逐条新建粘贴的 API Key 渠道；同名渠道及同地址重复单 Key 不覆盖。
  * @param ctx 导入请求上下文。
  * @param channel 已由 CSV 解析器校验的记录。
  * @param result 初始状态为失败的行结果。
  * @param existing 同名渠道索引，成功后登记。
  * @param seenKeys 单 Key 模式下已导入的地址和 Key。
- * @param singleKey 是否为每行一个 Key 的粘贴模式。
  */
-func (s *Server) createPastedChannel(ctx context.Context, channel *model.ChannelWithKeys, result *channelImportRow, existing map[string]*model.Config, seenKeys map[[2]string]bool, singleKey bool) {
+func (s *Server) createPastedChannel(ctx context.Context, channel *model.ChannelWithKeys, result *channelImportRow, existing map[string]*model.Config, seenKeys map[[2]string]bool) {
 	cfg := channel.Config
 	if cfg.GetAuthType() != model.AuthTypeAPIKey || len(channel.APIKeys) == 0 {
 		result.Status, result.Reason = "invalidKey", "requiresKey"
 		return
 	}
-	var pair [2]string
-	if singleKey {
-		if len(channel.APIKeys) != 1 || len(cfg.URLs) != 1 || strings.ContainsAny(channel.APIKeys[0].APIKey, " \r\n\t") {
-			result.Status, result.Reason = "invalidKey", "singleKey"
-			return
-		}
-		pair = [2]string{cfg.URLs[0].RuntimeURL(), channel.APIKeys[0].APIKey}
+	if len(channel.APIKeys) != 1 || len(cfg.URLs) != 1 || strings.ContainsAny(channel.APIKeys[0].APIKey, " \r\n\t") {
+		result.Status, result.Reason = "invalidKey", "singleKey"
+		return
 	}
+	pair := [2]string{cfg.URLs[0].RuntimeURL(), channel.APIKeys[0].APIKey}
 	if existing[cfg.Name] != nil || seenKeys[pair] {
 		result.Status, result.Reason = "duplicate", "duplicateName"
 		if seenKeys[pair] {
@@ -660,19 +349,12 @@ func (s *Server) createPastedChannel(ctx context.Context, channel *model.Channel
 	}
 	channel.CreateOnly = true
 	if _, _, err := s.persistCSVImport(ctx, []*model.ChannelWithKeys{channel}); err != nil {
-		result.Error = err.Error()
+		result.Error = "import failed"
 		return
 	}
 	result.Status = "created"
 	existing[cfg.Name] = cfg
-	if singleKey {
-		seenKeys[pair] = true
-	}
-	if channel.ChannelManagementCheckinSet {
-		if err := s.applyImportedChannelManagementCheckin(ctx, channel); err != nil {
-			result.Error = err.Error()
-		}
-	}
+	seenKeys[pair] = true
 }
 
 /**
@@ -687,7 +369,7 @@ func (s *Server) createPastedChannel(ctx context.Context, channel *model.Channel
 func (s *Server) persistCSVImport(ctx context.Context, channels []*model.ChannelWithKeys) (int, int, error) {
 	credentials := make(map[int]*zaiauth.Credential)
 	for i, channel := range channels {
-		if channel == nil || channel.Config == nil || !channel.Config.UsesZAIOAuth() {
+		if channel == nil || channel.Expected != nil || channel.Config == nil || !channel.Config.Enabled || !channel.Config.UsesZAIOAuth() {
 			continue
 		}
 		credential, err := zaiauth.ParseCredential([]byte(channel.Config.OAuthCredential))
@@ -721,104 +403,16 @@ func (s *Server) persistCSVImport(ctx context.Context, channels []*model.Channel
 	return created, updated, nil
 }
 
-func (s *Server) applyImportedChannelManagementCheckin(ctx context.Context, channel *model.ChannelWithKeys) error {
-	if channel == nil || channel.Config == nil {
-		return nil
-	}
-	for {
-		cfg, err := s.store.GetConfig(ctx, channel.Config.ID)
-		if err != nil {
-			return err
-		}
-		if cfg == nil || cfg.GetAuthType() != model.AuthTypeAPIKey {
-			return nil
-		}
-		if strings.TrimSpace(cfg.OAuthCredential) == "" {
-			if channel.ChannelManagementCheckinEnabled || channel.ChannelManagementCheckinTime != "" {
-				return errors.New("目标渠道没有可更新的管理账号")
-			}
-			return nil
-		}
-		envelope, err := model.ParseChannelManagementEnvelope(cfg.OAuthCredential)
-		if err != nil {
-			return fmt.Errorf("管理账号无效: %w", err)
-		}
-		envelope.Settings.DailyCheckinEnabled = channel.ChannelManagementCheckinEnabled
-		envelope.Settings.DailyCheckinTime = channel.ChannelManagementCheckinTime
-		if err := envelope.Validate(); err != nil {
-			return fmt.Errorf("签到设置无效: %w", err)
-		}
-		nextRaw, err := envelope.Marshal()
-		if err != nil {
-			return err
-		}
-		updated, err := s.store.CompareAndSwapChannelManagement(ctx, cfg.ID, cfg.OAuthCredential, nextRaw)
-		if err != nil {
-			return err
-		}
-		if updated {
-			return nil
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-	}
-}
-
 /**
- * @brief 解析 CSV 数据行，缺少可选列时保留同名渠道的既有设置。
+ * @brief 只解析来源 CSV，不按名称借用目标配置；冲突由迁移计划处理。
  * @param record 当前行的单元格。
  * @param columnIndex 列名到单元格下标的映射。
  * @param lineNo 含表头的原始行号。
- * @param hasScheduledCheckColumn 是否提供定时检测开关。
- * @param hasScheduledCheckModelColumn 是否提供定时检测模型。
- * @param hasCooldownDetectionRulesColumn 是否提供冷却分类规则。
- * @param hasRetryOtherKeysOnFailureColumn 是否提供渠道换 Key 开关。
- * @param hasWebsocketsColumn 是否提供 WebSocket 开关。
- * @param hasOAuthQuotaPassthroughColumn 是否提供 OAuth 额度透传开关。
- * @param hasAPIKeyAllowedModelsColumn 是否提供 Key 模型白名单。
- * @param hasAPIKeyCostMultipliersColumn 是否提供 Key 成本倍率。
- * @param hasAPIKeyPrioritiesColumn 是否提供 Key 优先级。
- * @param hasAPIKeyModelScopeEmptyColumn 是否提供 Key 空模型范围。
- * @param hasModelPricingColumn 是否提供旧格式模型价格。
- * @param existingScheduledCheckByName 同名渠道定时检测开关。
- * @param existingScheduledCheckModelByName 同名渠道定时检测模型。
- * @param existingCooldownDetectionRulesByName 同名渠道冷却分类规则。
- * @param existingRetryOtherKeysOnFailureByName 同名渠道换 Key 开关。
- * @param existingWebsocketsByName 同名渠道 WebSocket 开关。
- * @param existingOAuthQuotaPassthroughByName 同名渠道 OAuth 额度透传开关。
- * @param existingAPIKeysByName 同名渠道 Key 配置。
- * @param existingSchedulesByName 同名渠道的配置快照，用于保留调度与其他缺失设置。
- * @param existingModelEntriesByName 同名渠道模型条目。
  * @return 待保存的渠道和 Key，跳过时返回 nil。
  * @return 解析失败时返回原因，空行或成功时为空。
  * @return 空行或非法行返回 true。
  */
-func (s *Server) parseChannelImportRow(
-	record []string,
-	columnIndex map[string]int,
-	lineNo int,
-	hasScheduledCheckColumn bool,
-	hasScheduledCheckModelColumn bool,
-	hasCooldownDetectionRulesColumn bool,
-	hasRetryOtherKeysOnFailureColumn bool,
-	hasWebsocketsColumn bool,
-	hasOAuthQuotaPassthroughColumn bool,
-	hasAPIKeyAllowedModelsColumn bool,
-	hasAPIKeyCostMultipliersColumn bool,
-	hasAPIKeyPrioritiesColumn bool,
-	hasAPIKeyModelScopeEmptyColumn bool,
-	hasModelPricingColumn bool,
-	existingScheduledCheckByName map[string]bool,
-	existingScheduledCheckModelByName map[string]string,
-	existingCooldownDetectionRulesByName map[string]*model.CooldownDetectionRules,
-	existingRetryOtherKeysOnFailureByName map[string]bool,
-	existingWebsocketsByName map[string]bool,
-	existingOAuthQuotaPassthroughByName map[string]bool,
-	existingAPIKeysByName map[string][]*model.APIKey,
-	existingSchedulesByName map[string]*model.Config,
-	existingModelEntriesByName map[string][]model.ModelEntry,
-) (channel *model.ChannelWithKeys, errMsg string, skip bool) {
+func parseChannelImportRow(record []string, columnIndex map[string]int, lineNo int) (channel *model.ChannelWithKeys, errMsg string, skip bool) {
 	if isCSVRecordEmpty(record) {
 		return nil, "", true
 	}
@@ -998,21 +592,16 @@ func (s *Server) parseChannelImportRow(
 		}
 	}
 
-	scheduledCheckEnabled := existingScheduledCheckByName[name]
+	scheduledCheckEnabled := false
 	if raw := fetch("scheduled_check_enabled"); raw != "" {
 		if val, ok := parseImportEnabled(raw); ok {
 			scheduledCheckEnabled = val
 		} else {
 			return nil, fmt.Sprintf("第%d行定时检测开关格式错误: %s", lineNo, raw), true
 		}
-	} else if hasScheduledCheckColumn {
-		scheduledCheckEnabled = false
 	}
 
 	interval, start := model.DefaultScheduledCheckIntervalMinutes, model.DefaultScheduledCheckStartTime
-	if existing := existingSchedulesByName[name]; existing != nil {
-		interval, start = existing.ScheduledCheckIntervalMinutes, existing.ScheduledCheckStartTime
-	}
 	if _, present := columnIndex["scheduled_check_interval_minutes"]; present {
 		parsed, err := strconv.Atoi(fetch("scheduled_check_interval_minutes"))
 		if err != nil {
@@ -1025,9 +614,6 @@ func (s *Server) parseChannelImportRow(
 	}
 
 	sameChannelRetries := 0
-	if existing := existingSchedulesByName[name]; existing != nil {
-		sameChannelRetries = existing.SameChannelRetries
-	}
 	if _, present := columnIndex["same_channel_retries"]; present {
 		sameChannelRetries = 0
 		if raw := fetch("same_channel_retries"); raw != "" {
@@ -1039,9 +625,6 @@ func (s *Server) parseChannelImportRow(
 		}
 	}
 	weight := 0
-	if existing := existingSchedulesByName[name]; existing != nil {
-		weight = existing.Weight
-	}
 	if _, present := columnIndex["weight"]; present {
 		weight = 0
 		if raw := fetch("weight"); raw != "" {
@@ -1056,9 +639,6 @@ func (s *Server) parseChannelImportRow(
 		return nil, fmt.Sprintf("第%d行: %v", lineNo, err), true
 	}
 	reachabilityEnabled, reachabilityMinutes := false, model.DefaultReachabilityIntervalMinutes
-	if existing := existingSchedulesByName[name]; existing != nil {
-		reachabilityEnabled, reachabilityMinutes = existing.ReachabilityEnabled, existing.ReachabilityIntervalMinutes
-	}
 	if _, present := columnIndex["reachability_enabled"]; present {
 		reachabilityEnabled = false
 		if raw := fetch("reachability_enabled"); raw != "" {
@@ -1080,17 +660,8 @@ func (s *Server) parseChannelImportRow(
 		return nil, fmt.Sprintf("第%d行: %v", lineNo, err), true
 	}
 
-	rawScheduledCheckModel := fetch("scheduled_check_model")
-	scheduledCheckModel := existingScheduledCheckModelByName[name]
-	shouldValidateScheduledCheckModel := false
-	if rawScheduledCheckModel != "" {
-		scheduledCheckModel = rawScheduledCheckModel
-		shouldValidateScheduledCheckModel = true
-	} else if hasScheduledCheckModelColumn {
-		scheduledCheckModel = ""
-	}
-
-	cooldownDetectionRules := existingCooldownDetectionRulesByName[name].Clone()
+	scheduledCheckModel := fetch("scheduled_check_model")
+	var cooldownDetectionRules *model.CooldownDetectionRules
 	if raw := fetch("cooldown_detection_rules"); raw != "" {
 		var parsed model.CooldownDetectionRules
 		if err := sonic.Unmarshal([]byte(raw), &parsed); err != nil {
@@ -1104,40 +675,32 @@ func (s *Server) parseChannelImportRow(
 		} else {
 			cooldownDetectionRules = &parsed
 		}
-	} else if hasCooldownDetectionRulesColumn {
-		cooldownDetectionRules = nil
 	}
 
-	retryOtherKeysOnFailure := existingRetryOtherKeysOnFailureByName[name]
+	retryOtherKeysOnFailure := false
 	if raw := fetch("retry_other_keys_on_failure"); raw != "" {
 		val, ok := parseImportEnabled(raw)
 		if !ok {
 			return nil, fmt.Sprintf("第%d行 retry_other_keys_on_failure 格式错误: %s", lineNo, raw), true
 		}
 		retryOtherKeysOnFailure = val
-	} else if hasRetryOtherKeysOnFailureColumn {
-		retryOtherKeysOnFailure = false
 	}
 
-	oauthQuotaPassthrough := existingOAuthQuotaPassthroughByName[name]
+	oauthQuotaPassthrough := false
 	if raw := fetch("oauth_quota_passthrough"); raw != "" {
 		val, ok := parseImportEnabled(raw)
 		if !ok {
 			return nil, fmt.Sprintf("第%d行 oauth_quota_passthrough 格式错误: %s", lineNo, raw), true
 		}
 		oauthQuotaPassthrough = val
-	} else if hasOAuthQuotaPassthroughColumn {
-		oauthQuotaPassthrough = false
 	}
-	websockets := existingWebsocketsByName[name]
+	websockets := false
 	if raw := fetch("websockets"); raw != "" {
 		val, ok := parseImportEnabled(raw)
 		if !ok {
 			return nil, fmt.Sprintf("第%d行 websockets 格式错误: %s", lineNo, raw), true
 		}
 		websockets = val
-	} else if hasWebsocketsColumn {
-		websockets = false
 	}
 
 	// 构建模型条目（合并models和modelRedirects）
@@ -1158,13 +721,10 @@ func (s *Server) parseChannelImportRow(
 			}
 			modelEntries = append(modelEntries, entry)
 		}
-		if hasModelPricingColumn {
+		if _, hasPrice := columnIndex["model_pricing"]; hasPrice {
 			if err := applyImportedModelPricing(modelEntries, modelPricingRaw); err != nil {
 				return nil, fmt.Sprintf("第%d行 model_pricing 无效: %v", lineNo, err), true
 			}
-		} else {
-			// 旧版 CSV 没有价格列：更新已有渠道时沿用同身份模型的渠道价格。
-			modelEntries = model.CarryModelPricing(existingModelEntriesByName[name], modelEntries)
 		}
 	}
 	if normalized, err := model.ValidateModelEntries(modelEntries); err != nil {
@@ -1181,10 +741,7 @@ func (s *Server) parseChannelImportRow(
 			}
 		}
 		if !declared {
-			if shouldValidateScheduledCheckModel {
-				return nil, fmt.Sprintf("第%d行 scheduled_check_model 无效: %s", lineNo, scheduledCheckModel), true
-			}
-			scheduledCheckModel = ""
+			return nil, fmt.Sprintf("第%d行 scheduled_check_model 无效: %s", lineNo, scheduledCheckModel), true
 		}
 	}
 
@@ -1200,6 +757,7 @@ func (s *Server) parseChannelImportRow(
 		Priority:                      priority,
 		RPMLimit:                      rpmLimit,
 		MaxConcurrency:                maxConcurrency,
+		CostMultiplier:                1,
 		ModelEntries:                  modelEntries,
 		ProtocolTransformMode:         protocolTransformMode,
 		Enabled:                       enabled,
@@ -1220,17 +778,7 @@ func (s *Server) parseChannelImportRow(
 	apiKeyAllowedModels := make([][]string, len(apiKeyList))
 	apiKeyDetectedModels := make([][]string, len(apiKeyList))
 	apiKeyModelScopeEmpty := make([]bool, len(apiKeyList))
-	_, hasAPIKeyDetectedModelsColumn := columnIndex["api_key_detected_models"]
-	if !hasAPIKeyDetectedModelsColumn {
-		submitted := make([]ChannelAPIKeyRequest, len(apiKeyList))
-		for i, key := range apiKeyList {
-			submitted[i].APIKey = key
-		}
-		preserveOmittedAPIKeyMetadata(submitted, existingAPIKeysByName[name])
-		for i := range submitted {
-			apiKeyDetectedModels[i] = submitted[i].DetectedModels
-		}
-	} else if apiKeyDetectedModelsRaw != "" {
+	if apiKeyDetectedModelsRaw != "" {
 		if err := sonic.Unmarshal([]byte(apiKeyDetectedModelsRaw), &apiKeyDetectedModels); err != nil {
 			return nil, fmt.Sprintf("第%d行 api_key_detected_models 无效: %v", lineNo, err), true
 		}
@@ -1238,17 +786,7 @@ func (s *Server) parseChannelImportRow(
 			return nil, fmt.Sprintf("第%d行 api_key_detected_models 数量必须与 api_key 一致", lineNo), true
 		}
 	}
-	if !hasAPIKeyAllowedModelsColumn {
-		submitted := make([]ChannelAPIKeyRequest, len(apiKeyList))
-		for i, key := range apiKeyList {
-			submitted[i].APIKey = key
-		}
-		preserveOmittedAPIKeyMetadata(submitted, existingAPIKeysByName[name])
-		for i := range submitted {
-			apiKeyAllowedModels[i] = submitted[i].AllowedModels
-			apiKeyModelScopeEmpty[i] = submitted[i].ModelScopeEmpty
-		}
-	} else if apiKeyAllowedModelsRaw != "" {
+	if apiKeyAllowedModelsRaw != "" {
 		if err := sonic.Unmarshal([]byte(apiKeyAllowedModelsRaw), &apiKeyAllowedModels); err != nil {
 			return nil, fmt.Sprintf("第%d行 api_key_allowed_models 无效: %v", lineNo, err), true
 		}
@@ -1256,14 +794,7 @@ func (s *Server) parseChannelImportRow(
 			return nil, fmt.Sprintf("第%d行 api_key_allowed_models 数量必须与 api_key 一致", lineNo), true
 		}
 	}
-	if !hasAPIKeyModelScopeEmptyColumn {
-		existing := existingAPIKeysByName[name]
-		for i := range apiKeyModelScopeEmpty {
-			if i < len(existing) && existing[i] != nil && existing[i].APIKey == apiKeyList[i] {
-				apiKeyModelScopeEmpty[i] = existing[i].ModelScopeEmpty
-			}
-		}
-	} else if apiKeyModelScopeEmptyRaw != "" {
+	if apiKeyModelScopeEmptyRaw != "" {
 		if err := sonic.Unmarshal([]byte(apiKeyModelScopeEmptyRaw), &apiKeyModelScopeEmpty); err != nil {
 			return nil, fmt.Sprintf("第%d行 api_key_model_scope_empty 无效: %v", lineNo, err), true
 		}
@@ -1285,14 +816,7 @@ func (s *Server) parseChannelImportRow(
 	for i := range apiKeyCostMultipliers {
 		apiKeyCostMultipliers[i] = 1
 	}
-	if !hasAPIKeyCostMultipliersColumn {
-		existing := existingAPIKeysByName[name]
-		for i := range apiKeyCostMultipliers {
-			if i < len(existing) && existing[i] != nil && existing[i].APIKey == apiKeyList[i] {
-				apiKeyCostMultipliers[i] = existing[i].CostMultiplier
-			}
-		}
-	} else if apiKeyCostMultipliersRaw != "" {
+	if apiKeyCostMultipliersRaw != "" {
 		if err := sonic.Unmarshal([]byte(apiKeyCostMultipliersRaw), &apiKeyCostMultipliers); err != nil {
 			return nil, fmt.Sprintf("第%d行 api_key_cost_multipliers 无效: %v", lineNo, err), true
 		}
@@ -1306,14 +830,7 @@ func (s *Server) parseChannelImportRow(
 		}
 	}
 	apiKeyPriorities := make([]int, len(apiKeyList))
-	if !hasAPIKeyPrioritiesColumn {
-		existing := existingAPIKeysByName[name]
-		for i := range apiKeyPriorities {
-			if i < len(existing) && existing[i] != nil && existing[i].APIKey == apiKeyList[i] {
-				apiKeyPriorities[i] = existing[i].Priority
-			}
-		}
-	} else if apiKeyPrioritiesRaw != "" {
+	if apiKeyPrioritiesRaw != "" {
 		var submittedPriorities []*int
 		if err := sonic.Unmarshal([]byte(apiKeyPrioritiesRaw), &submittedPriorities); err != nil {
 			return nil, fmt.Sprintf("第%d行 api_key_priorities 无效: %v", lineNo, err), true
@@ -1329,14 +846,7 @@ func (s *Server) parseChannelImportRow(
 		}
 	}
 	apiKeyWeights := make([]int, len(apiKeyList))
-	if _, present := columnIndex["api_key_weights"]; !present {
-		existing := existingAPIKeysByName[name]
-		for i := range apiKeyWeights {
-			if i < len(existing) && existing[i] != nil && existing[i].APIKey == apiKeyList[i] {
-				apiKeyWeights[i] = existing[i].Weight
-			}
-		}
-	} else if apiKeyWeightsRaw != "" {
+	if apiKeyWeightsRaw != "" {
 		var submittedWeights []*int
 		if err := sonic.Unmarshal([]byte(apiKeyWeightsRaw), &submittedWeights); err != nil {
 			return nil, fmt.Sprintf("第%d行 api_key_weights 无效: %v", lineNo, err), true
@@ -1356,7 +866,7 @@ func (s *Server) parseChannelImportRow(
 		canonicalModels[strings.ToLower(model.RoutingModelName(entry.Model))] = model.RoutingModelName(entry.Model)
 	}
 	apiKeys := make([]model.APIKey, len(apiKeyList))
-	submittedScopes := make([]ChannelAPIKeyRequest, len(apiKeyList))
+
 	for i, key := range apiKeyList {
 		allowedModels, err := normalizeAPIKeyAllowedModels(apiKeyAllowedModels[i], canonicalModels)
 		if err != nil {
@@ -1380,12 +890,6 @@ func (s *Server) parseChannelImportRow(
 		if apiKeyModelScopeEmpty[i] && len(allowedModels) != 0 {
 			return nil, fmt.Sprintf("第%d行 api_key_model_scope_empty[%d] 要求 allowed_models 为空", lineNo, i), true
 		}
-		submittedScopes[i] = ChannelAPIKeyRequest{
-			APIKey: key, AllowedModels: allowedModels, DetectedModels: detectedModels,
-			ModelScopeEmpty: apiKeyModelScopeEmpty[i], ModelScopeAuto: apiKeyModelScopeAuto[i],
-			allowedModelsSet:  hasAPIKeyAllowedModelsColumn || hasAPIKeyModelScopeEmptyColumn,
-			detectedModelsSet: hasAPIKeyDetectedModelsColumn, modelScopeAutoSet: hasAPIKeyModelScopeAutoColumn,
-		}
 		apiKeys[i] = model.APIKey{
 			KeyIndex:        i,
 			APIKey:          key,
@@ -1393,16 +897,12 @@ func (s *Server) parseChannelImportRow(
 			DetectedModels:  detectedModels,
 			ModelScopeEmpty: apiKeyModelScopeEmpty[i],
 			Disabled:        apiKeyModelScopeEmpty[i],
+			ModelScopeAuto:  apiKeyModelScopeAuto[i],
 			KeyStrategy:     keyStrategy,
 			CostMultiplier:  apiKeyCostMultipliers[i],
 			Priority:        apiKeyPriorities[i],
 			Weight:          apiKeyWeights[i],
 		}
-	}
-
-	preserveOmittedAPIKeyMetadata(submittedScopes, existingAPIKeysByName[name])
-	for i := range apiKeys {
-		apiKeys[i].ModelScopeAuto = submittedScopes[i].ModelScopeAuto
 	}
 
 	groupName := fetch("group_name")
@@ -1411,10 +911,8 @@ func (s *Server) parseChannelImportRow(
 			return nil, fmt.Sprintf("第%d行 group_name: %v", lineNo, err), true
 		}
 	}
-	if _, ok := columnIndex["group_name"]; !ok && existingSchedulesByName[name] != nil {
-		cfg.GroupID = existingSchedulesByName[name].GroupID
-	}
 	return &model.ChannelWithKeys{
+		CSVColumns:                      columnIndex,
 		GroupName:                       groupName,
 		Config:                          cfg,
 		APIKeys:                         apiKeys,
@@ -1422,17 +920,6 @@ func (s *Server) parseChannelImportRow(
 		ChannelManagementCheckinEnabled: managementCheckinEnabled,
 		ChannelManagementCheckinTime:    managementCheckinTime,
 	}, "", false
-}
-
-func exportChannelManagementCheckin(cfg *model.Config) (enabled, checkinTime string, err error) {
-	if cfg == nil || cfg.GetAuthType() != model.AuthTypeAPIKey || strings.TrimSpace(cfg.OAuthCredential) == "" {
-		return "", "", nil
-	}
-	envelope, err := model.ParseChannelManagementEnvelope(cfg.OAuthCredential)
-	if err != nil {
-		return "", "", err
-	}
-	return strconv.FormatBool(envelope.Settings.DailyCheckinEnabled), envelope.Settings.DailyCheckinTime, nil
 }
 
 /**
@@ -1445,6 +932,12 @@ func exportChannelManagementCheckin(cfg *model.Config) (enabled, checkinTime str
  */
 func normalizeCSVImportOAuthCredential(authType, raw string) (string, error) {
 	switch authType {
+	case model.AuthTypeGeminiOAuth:
+		var cred geminiCredential
+		if json.Unmarshal([]byte(raw), &cred) != nil || cred.Email == "" || cred.RefreshToken == "" {
+			return "", errors.New("invalid Gemini credential")
+		}
+		return raw, nil
 	case model.AuthTypeLoomySession:
 		credential, err := loomyauth.ParseCredential([]byte(raw))
 		if err != nil {

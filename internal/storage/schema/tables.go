@@ -32,6 +32,7 @@ func DefineChannelsTable() *TableBuilder {
 		Column("id INT PRIMARY KEY AUTO_INCREMENT").
 		Column("name VARCHAR(191) NOT NULL UNIQUE").
 		Column("group_id BIGINT NOT NULL DEFAULT 0").
+		Column("migration_source VARCHAR(191) NOT NULL DEFAULT ''").
 		Column("url TEXT NOT NULL").
 		Column("priority INT NOT NULL DEFAULT 0").
 		Column("rpm_limit INT NOT NULL DEFAULT 0").

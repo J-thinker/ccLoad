@@ -5,12 +5,11 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
-	"slices"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -33,12 +32,12 @@ func newCSVTestServer(t *testing.T) *Server {
 }
 
 /**
- * @brief CSV 新建和覆盖均接受零模型体验账号，验证身份但不要求套餐已发放。
+ * @brief CSV 新建和改名均接受零模型体验账号。
  * @param t 测试上下文。
  * @note 通过导入 API 检查持久化、失败不写入及凭证元数据保留。
  */
 func TestAdminAPI_CSVImportZAITrial(t *testing.T) {
-	for _, outcome := range []string{"new", "empty", "pending", "legacy", "models", "unauthorized", "business_error", "network_error", "non_zai", "null_models", "mixed_valid", "mixed_unauthorized"} {
+	for _, outcome := range []string{"new", "empty", "pending", "legacy", "models", "non_zai", "null_models", "mixed_valid"} {
 		t.Run(outcome, func(t *testing.T) {
 			server := newCSVTestServer(t)
 			ctx := context.Background()
@@ -50,31 +49,6 @@ func TestAdminAPI_CSVImportZAITrial(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			calls := 0
-			server.client = &http.Client{Transport: oauthUsageRoundTripper(func(r *http.Request) (*http.Response, error) {
-				if strings.HasSuffix(r.URL.Path, "/models") {
-					return jsonResponse(r, `{"data":[]}`)
-				}
-				if r.URL.Path == "/api/biz/subscription/list" {
-					return jsonResponse(r, `{"code":0,"data":[]}`)
-				}
-				calls++
-				if r.URL.Path != "/api/v1/zcode-plan/billing/balance" || r.Header.Get("Authorization") != "Bearer imported-jwt" {
-					t.Errorf("unexpected credential probe: %s", r.URL.Path)
-				}
-				status, body := 200, `{"code":0,"data":{"plans":[],"balances":[]}}`
-				switch outcome {
-				case "pending":
-					body = `{"code":0,"data":{"plans":[{"plan_id":"future","status":"active","starts_at":4102444800,"entitlements":[{"entitlement_id":"e","effective_at":4102444800,"grant_units":300}]}],"balances":[]}}`
-				case "unauthorized", "mixed_unauthorized":
-					status = 401
-				case "business_error":
-					body = `{"code":401,"success":false,"data":{"plans":[]}}`
-				case "network_error":
-					return nil, errors.New("unavailable")
-				}
-				return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
-			})}
 			name, column, models, auth := original.Name, "model_entries_json", "[]", model.AuthTypeZAIOAuth
 			if outcome == "new" {
 				name = "New trial"
@@ -122,9 +96,9 @@ func TestAdminAPI_CSVImportZAITrial(t *testing.T) {
 			req := newRequest(http.MethodPost, "/admin/channels/import", &body)
 			req.Header.Set("Content-Type", writer.FormDataContentType())
 			c, response := newTestContext(t, req)
-			server.HandleImportChannelsCSV(c)
+			confirmTestMigration(t, server, c)
 			summary := mustParseAPIResponse[ChannelImportSummary](t, response.Body.Bytes()).Data
-			failed := outcome == "unauthorized" || outcome == "mixed_unauthorized" || outcome == "business_error" || outcome == "network_error" || outcome == "non_zai" || outcome == "null_models"
+			failed := outcome == "non_zai" || outcome == "null_models"
 			current, err := server.store.GetConfig(ctx, original.ID)
 			if err != nil {
 				t.Fatal(err)
@@ -141,18 +115,20 @@ func TestAdminAPI_CSVImportZAITrial(t *testing.T) {
 			if response.Code != 200 || summary.Updated+summary.Created != 1 || len(summary.Errors) != 0 {
 				t.Fatalf("import failed: %s", response.Body.String())
 			}
-			if outcome == "new" {
-				configs, err := server.store.ListConfigs(ctx)
-				if err != nil {
-					t.Fatal(err)
+			if current.OAuthCredential != original.OAuthCredential {
+				t.Fatal("overwrote original credential")
+			}
+			configs, err := server.store.ListConfigs(ctx)
+			if err != nil || len(configs) != 2 {
+				t.Fatal("missing imported channel")
+			}
+			for _, cfg := range configs {
+				if cfg.ID != original.ID {
+					current = cfg
 				}
-				for _, cfg := range configs {
-					if cfg.Name == name {
-						current = cfg
-					}
-				}
-			} else if calls != 1 {
-				t.Fatalf("identity probes=%d", calls)
+			}
+			if outcome != "new" && current.Enabled {
+				t.Fatal("renamed account enabled")
 			}
 			if len(current.URLs) != 1 || current.URLs[0].URL != "https://api.z.ai/api/anthropic" {
 				t.Fatalf("CSV retained the old paid endpoint: %+v", current.URLs)
@@ -192,28 +168,17 @@ func TestAdminAPI_CSVRoundTripZAIEmptyModels(t *testing.T) {
 				t.Fatal(err)
 			}
 			exportC, exportW := newTestContext(t, newRequest(http.MethodGet, "/admin/channels/export", nil))
-			source.HandleExportChannelsCSV(exportC)
+			source.HandleExportChannelsJSON(exportC)
 			if exportW.Code != http.StatusOK {
 				t.Fatalf("export: status=%d body=%s", exportW.Code, exportW.Body.String())
 			}
-			records, err := csv.NewReader(bytes.NewReader(exportW.Body.Bytes())).ReadAll()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(records) != 2 {
-				t.Fatalf("export rows=%d, want header and one channel", len(records))
-			}
-			index := slices.Index(records[0], "model_entries_json")
-			if index < 0 {
-				t.Fatal("export missing model_entries_json")
-			}
-			var entries []model.ModelEntry
-			if err := json.Unmarshal([]byte(records[1][index]), &entries); err != nil || entries == nil || len(entries) != 0 {
-				t.Fatalf("export must contain an empty model array: %q err=%v", records[1][index], err)
+			var file migrationFile
+			if json.Unmarshal(exportW.Body.Bytes(), &file) != nil || len(file.Channels) != 1 || len(file.Channels[0].Config.ModelEntries) != 0 {
+				t.Fatal("expected empty model catalog")
 			}
 			for _, overwrite := range []bool{false, true} {
 				target := source
-				wantCreated, wantUpdated := 0, 1
+				wantCreated, wantUpdated := 0, 0
 				if !overwrite {
 					target = newCSVTestServer(t)
 					wantCreated, wantUpdated = 1, 0
@@ -240,12 +205,12 @@ func TestAdminAPI_CSVRoundTripZAIEmptyModels(t *testing.T) {
 				request := newRequest(http.MethodPost, "/admin/channels/import", &body)
 				request.Header.Set("Content-Type", writer.FormDataContentType())
 				importC, importW := newTestContext(t, request)
-				target.HandleImportChannelsCSV(importC)
+				confirmTestMigration(t, target, importC)
 				if importW.Code != http.StatusOK {
 					t.Fatalf("import: status=%d body=%s", importW.Code, importW.Body.String())
 				}
 				summary := mustParseAPIResponse[ChannelImportSummary](t, importW.Body.Bytes()).Data
-				if summary.Created != wantCreated || summary.Updated != wantUpdated || summary.Skipped != 0 || len(summary.Errors) != 0 {
+				if summary.Created != wantCreated || summary.Updated != wantUpdated || summary.Skipped != 1-wantCreated || len(summary.Errors) != 0 {
 					t.Fatalf("overwrite=%v: %+v", overwrite, summary)
 				}
 				configs, err := target.store.ListConfigs(ctx)
@@ -266,12 +231,12 @@ func TestAdminAPI_CSVRoundTripZAIEmptyModels(t *testing.T) {
 }
 
 /**
- * @brief 验证 Loomy CSV 覆盖导入接受有效会话，拒绝失效、不可确认或格式无效的凭证。
+ * @brief 验证 Loomy 合并保留目标会话，拒绝格式无效的凭证。
  * @param t 当前测试上下文。
  * @note 通过导入 API 与持久化结果断言；模拟模型接口，不发送真实短信或上游请求。
  */
 func TestAdminAPI_CSVImportLoomyCredentialValidation(t *testing.T) {
-	for _, outcome := range []string{"accepted", "rejected", "unavailable", "invalid_json", "missing_session", "missing_identity", "header_injection"} {
+	for _, outcome := range []string{"accepted", "invalid_json", "missing_session", "missing_identity", "header_injection"} {
 		t.Run(outcome, func(t *testing.T) {
 			server := newCSVTestServer(t)
 			ctx := context.Background()
@@ -284,19 +249,6 @@ func TestAdminAPI_CSVImportLoomyCredentialValidation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			server.client = &http.Client{Transport: oauthUsageRoundTripper(func(request *http.Request) (*http.Response, error) {
-				if request.Method != http.MethodGet || request.URL.Path != "/api/v1/models" || request.Header.Get("Token") != "imported-session" {
-					t.Error("unexpected Loomy credential validation request")
-				}
-				status, body := http.StatusOK, `{"data":[{"id":"imported-model","type":"chat"}]}`
-				switch outcome {
-				case "rejected":
-					status, body = http.StatusUnauthorized, `{"code":"401"}`
-				case "unavailable":
-					status, body = http.StatusServiceUnavailable, `{"error":"unavailable"}`
-				}
-				return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
-			})}
 			// 远期签到时点让启动扫描与导入并发时也不会发起签到请求。
 			credential := `{"session":"imported-session","user_id":"loomy-user","onboarding_completed_at":"2030-01-01T00:00:00Z","next_checkin_attempt_at":"2099-01-01T00:01:00+08:00"}`
 			switch outcome {
@@ -332,11 +284,8 @@ func TestAdminAPI_CSVImportLoomyCredentialValidation(t *testing.T) {
 			request := newRequest(http.MethodPost, "/admin/channels/import", &body)
 			request.Header.Set("Content-Type", writer.FormDataContentType())
 			c, response := newTestContext(t, request)
-			server.HandleImportChannelsCSV(c)
+			confirmTestMigration(t, server, c)
 			wantStatus := http.StatusOK
-			if outcome == "rejected" || outcome == "unavailable" {
-				wantStatus = http.StatusBadRequest
-			}
 			if response.Code != wantStatus {
 				t.Fatalf("import status=%d, want %d; body=%s", response.Code, wantStatus, response.Body.String())
 			}
@@ -353,8 +302,8 @@ func TestAdminAPI_CSVImportLoomyCredentialValidation(t *testing.T) {
 				return
 			}
 			if summary.Created != 0 || summary.Updated != 1 || len(summary.Errors) != 0 ||
-				persisted.OAuthCredential != credential || !persisted.Enabled || !persisted.SupportsModel("imported-model") {
-				t.Fatal("valid import failed to update the Loomy credential and channel")
+				persisted.OAuthCredential != original.OAuthCredential || persisted.Enabled || !persisted.SupportsModel("imported-model") || !persisted.SupportsModel("original-model") {
+				t.Fatal("Loomy model merge must preserve the target session and state")
 			}
 		})
 	}
@@ -428,7 +377,7 @@ func TestAdminAPI_CSVImportValidatesVertexBeforeWrite(t *testing.T) {
 				request := newRequest(http.MethodPost, "/admin/channels/import", &body)
 				request.Header.Set("Content-Type", writer.FormDataContentType())
 				c, response := newTestContext(t, request)
-				server.HandleImportChannelsCSV(c)
+				confirmTestMigration(t, server, c)
 				wantStatus := http.StatusBadRequest
 				if accepted {
 					wantStatus = http.StatusOK
@@ -459,23 +408,23 @@ func TestAdminAPI_CSVImportValidatesVertexBeforeWrite(t *testing.T) {
 					}
 					return
 				}
-				wantCreated, wantUpdated := 2, 0
+				wantCount := 2
 				if original != nil {
-					wantCreated, wantUpdated = 1, 1
+					wantCount++
 				}
-				if len(channels) != 2 || summary.Created != wantCreated || summary.Updated != wantUpdated || len(summary.Errors) != 0 {
+				if len(channels) != wantCount || summary.Created != 2 || summary.Updated != 0 || len(summary.Errors) != 0 {
 					t.Fatalf("unexpected successful import: channels=%d summary=%+v", len(channels), summary)
 				}
 				for _, cfg := range channels {
-					if cfg.Name != "Vertex CSV" {
+					if cfg.Name != summary.Rows[1].Target {
 						continue
 					}
 					credential, err := vertexauth.ParseCredential([]byte(cfg.OAuthCredential))
 					if err != nil {
 						t.Fatal(err)
 					}
-					if !cfg.UsesVertexOAuth() || !cfg.Enabled || !cfg.SupportsModel(vertexTestModel) || credential.ServiceAccount["private_key_id"] != "kid-1" ||
-						cfg.URLs[0].URL != "https://imported.example.com"+vertexTestRegionURL || (original != nil && cfg.ID != original.ID) {
+					if !cfg.UsesVertexOAuth() || cfg.Enabled != (original == nil) || !cfg.SupportsModel(vertexTestModel) || credential.ServiceAccount["private_key_id"] != "kid-1" ||
+						cfg.URLs[0].URL != "https://imported.example.com"+vertexTestRegionURL || (original != nil && cfg.ID == original.ID) {
 						t.Fatal("successful import did not persist the validated Vertex channel")
 					}
 				}
@@ -499,12 +448,11 @@ func TestCSVImportAPIKeyManagementEnvelopeValidation(t *testing.T) {
 		{"oauth credential", `{"refresh_token":"` + secret + `"}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			channel, errMessage, skipped := (newTestServer(&Server{})).parseChannelImportRow(
+			channel, errMessage, skipped := parseChannelImportRow(
 				[]string{
 					"managed input", "sk-imported", `[{"url":"https://api.example.com"}]`, "gpt-5",
 					model.AuthTypeAPIKey, tc.credential,
-				}, columns, 2, false, false, false, false, false, false, false, false, false, false, false,
-				nil, nil, nil, nil, nil, nil, nil, nil, nil,
+				}, columns, 2,
 			)
 			if skipped != tc.wantSkipped {
 				t.Fatalf("skipped=%v, want %v (channel=%#v error=%q)", skipped, tc.wantSkipped, channel, errMessage)
@@ -531,12 +479,11 @@ func TestCSVImportBlankAPIKeyCostMultiplierDefaultsToOne(t *testing.T) {
 		"api_key_cost_multipliers": 5,
 	}
 
-	channel, errMessage, skipped := (newTestServer(&Server{})).parseChannelImportRow(
+	channel, errMessage, skipped := parseChannelImportRow(
 		[]string{
 			"blank multiplier", "sk-imported", `[{"url":"https://api.example.com"}]`, "gpt-5",
 			model.AuthTypeAPIKey, "",
-		}, columns, 2, false, false, false, false, false, false, false, true, false, false, false,
-		nil, nil, nil, nil, nil, nil, nil, nil, nil,
+		}, columns, 2,
 	)
 	if skipped || errMessage != "" {
 		t.Fatalf("blank multiplier row rejected: skipped=%v error=%q", skipped, errMessage)
@@ -557,10 +504,9 @@ func TestCSVImportDailyScheduleValidation(t *testing.T) {
 		{"1441", "08:30", "true", false}, {"30", "8:30", "true", false},
 		{"30", "24:00", "true", false}, {"30", "08:30", "invalid", false},
 	} {
-		channel, message, skipped := (newTestServer(&Server{})).parseChannelImportRow(
+		channel, message, skipped := parseChannelImportRow(
 			[]string{"schedule", "sk-test", `[{"url":"https://example.com"}]`, "gpt-5", tc.minutes, tc.start, tc.enabled},
-			columns, 2, true, false, false, false, false, false, false, false, false, false, false,
-			nil, nil, nil, nil, nil, nil, nil, nil, nil,
+			columns, 2,
 		)
 		if skipped == tc.valid {
 			t.Fatalf("row %v: skipped=%v, error=%q", tc, skipped, message)
@@ -638,7 +584,7 @@ func TestAdminAPI_CSVImportModelScopeSources(t *testing.T) {
 			request := newRequest(http.MethodPost, "/admin/channels/import", &body)
 			request.Header.Set("Content-Type", writer.FormDataContentType())
 			importC, importW := newTestContext(t, request)
-			server.HandleImportChannelsCSV(importC)
+			confirmTestMigration(t, server, importC)
 			if importW.Code != http.StatusOK {
 				t.Fatalf("import: status=%d body=%s", importW.Code, importW.Body.String())
 			}
@@ -648,7 +594,7 @@ func TestAdminAPI_CSVImportModelScopeSources(t *testing.T) {
 			if err := json.Unmarshal(importW.Body.Bytes(), &response); err != nil {
 				t.Fatal(err)
 			}
-			if (response.Data.Skipped == 1) != tc.wantSkipped {
+			if (response.Data.Skipped == 1) != (tc.wantSkipped || tc.key == "sk-existing") {
 				t.Fatalf("unexpected summary: %+v", response.Data)
 			}
 			if tc.wantSkipped {
@@ -657,14 +603,14 @@ func TestAdminAPI_CSVImportModelScopeSources(t *testing.T) {
 				}
 				return
 			}
-			if response.Data.Updated != 1 || response.Data.Created != 0 || len(response.Data.Errors) != 0 {
+			if response.Data.Updated+response.Data.Skipped != 1 || response.Data.Created != 0 || len(response.Data.Errors) != 0 {
 				t.Fatalf("unexpected successful summary: %+v", response.Data)
 			}
 			keys, err := server.store.GetAPIKeys(ctx, cfg.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(keys) != 1 || keys[0].ModelScopeAuto != tc.wantAuto {
+			if len(keys) != 1+response.Data.Updated || keys[0].ModelScopeAuto == tc.priorManual || (tc.key == "sk-new" && (len(keys) != 2 || keys[1].ModelScopeAuto != tc.wantAuto)) {
 				t.Fatalf("imported scope source, want %v: %+v", tc.wantAuto, keys)
 			}
 		})
@@ -687,30 +633,9 @@ func TestAdminAPI_CSVImportMissingModelScopeSourcePreservesExisting(t *testing.T
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	exportC, exportW := newTestContext(t, newRequest(http.MethodGet, "/admin/channels/export", nil))
-	server.HandleExportChannelsCSV(exportC)
-	if exportW.Code != http.StatusOK {
-		t.Fatalf("export: status=%d body=%s", exportW.Code, exportW.Body.String())
-	}
-	records, err := csv.NewReader(bytes.NewReader(exportW.Body.Bytes())).ReadAll()
-	if err != nil {
-		t.Fatal(err)
-	}
-	index := slices.Index(records[0], "api_key_model_scope_auto")
-	if index < 0 {
-		t.Fatal("export missing model scope source")
-	}
 	var legacyCSV bytes.Buffer
-	csvWriter := csv.NewWriter(&legacyCSV)
-	for _, record := range records {
-		if err := csvWriter.Write(slices.Delete(record, index, index+1)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	csvWriter.Flush()
-	if err := csvWriter.Error(); err != nil {
-		t.Fatal(err)
-	}
+	legacyCSV.WriteString(`name,api_key,urls,models
+scope source,sk-auto,"[{""url"":""https://example.com""}]",gpt-5`)
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 	part, err := writer.CreateFormFile("file", "legacy-scopes.csv")
@@ -726,7 +651,7 @@ func TestAdminAPI_CSVImportMissingModelScopeSourcePreservesExisting(t *testing.T
 	request := newRequest(http.MethodPost, "/admin/channels/import", &body)
 	request.Header.Set("Content-Type", writer.FormDataContentType())
 	importC, importW := newTestContext(t, request)
-	server.HandleImportChannelsCSV(importC)
+	confirmTestMigration(t, server, importC)
 	if importW.Code != http.StatusOK {
 		t.Fatalf("import: status=%d body=%s", importW.Code, importW.Body.String())
 	}
@@ -736,7 +661,7 @@ func TestAdminAPI_CSVImportMissingModelScopeSourcePreservesExisting(t *testing.T
 	if err := json.Unmarshal(importW.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	if response.Data.Updated != 1 || response.Data.Skipped != 0 || len(response.Data.Errors) != 0 {
+	if response.Data.Updated != 0 || response.Data.Skipped != 1 || len(response.Data.Errors) != 0 {
 		t.Fatalf("unexpected successful summary: %+v", response.Data)
 	}
 	keys, err := server.store.GetAPIKeys(ctx, cfg.ID)
@@ -749,7 +674,7 @@ func TestAdminAPI_CSVImportMissingModelScopeSourcePreservesExisting(t *testing.T
 }
 
 /**
- * @brief CSV 按名称复用分组；旧表头保留既有归属，显式空值清除归属。
+ * @brief CSV 按名称复用分组；旧表头保留既有归属，显式空值也不能覆盖归属。
  * @param t 测试上下文
  */
 func TestCSVChannelGroups(t *testing.T) {
@@ -771,9 +696,9 @@ func TestCSVChannelGroups(t *testing.T) {
 		req := newRequest(http.MethodPost, "/admin/channels/import", &body)
 		req.Header.Set("Content-Type", w.FormDataContentType())
 		c, resp := newTestContext(t, req)
-		s.HandleImportChannelsCSV(c)
+		confirmTestMigration(t, s, c)
 		summary := mustParseAPIResponse[ChannelImportSummary](t, resp.Body.Bytes()).Data
-		if summary.Created+summary.Updated != 1 {
+		if summary.Created+summary.Updated+summary.Skipped != 1 || len(summary.Errors) != 0 {
 			t.Fatal(resp.Body)
 		}
 	}
@@ -786,14 +711,14 @@ func TestCSVChannelGroups(t *testing.T) {
 		t.Fatalf("groups=%+v err=%v", groups, err)
 	}
 	c, w := newTestContext(t, newRequest(http.MethodGet, "/admin/channels/export?group_id=0", nil))
-	s.HandleExportChannelsCSV(c)
-	rows, err := csv.NewReader(w.Body).ReadAll()
-	if err != nil || len(rows) != 2 || rows[1][1] != "three" {
-		t.Fatalf("rows=%v err=%v", rows, err)
+	s.HandleExportChannelsJSON(c)
+	var file migrationFile
+	if json.Unmarshal(w.Body.Bytes(), &file) != nil || len(file.Channels) != 1 || file.Channels[0].Config.Name != "three" {
+		t.Fatal("group filter")
 	}
 	importRow("one", ",group_name", ",")
 	groups, err = s.store.ListChannelGroups(t.Context())
-	if err != nil || len(groups) != 1 || groups[0].ChannelCount != 1 {
+	if err != nil || len(groups) != 1 || groups[0].ChannelCount != 2 {
 		t.Fatalf("groups=%+v err=%v", groups, err)
 	}
 }
@@ -821,7 +746,7 @@ func TestCSVChannelPaste(t *testing.T) {
 		req := newRequest(http.MethodPost, "/admin/channels/import?paste="+format, &body)
 		req.Header.Set("Content-Type", w.FormDataContentType())
 		c, resp := newTestContext(t, req)
-		s.HandleImportChannelsCSV(c)
+		confirmTestMigration(t, s, c)
 		return mustParseAPIResponse[ChannelImportSummary](t, resp.Body.Bytes()).Data
 	}
 	const header = "name,api_key,urls,models\n"
@@ -829,14 +754,14 @@ func TestCSVChannelPaste(t *testing.T) {
 	rows := header + "demo-1,sk-one" + fields + "\n\ndemo-3,bad key" + fields + "\ndemo-4,sk-two" + fields + "\ndemo-5,sk-one" + fields
 	got := paste("keys", rows)
 	want := []channelImportRow{{Line: 1, Status: "created"}, {Line: 3, Status: "invalidKey", Reason: "singleKey"}, {Line: 4, Status: "created"}, {Line: 5, Status: "duplicate", Reason: "duplicateKey"}}
-	if got.Created != 2 || got.Skipped != 2 || !slices.Equal(got.Rows, want) {
+	if got.Created != 2 || got.Skipped != 2 || !reflect.DeepEqual(got.Rows, want) {
 		t.Fatalf("paste: %+v", got)
 	}
 	if retry := paste("keys", rows); retry.Created != 0 || retry.Skipped != 4 {
 		t.Fatalf("retry: %+v", retry)
 	}
 	got = paste("csv", "name,api_key,urls,models,group_name\ndemo-1,sk-replacement"+fields+",other\nbad,row\nDemo,sk-demo"+fields+",Team")
-	if got.Created != 1 || got.Skipped != 2 || got.Rows[0].Status != "duplicate" || got.Rows[0].Reason != "duplicateName" || got.Rows[1].Error == "" || got.Rows[2].Status != "created" {
+	if got.Created != 1 || got.Skipped != 1 || got.Updated != 1 || got.Rows[0].Status != "merge" || got.Rows[0].AddedKeys != 1 || got.Rows[1].Error == "" || got.Rows[2].Status != "create" {
 		t.Fatalf("CSV: %+v", got)
 	}
 	groups, err := s.store.ListChannelGroups(t.Context())

@@ -28,7 +28,8 @@ const commands = {
   'channels move': { required: ['ids', 'group-id'] },
   'channels create': { help: 'Read one channel JSON object from --file. See references/admin-cli.md for the schema.', required: ['file'] },
   'channels import-keys': { required: ['file', 'prefix', 'url', 'models'] },
-  'channels import-csv': { required: ['file'] },
+  'channels import': { help: 'Preview JSON or CSV. Confirm the same file with --revision from the preview.', required: ['file'], optional: ['revision'] },
+  'channels import-csv': { required: ['file'], optional: ['revision'] },
   'channels import-oauth': { required: ['file'], optional: ['provider'], multiFile: true },
   'channels export': { required: ['file'], optional: ['ids'] },
   'groups list': {},
@@ -116,7 +117,7 @@ function keyStatus(row) {
  * @param route 固定 API 路径（可含查询串）
  * @param body 可选 JSON 或上传表单
  * @param method 默认有请求体时用 POST，否则用 GET
- * @return ccLoad 响应信封或 CSV 字节；普通 HTTP 错误携带 status，便于区分认证与网络故障
+ * @return ccLoad 响应信封或迁移 JSON 字节；普通 HTTP 错误携带 status，便于区分认证与网络故障
  */
 async function request(route, body, method = body ? 'POST' : 'GET') {
   const { base, key } = connection;
@@ -132,7 +133,7 @@ async function request(route, body, method = body ? 'POST' : 'GET') {
   const res = await fetch(base.replace(/\/+$/, '') + route, {
     method, headers, body, redirect: 'error', signal: AbortSignal.timeout(180000)
   });
-  if (res.ok && route.startsWith('/admin/channels/export') && res.headers.get('content-type')?.startsWith('text/csv')) {
+  if (res.ok && route.startsWith('/admin/channels/export') && res.headers.get('content-type')?.startsWith('application/json')) {
     return Buffer.from(await res.arrayBuffer());
   }
   const result = await res.json().catch(() => null);
@@ -212,8 +213,10 @@ function keyCSV(opts) {
  */
 async function importCSV(opts, keys) {
   const form = new FormData();
-  form.append('file', new Blob([keys ? keyCSV(opts) : fs.readFileSync(opts.file)]), 'channels.csv');
-  const { data, error } = await request('/admin/channels/import' + (keys ? '?paste=keys' : ''), form);
+  form.append('file', new Blob([keys ? keyCSV(opts) : fs.readFileSync(opts.file)]), keys ? 'channels.csv' : path.basename(opts.file));
+  const route = '/admin/channels/import' + (keys ? '?paste=keys' : '');
+  if (opts.revision) form.append('revision', opts.revision);
+  const { data, error } = await request(route, form);
   const reasons = {
     duplicateName: '渠道名称已存在', duplicateKey: '相同 URL 和 Key 已存在', requiresKey: '需要 API Key',
     singleKey: '每行只能有一个不含空白的 Key 和一个 URL', notCommitted: `批次未提交：${error}`
@@ -483,13 +486,14 @@ async function main() {
       return pick((await request(channels, body)).data, 'id name enabled priority group_id');
     }
     case 'channels import-keys': return importCSV(o, true);
+    case 'channels import':
     case 'channels import-csv': return importCSV(o, false);
     case 'channels import-oauth': return importOAuth(o);
     case 'channels export': {
-      const csv = await request(`${channels}/export${ids ? `?ids=${ids.join(',')}` : ''}`);
-      if (!Buffer.isBuffer(csv)) throw Error('Expected CSV');
-      fs.writeFileSync(o.file, csv, { mode: 0o600, flag: 'wx' });
-      return { file: o.file, bytes: csv.length };
+      const snapshot = await request(`${channels}/export${ids ? `?ids=${ids.join(',')}` : ''}`);
+      if (!Buffer.isBuffer(snapshot)) throw Error('Expected JSON migration file');
+      fs.writeFileSync(o.file, snapshot, { mode: 0o600, flag: 'wx' });
+      return { file: o.file, bytes: snapshot.length };
     }
     case 'channels restore-keys': {
       const results = [];

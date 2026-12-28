@@ -319,16 +319,15 @@ func TestCSVModelPricingImportAndCarry(t *testing.T) {
 	exported := `{"model-a":{"input_price":1.5,"output_price":6}}`
 
 	columns := map[string]int{"name": 0, "api_key": 1, "urls": 2, "models": 3, "model_pricing": 4}
-	parse := func(pricing string, hasColumn bool, existing map[string][]model.ModelEntry) (*model.ChannelWithKeys, string) {
-		channel, message, _ := (newTestServer(&Server{})).parseChannelImportRow(
+	parse := func(pricing string) (*model.ChannelWithKeys, string) {
+		channel, message, _ := parseChannelImportRow(
 			[]string{"priced", "sk-imported", `[{"url":"https://api.example.com"}]`, "model-a,model-b", pricing},
-			columns, 2, false, false, false, false, false, false, false, false, false, false, hasColumn,
-			nil, nil, nil, nil, nil, nil, nil, nil, existing,
+			columns, 2,
 		)
 		return channel, message
 	}
 
-	channel, message := parse(exported, true, nil)
+	channel, message := parse(exported)
 	if message != "" || !channel.Config.ModelEntries[0].Pricing.Equal(price) || channel.Config.ModelEntries[1].Pricing != nil {
 		t.Fatalf("imported pricing: channel=%#v message=%q", channel, message)
 	}
@@ -338,16 +337,23 @@ func TestCSVModelPricingImportAndCarry(t *testing.T) {
 		// 只填缓存价会让输入/输出按 0 计费；后端与编辑器同样要求必填。
 		`{"model-a":{"cache_read_price":0.1}}`,
 	} {
-		if _, message := parse(invalid, true, nil); !strings.Contains(message, "model_pricing") {
+		if _, message := parse(invalid); !strings.Contains(message, "model_pricing") {
 			t.Fatalf("model_pricing %s accepted: %q", invalid, message)
 		}
 	}
 
 	// 旧版 CSV 没有 model_pricing 列：沿用已有同名渠道的模型价格。
-	channel, message = parse("", false, map[string][]model.ModelEntry{"priced": {{Model: "model-b", Pricing: price}}})
-	if message != "" || channel.Config.ModelEntries[0].Pricing != nil || !channel.Config.ModelEntries[1].Pricing.Equal(price) {
-		t.Fatalf("carried pricing: channel=%#v message=%q", channel, message)
+	delete(columns, "model_pricing")
+	channel, message = parse("")
+	if message != "" {
+		t.Fatal(message)
 	}
+	dst := &model.ChannelWithKeys{Config: &model.Config{ModelEntries: []model.ModelEntry{{Model: "model-b", Pricing: price}}}}
+	newMigrationTarget(dst).merge(channel, &channelImportRow{Status: "merge"}, false)
+	if len(dst.Config.ModelEntries) != 2 || !dst.Config.ModelEntries[0].Pricing.Equal(price) || dst.Config.ModelEntries[1].Pricing != nil {
+		t.Fatal("lost target price")
+	}
+
 }
 
 /**
