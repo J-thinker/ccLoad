@@ -138,3 +138,89 @@ test('health requests one ranked window, supports full scope and validates thres
   for (const value of ['1.1', 'NaN', '']) await assert.rejects(run('ccskill_test', 'health', '--below', value), /--below/);
   await assert.rejects(run('ccskill_test', 'health', '--limit', '0'), /Expected integer/);
 });
+
+test('quality compares proxy pairs before paging, keeps missing speed last and excludes raw data', async t => {
+  const run = await cli(t, url => {
+    assert.equal(url.pathname, '/dashboard/stats');
+    assert.equal(url.searchParams.get('model'), 'm');
+    assert.equal(url.searchParams.get('range'), 'last_6h');
+    assert.equal(url.searchParams.has('limit'), false);
+    const base = { model: 'm', success: 8, total: 10, error: 2, last_request_message: 'private', speed_duration_seconds: 2 };
+    return { stats: [
+      { ...base, channel_id: 1 }, { ...base, channel_id: 2, speed_output_tokens: 60 },
+      { ...base, channel_id: 3, speed_output_tokens: 80 }, { ...base, channel_id: 4, total: 1 },
+      { ...base, channel_id: 5, model: 'other' }
+    ] };
+  });
+  const report = await run('ccskill_test', 'quality', '--model', 'm', '--range', 'last_6h', '--min-requests', '5', '--sort', 'speed', '--offset', '1', '--limit', '2');
+  assert.equal(report.total, 3);
+  assert.deepEqual(report.results.map(r => [r.channel_id, r.tokens_per_second, r.success_rate]), [[2, 30, 0.8], [1, null, 0.8]]);
+  assert.ok(!JSON.stringify(report).includes('private'));
+});
+
+test('test-batch bounds requests, preserves ordering and isolates HTTP failures', async t => {
+  let active = 0, peak = 0;
+  const posted = [];
+  const server = createServer(async (req, res) => {
+    if (req.method === 'GET') {
+      const data = [6, 5, 4, 3, 2, 1].map(id => ({ id, enabled: true, test_models: [{ model: 'm' }] }));
+      return res.end(JSON.stringify({ success: true, count: data.length, data }));
+    }
+    const id = Number(req.url.split('/')[3]);
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    assert.equal(body.stream, true);
+    assert.equal(body.content, 'Count to 20');
+    assert.equal(body.max_tokens, 64);
+    assert.equal(body.model, 'm');
+    posted.push(id);
+    peak = Math.max(peak, ++active);
+    await new Promise(resolve => setTimeout(resolve, 40));
+    active--;
+    if (id === 3) {
+      res.statusCode = 503;
+      return res.end(JSON.stringify({ success: false, error: 'private' }));
+    }
+    const data = { success: true, duration_ms: 2500, first_byte_duration_ms: 500, api_response: 'private',
+      usage: { output_tokens: 100, reasoning_tokens: id === 4 ? 5 : 0, secret: 'private' } };
+    res.end(JSON.stringify({ success: true, data }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const env = { HOME: __dirname, CCLOAD_BASE_URL: `http://127.0.0.1:${server.address().port}`, CCLOAD_SKILL_API_KEY: 'ccskill_test' };
+  const args = [require.resolve('../scripts/ccload-admin.js'), 'channels', 'test-batch', '--model', 'm', '--offset', '1', '--limit', '3', '--stream', '--concurrency', '2', '--content', 'Count to 20', '--max-tokens', '64'];
+  await assert.rejects(promisify(execFile)(process.execPath, args, { env }), err => {
+    assert.equal(err.code, 1);
+    assert.ok(!err.stdout.includes('private'));
+    const report = JSON.parse(err.stdout);
+    assert.deepEqual([report.total, report.succeeded, report.failed], [6, 2, 1]);
+    assert.deepEqual(report.results.map(r => [r.channel_id, r.tokens_per_second ?? r.error]), [[2, 50], [3, 'HTTP 503'], [4, 40]]);
+    return true;
+  });
+  assert.deepEqual(posted.sort(), [2, 3, 4]);
+  assert.equal(peak, 2);
+  await assert.rejects(promisify(execFile)(process.execPath, [...args, '--failures-only'], { env }), err => {
+    const report = JSON.parse(err.stdout);
+    assert.equal(report.success_rate, 2 / 3);
+    assert.deepEqual(report.results.map(r => r.channel_id), [3]);
+    assert.equal(posted.length, 6);
+    return true;
+  });
+});
+
+test('test-batch refuses ambiguous scopes and incomplete legacy catalogs before testing', async t => {
+  let reads = 0;
+  const run = await cli(t, url => {
+    assert.equal(url.pathname, '/admin/channels');
+    reads++;
+    return [{ id: 1, enabled: true, model_preview: ['m'] }];
+  }, 1);
+  for (const args of [[], ['--ids', '1', '--channel-id', '2'], ['--model', 'm', '--concurrency', '17'], ['--model', 'm', '--model', 'x'], ['--ids', '1', '--max-tokens', '4097'], ['--model', 'm', '--dry-run', '--failures-only']]) {
+    await assert.rejects(run('ccskill_test', 'test-batch', ...args));
+  }
+  assert.equal(reads, 0);
+  await assert.rejects(run('ccskill_test', 'test-batch', '--model', 'm'), /Incomplete test catalog/);
+  assert.equal(reads, 1);
+});

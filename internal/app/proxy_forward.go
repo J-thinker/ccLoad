@@ -3180,6 +3180,13 @@ func (s *Server) forwardOnceAsyncWithNativeCodexWebsocket(
 	wireAliases upstreamWireAliases,
 	requireFastFallback bool,
 ) (*fwResult, float64, error) {
+	// 同一快照覆盖转换、签名前规则、WS 增量与回放，以及握手失败后的 HTTP 回退。
+	block := s.identityFilter(cfg.ID)
+	if block != nil {
+		hdr = hdr.Clone()
+		block.strip(hdr, false)
+		cfg = block.filterRules(cfg)
+	}
 	clientBody := plan.OriginalBody
 	var compaction *responsesCompactionRequest
 	if plan.ClientProtocol == protocol.Codex {
@@ -3351,6 +3358,7 @@ func (s *Server) forwardOnceAsyncWithNativeCodexWebsocket(
 	if err != nil {
 		return nil, 0, err
 	}
+	block.strip(req.Header, cfg.UsesCodeBuddyOAuth())
 	httpReq := req
 	replayBody := reqCtx.transformPlan.TranslatedBody
 
@@ -3380,6 +3388,7 @@ func (s *Server) forwardOnceAsyncWithNativeCodexWebsocket(
 			scopeCodexAccountIdentityHeaders(wsHeaderSource, namespace)
 		}
 		prepareCodexWebsocketInputHeaders(replayReq.Header, wsHeaderSource, cfg.HeaderRules())
+		block.strip(replayReq.Header, false)
 		incrementalSourceBody := native.incrementalBody
 		// The replay request and the incremental request do not necessarily share
 		// the same body provenance. A retry replay is built from an already
@@ -3399,6 +3408,7 @@ func (s *Server) forwardOnceAsyncWithNativeCodexWebsocket(
 			return nil, 0, errBuild
 		}
 		prepareCodexWebsocketInputHeaders(incrementalReq.Header, wsHeaderSource, cfg.HeaderRules())
+		block.strip(incrementalReq.Header, false)
 		// buildProxyRequest applies body rules and prompt_cache_key; send the
 		// resulting wire body, not the pre-normalized caller input.
 		incrementalBody := stripInjectedCodexOAuthInstructionsForWebsocket(

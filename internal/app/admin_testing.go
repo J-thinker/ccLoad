@@ -924,14 +924,22 @@ func (s *Server) handleChannelTestRequest(c *gin.Context, requireBaseURL bool) {
 		c.Request.Context(), runtimeCfg, keySelection.keyIndex, &testReq,
 		keySelection.updatePersistedCooldown, testResult,
 	)
-	s.persistDetectionLog(c.Request.Context(), detectionLogFromResult(cfg, model.LogSourceManualTest, logModel, channelTestActualModel(testResult, testReq.Model), keySelection, c.ClientIP(), logThinking, testResult))
+	entry := detectionLogFromResult(cfg, model.LogSourceManualTest, logModel, channelTestActualModel(testResult, testReq.Model), keySelection, c.ClientIP(), logThinking, testResult)
+	s.persistDetectionLog(c.Request.Context(), entry)
 	testResult["tested_key_index"] = keySelection.keyIndex
 	testResult["total_keys"] = len(apiKeys)
 
 	if isSkill(c) {
 		safe := gin.H{}
-		for _, field := range []string{"success", "status_code", "duration_ms", "tested_key_index", "total_keys", "cost_usd", "cooldown_action"} {
+		for _, field := range []string{"success", "status_code", "duration_ms", "first_byte_duration_ms", "tested_key_index", "total_keys", "cost_usd", "cooldown_action", "actual_model", "client_protocol", "upstream_protocol"} {
 			safe[field] = testResult[field]
+		}
+		// 仅返回日志归一化后的计数，不透传上游 usage 对象。
+		if entry.InputTokens+entry.OutputTokens+entry.CacheReadInputTokens+entry.CacheCreationInputTokens+entry.ReasoningTokens > 0 {
+			safe["usage"] = gin.H{
+				"input_tokens": entry.InputTokens, "output_tokens": entry.OutputTokens, "reasoning_tokens": entry.ReasoningTokens,
+				"cache_read_input_tokens": entry.CacheReadInputTokens, "cache_creation_input_tokens": entry.CacheCreationInputTokens,
+			}
 		}
 		RespondJSON(c, 200, safe)
 		return

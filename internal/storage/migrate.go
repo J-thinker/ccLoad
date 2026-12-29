@@ -635,6 +635,7 @@ func initDefaultSettings(ctx context.Context, db *sql.DB, dialect Dialect) error
 		{config.CodexMap429To503SettingKey, "false", "bool", "所有上游候选均失败时，将返回给官方 Codex 客户端的最终 429 映射为 503，使其按 5xx 重试", "false"},
 		{"global_cooldown_detection_rules", "{}", "json", "未配置渠道专属规则时继承的全局冷却探测规则", "{}"},
 		{"model_multimodal_fallback", "{}", "json", "多模态请求(含图片/文件等非文本内容)自动改用回退模型，JSON对象格式 {\"文本模型\":\"回退模型\"}", "{}"},
+		{"client_identity_protection", "{}", "json", "出站客户端身份保护（默认开启，按渠道 ID 配置例外，保存后立即生效）", "{}"},
 		{"privacy_redaction", "{}", "json", "隐私脱敏配置（默认关闭，保存后立即生效）", "{}"},
 		{config.PrivacyPlaceholderKeySettingKey, hex.EncodeToString(privacyKey[:]), "string", "脱敏占位符密钥（首次建库自动生成，仅供程序内部使用）", ""},
 		{"reasoning_auto", `{ "enabled": false, "decision_model": "", "business_models": [], "timeout_ms": 2000 }`, "json", "动态思考等级配置（保存后立即生效）", `{ "enabled": false, "decision_model": "", "business_models": [], "timeout_ms": 2000 }`},

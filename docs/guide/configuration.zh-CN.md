@@ -66,7 +66,7 @@ export CCLOAD_ENABLE_SQLITE_REPLICA=1
 
 ## Web 管理配置（数据库存储，保存后自动重启）
 
-这些配置存在数据库中，在 Web 界面 `/web/settings.html` 修改。保存会先写库，随后约 2 秒自动重启进程——重启本身就是生效机制，进行中的请求会先跑完再退出。`model_multimodal_fallback`、`model_custom_pricing`、`reasoning_auto`（动态思考等级）和 `privacy_redaction`（隐私脱敏）热重载——保存的内容只含这几项时原子替换内存快照、无需重启；同时保存了其他设置则仍会重启：
+这些配置存在数据库中，在 Web 界面 `/web/settings.html` 修改。保存会先写库，随后约 2 秒自动重启进程——重启本身就是生效机制，进行中的请求会先跑完再退出。`model_multimodal_fallback`、`model_custom_pricing`、`reasoning_auto`（动态思考等级）、`client_identity_protection` 和 `privacy_redaction`（隐私脱敏）热重载——保存的内容只含这几项时原子替换内存快照、无需重启；同时保存了其他设置则仍会重启：
 
 | 配置项 | 默认值 | 说明 |
 |--------|--------|------|
@@ -118,6 +118,7 @@ export CCLOAD_ENABLE_SQLITE_REPLICA=1
 | `model_fuzzy_match` | `false` | 模型名精确匹配未命中时，回退到子串匹配 + 版本排序 |
 | `model_custom_pricing` | `{}` | JSON 对象，覆盖模型价格（单位：美元/百万 Token）；优先级高于 models.dev 目录和内嵌定价 |
 | `reasoning_auto` | `{"enabled":false,…,"timeout_ms":2000}` | 动态思考等级：`enabled`、`decision_model`（按模型选择启用的 System One 渠道并故障转移）、`business_models`（精确基名，空名单不启用）、`timeout_ms`（100–10000）；保存后立即生效，见[使用指南](usage.zh-CN.md#动态思考等级) |
+| `client_identity_protection` | `{}` | 默认开启，独立于正文脱敏。向 `POST /admin/settings/batch` 发送 `{"client_identity_protection":"{\"channels\":{\"42\":[\"X-Real-IP\"]}}"}`，仅允许渠道 42 透传该头（提供商仍可丢弃）。值为 JSON 字符串；`{}` 恢复默认，`{"enabled":false}` 全局关闭，`{"enabled":false,"channels":{"42":[]}}` 仅强制保护渠道 42。保存立即生效。过滤已知 IP、代理、Cookie、来源、SSO、地域和追踪头，包括同名渠道规则；不会清理正文、会话或本地日志。客户端查询串的常见凭据始终剔除，渠道 Exact URL 参数保留。 |
 | `privacy_redaction` | `{}` | 隐私脱敏规则（默认关闭）；建议在设置页「隐私脱敏」弹窗中编辑，保存后立即生效，见[使用指南](usage.zh-CN.md#隐私脱敏) |
 | `responses_ws_max_connections` | `128` | 下游 Responses WebSocket 全局最大并发连接数；`0` 使用内建默认值 |
 | `responses_ws_max_connections_per_token` | `64` | 单个认证 Token 的下游 Responses WebSocket 最大并发连接数；`0` 使用内建默认值 |

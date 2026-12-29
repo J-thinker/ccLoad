@@ -175,9 +175,12 @@ func TestSkillKeyPermissions(t *testing.T) {
 	if out := request(first, "GET", "/admin/channels/1/keys", "", 200); !strings.Contains(out, "sk-***a1b") {
 		t.Fatal(out)
 	}
+	if out := request(first, "GET", "/admin/channels?view=test-targets&model=gpt-4", "", 200); !strings.Contains(out, `"test_models"`) || strings.Contains(out, upstream.URL) || strings.Contains(out, `"pricing"`) {
+		t.Fatal("invalid test catalog projection")
+	}
 	for _, extra := range []string{"", `,"key_index":1`} {
 		out := request(first, "POST", "/admin/channels/1/test", `{"model":"gpt-4","client_protocol":"openai"`+extra+`}`, 200)
-		if !strings.Contains(out, `"tested_key_index"`) || strings.Contains(out, `"success":false`) {
+		if !strings.Contains(out, `"tested_key_index"`) || !strings.Contains(out, `"output_tokens":1`) || strings.Contains(out, `"success":false`) {
 			t.Fatal(out)
 		}
 	}

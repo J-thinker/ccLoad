@@ -64,7 +64,7 @@ export CCLOAD_ENABLE_SQLITE_REPLICA=1
 
 ## Web Admin Configuration (Database-backed, Auto Restart)
 
-These settings live in the database and are managed from `/web/settings.html`. Saving a change writes it to the database and restarts the process about two seconds later; the restart is what applies the new value, so in-flight requests finish first. `model_multimodal_fallback`, `model_custom_pricing`, `reasoning_auto` (dynamic reasoning effort) and `privacy_redaction` (privacy redaction) are hot-reloaded — when a save contains only these, their in-memory snapshots are swapped atomically without a restart; saving any other setting alongside them still restarts:
+These settings live in the database and are managed from `/web/settings.html`. Saving a change writes it to the database and restarts the process about two seconds later; the restart is what applies the new value, so in-flight requests finish first. `model_multimodal_fallback`, `model_custom_pricing`, `reasoning_auto` (dynamic reasoning effort), `client_identity_protection` and `privacy_redaction` (privacy redaction) are hot-reloaded — when a save contains only these, their in-memory snapshots are swapped atomically without a restart; saving any other setting alongside them still restarts:
 
 | Setting | Default | Description |
 |---------|---------|-------------|
@@ -116,6 +116,7 @@ These settings live in the database and are managed from `/web/settings.html`. S
 | `model_fuzzy_match` | `false` | When an exact model name misses, fall back to substring matching plus version sorting |
 | `model_custom_pricing` | `{}` | JSON object overriding model prices (USD per million tokens); takes precedence over the models.dev catalog and the embedded pricing |
 | `reasoning_auto` | `{"enabled":false,…,"timeout_ms":2000}` | Dynamic reasoning effort: `enabled`, `decision_model` (routed across enabled System One channels with failover), `business_models` (exact base names; an empty list enables nothing), `timeout_ms` (100–10000); applied immediately on save, see the [usage guide](usage.md#dynamic-reasoning-effort) |
+| `client_identity_protection` | `{}` | On by default, independent of body redaction. Send `{"client_identity_protection":"{\"channels\":{\"42\":[\"X-Real-IP\"]}}"}` to `POST /admin/settings/batch` to permit this header only on channel 42 (provider rules still apply). The value is a JSON string: `{}` restores defaults, `{"enabled":false}` disables globally, and `{"enabled":false,"channels":{"42":[]}}` forces protection only on channel 42. Changes take effect immediately. Filters known IP, proxy, cookie, source, SSO, location and trace headers, including matching channel rules. Does not sanitize bodies, sessions or local logs. Common client query credentials are always stripped; Exact URL parameters are preserved. |
 | `privacy_redaction` | `{}` | Privacy redaction rules (off by default); edit them in the Settings "Privacy redaction" dialog; applied immediately on save, see the [usage guide](usage.md#privacy-redaction) |
 | `responses_ws_max_connections` | `128` | Max concurrent downstream Responses WebSocket connections across the process; `0` uses the built-in default |
 | `responses_ws_max_connections_per_token` | `64` | Max concurrent downstream Responses WebSocket connections per auth token; `0` uses the built-in default |

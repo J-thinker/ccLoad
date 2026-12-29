@@ -768,10 +768,13 @@ func buildUpstreamURL(baseURL string, requestPath, rawQuery string) string {
 	// 请求查询参数必须与 Exact URL 自带的查询串合并，不能在已序列化 URL 后再拼第二个 '?'。
 	// ParseQuery 会在返回错误时保留其余合法参数。丢弃坏片段，不能让畸形转义绕过 key 剔除。
 	requestQuery, _ := neturl.ParseQuery(rawQuery)
-	// 移除客户端的 Gemini key 参数，避免把下游凭证泄露到上游；Exact URL 自带参数不受影响。
-	requestQuery.Del("key")
+	// 下游凭据和认证头一样不允许透传，即使关闭身份保护。仅过滤合并前的客户端参数。
 	mergedQuery := parsed.Query()
 	for key, values := range requestQuery {
+		switch strings.ToLower(key) {
+		case "key", "api_key", "api-key", "apikey", "x-api-key", "x-goog-api-key", "access_token", "access-token", "accesstoken", "token", "refresh_token", "id_token", "authorization", "client_secret":
+			continue
+		}
 		mergedQuery[key] = append(mergedQuery[key], values...)
 	}
 	parsed.RawQuery = mergedQuery.Encode()

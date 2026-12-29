@@ -7,6 +7,11 @@ const { parseArgs } = require('node:util');
 const { setTimeout: sleep } = require('node:timers/promises');
 
 /**
+ * @brief 帮助和参数解析共用无值开关集合。
+ */
+const booleanOptions = new Set(['all', 'dry-run', 'stream', 'failures-only']);
+
+/**
  * @brief 每个命令只接受列出的选项，防止拼错筛选条件后误操作。
  */
 const commands = {
@@ -19,7 +24,9 @@ const commands = {
   'channels keys': { id: true, help: 'Use ID or --all with --last 30m|1h|7d.', optional: ['last', 'all', 'limit', 'offset'] },
   'channels append-keys': { id: true, required: ['file'] },
   'channels usage': { id: true },
-  'channels test': { id: true, required: ['model'], optional: ['protocol', 'key-index'] },
+  'channels test': { id: true, required: ['model'], optional: ['protocol', 'key-index', 'stream', 'content', 'max-tokens'] },
+  'channels test-batch': { help: 'Use --channel-id N or --ids N,N and/or --model NAME. Enabled rows only. Preview with --dry-run; --limit bounds actual requests. Default concurrency 5 (1–16). Use --stream for first-byte timing. --failures-only filters output, not requests. Live tests may incur cost and cooldowns.', optional: ['channel-id', 'ids', 'model', 'group-id', 'protocol', 'key-index', 'stream', 'content', 'max-tokens', 'concurrency', 'limit', 'offset', 'dry-run', 'failures-only'] },
+  'channels quality': { help: 'Proxy traffic only, last_24h, 20 rows. --sort failures|success|first-byte|duration|speed|requests (latency ascending, others descending).', optional: ['channel-id', 'model', 'range', 'min-requests', 'sort', 'limit', 'offset'] },
   'channels enable': { required: ['ids'] },
   'channels disable': { required: ['ids'] },
   'channels priority': { required: ['ids', 'value'] },
@@ -49,7 +56,7 @@ function usage(cmd) {
   if (cmd === 'channels keys') return 'channels keys ID | channels keys (ID | --all) --last DURATION [--limit N] [--offset N]';
   const { id, required = [], optional = [], multiFile } = commands[cmd];
   return [cmd, ...(id ? ['ID'] : []), ...required.map(k => `--${k} VALUE`),
-    ...(multiFile ? ['[--file VALUE ...]'] : []), ...optional.map(k => ['all', 'dry-run'].includes(k) ? `[--${k}]` : `[--${k} VALUE]`)].join(' ');
+    ...(multiFile ? ['[--file VALUE ...]'] : []), ...optional.map(k => booleanOptions.has(k) ? `[--${k}]` : `[--${k} VALUE]`)].join(' ');
 }
 
 /**
@@ -563,6 +570,136 @@ async function addChannels(opts) {
 }
 
 /**
+ * @brief 单测与批测共用短探测默认值；显式放大输出预算时限制意外开销。
+ * @param o 命令选项
+ * @return 发给测试接口的内容和最大输出 Token 数
+ */
+function testPrompt(o) {
+  const content = o.content ?? 'Reply OK';
+  const max = integer(o['max-tokens'] ?? '32', 1);
+  if (!content.trim() || max > 4096) throw Error('Expected non-empty --content and --max-tokens 1–4096');
+  return { content, max_tokens: max };
+}
+
+/**
+ * @brief 提取测试数值；速度与前端 calculateTokenSpeed 一致，不将缺失的用量视为零。
+ * @param data 单次测试结果
+ * @return 测试摘要
+ */
+function testMetrics(data) {
+  const result = pick(data, 'success status_code actual_model client_protocol upstream_protocol first_byte_duration_ms duration_ms tested_key_index cost_usd cooldown_action');
+  const usage = data.usage || {};
+  Object.assign(result, pick(usage, 'input_tokens output_tokens reasoning_tokens cache_read_input_tokens cache_creation_input_tokens'));
+  const first = data.first_byte_duration_ms;
+  let duration = data.duration_ms;
+  if (!(usage.reasoning_tokens > 0) && first > 0 && first <= 3000 && duration - first >= 1000) duration -= first;
+  result.tokens_per_second = duration > 0 && usage.output_tokens > 0 ? Number((1000 * usage.output_tokens / duration).toFixed(1)) : null;
+  return result;
+}
+
+/**
+ * @brief 从完整目录展开指定渠道或模型，按稳定顺序分页后才发送探测请求。
+ * @param o 已解析的选项
+ * @param ids 限定的渠道编号，未指定时按模型跨渠道
+ * @return 计划或逐目标结果及失败计数
+ * @note 实测可能产生费用、检测日志和冷却；不重试失败，部分失败退出 1。
+ */
+async function batchTest(o, ids) {
+  if (o['channel-id'] && ids) throw Error('Use --channel-id or --ids, not both');
+  if (o['channel-id']) ids = [integer(o['channel-id'], 1)];
+  if (!ids && !o.model) throw Error('Specify --channel-id, --ids or --model');
+  if (o.model === '*' || (o.model !== undefined && !o.model.trim())) throw Error('Expected a concrete --model');
+  if (o['dry-run'] && o['failures-only']) throw Error('Use --failures-only only for live tests');
+  const prompt = testPrompt(o);
+  const concurrency = integer(o.concurrency ?? '5', 1);
+  if (concurrency > 16) throw Error('Maximum concurrency is 16');
+  const protocol = o.protocol ?? 'openai';
+  if (!['openai', 'anthropic', 'gemini', 'codex'].includes(protocol)) throw Error('Invalid --protocol');
+  const keyIndex = o['key-index'] === undefined ? undefined : integer(o['key-index']);
+  if (keyIndex !== undefined && ids?.length !== 1) throw Error('--key-index requires one channel');
+  const query = new URLSearchParams({ view: 'test-targets', status: 'enabled' });
+  if (ids) query.set('test_ids', ids.join(','));
+  if (o.model) query.set('model', o.model);
+  if (o['group-id'] !== undefined) query.set('group_id', o['group-id']);
+  const { data, count } = await request(`/admin/channels?${query}`);
+  if (!Array.isArray(data) || count !== data.length || data.some(c => !Array.isArray(c.test_models))) {
+    throw Error('Incomplete test catalog; check backend support for test-targets');
+  }
+  const selected = new Set(ids);
+  const targets = [];
+  for (const c of data.sort((a, b) => a.id - b.id)) {
+    if (!c.enabled || (ids && !selected.has(c.id))) continue;
+    for (const m of c.test_models) {
+      if (m.disabled || m.model === '*' || (o.model && m.model !== o.model)) continue;
+      targets.push({ channel_id: c.id, channel_name: c.name, model: m.model, redirect_model: m.redirect_model || m.model,
+        client_protocol: c.auth_type === 'system_one' ? undefined : protocol });
+    }
+  }
+  const matched = new Set(targets.map(t => t.channel_id));
+  const offset = Number(o.offset ?? 0);
+  const results = targets.slice(offset, offset + Number(o.limit ?? targets.length));
+  const report = { total: targets.length, offset, selected: results.length, dry_run: !!o['dry-run'],
+    unmatched_ids: ids?.filter(id => !matched.has(id)), results };
+  if (!results.length) throw Error(`No enabled test targets at this offset (total: ${targets.length})`);
+  if (o['dry-run']) return report;
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(concurrency, results.length) }, async () => {
+    while (next < results.length) {
+      const row = results[next++];
+      try {
+        const { data } = await request(`/admin/channels/${row.channel_id}/test`, {
+          ...pick(row, 'model redirect_model client_protocol'), ...prompt,
+          stream: !!o.stream && !!row.client_protocol, key_index: keyIndex
+        });
+        if (typeof data?.success !== 'boolean') throw Error('Invalid test response');
+        Object.assign(row, testMetrics(data));
+        if (!row.success) row.error = ['model unavailable', 'credential unavailable'].includes(data.error) ? data.error : 'test_failed';
+      } catch (err) {
+        row.success = false;
+        row.error = err.status ? `HTTP ${err.status}` : 'request_failed';
+      }
+    }
+  }));
+  report.failed = results.filter(r => !r.success).length;
+  report.succeeded = results.length - report.failed;
+  report.success_rate = report.succeeded / results.length;
+  if (o['failures-only']) report.results = results.filter(r => !r.success);
+  if (report.failed) process.exitCode = 1;
+  return report;
+}
+
+/**
+ * @brief 比较代理流量的渠道×模型质量；先过滤排序，再截取，缺少时延或速度样本排末尾。
+ * @param o 筛选和排序选项
+ * @param query 统计窗口的渠道和模型过滤条件
+ * @param range 时间范围
+ * @return 总匹配数与当前页质量明细，不混入手动测试
+ */
+async function qualityReport(o, query, range) {
+  const sort = o.sort ?? 'failures';
+  if (!['failures', 'success', 'first-byte', 'duration', 'speed', 'requests'].includes(sort)) throw Error('Invalid --sort');
+  const minimum = integer(o['min-requests'] ?? '1', 1);
+  if (o.model !== undefined && !o.model.trim()) throw Error('Invalid --model');
+  query.delete('limit');
+  query.delete('offset');
+  query.set('range', range);
+  const { data } = await request(`/dashboard/stats?${query}`);
+  const rows = [];
+  for (const s of data.stats || []) {
+    if (s.total < minimum || (o.model && s.model !== o.model) || (o['channel-id'] && s.channel_id !== Number(o['channel-id']))) continue;
+    const row = pick(s, 'channel_id channel_name model total success error first_byte_count duration_count avg_first_byte_time_seconds avg_duration_seconds total_input_tokens total_output_tokens total_cache_read_input_tokens total_cache_creation_input_tokens total_cost effective_cost');
+    row.success_rate = s.success / s.total;
+    row.tokens_per_second = s.speed_duration_seconds > 0 && s.speed_output_tokens > 0 ? Number((s.speed_output_tokens / s.speed_duration_seconds).toFixed(1)) : null;
+    rows.push(row);
+  }
+  const score = r => ({ failures: -r.error, success: -r.success_rate, 'first-byte': r.avg_first_byte_time_seconds,
+    duration: r.avg_duration_seconds, speed: r.tokens_per_second == null ? Infinity : -r.tokens_per_second, requests: -r.total })[sort] ?? Infinity;
+  rows.sort((a, b) => score(a) - score(b) || b.total - a.total || a.channel_id - b.channel_id || a.model.localeCompare(b.model));
+  const offset = Number(o.offset ?? 0);
+  return { range, log_source: 'proxy', sort, total: rows.length, offset, results: rows.slice(offset, offset + Number(o.limit ?? 20)) };
+}
+
+/**
  * @brief 校验每个命令的选项、目标范围和必填参数后再请求服务。
  * @return 可序列化的命令结果；帮助模式不返回结果
  * @note whoami 验证失败时设置非零退出码，只输出固定诊断和 HTTP 状态，不回显凭据或响应正文
@@ -586,10 +723,10 @@ async function main() {
   const { required = [], optional = [], id: needsID, multiFile } = commands[cmd];
   const options = {};
   for (const name of [...required, ...optional]) {
-    options[name] = { type: ['all', 'dry-run'].includes(name) ? 'boolean' : 'string', multiple: !!multiFile && name === 'file' };
+    options[name] = { type: booleanOptions.has(name) ? 'boolean' : 'string', multiple: !!multiFile && name === 'file' };
   }
   const { values: o, positionals, tokens } = parseArgs({ args, options, allowPositionals: true, tokens: true });
-  if ((o.last !== undefined || ['channels add', 'channels match'].includes(cmd)) &&
+  if ((o.last !== undefined || ['channels add', 'channels match', 'channels test-batch', 'channels quality'].includes(cmd)) &&
       tokens.filter(t => t.kind === 'option').length !== Object.keys(o).length) {
     throw Error('Duplicate option');
   }
@@ -693,12 +830,15 @@ async function main() {
       return (await request(`${channels}/${id}/keys`, { api_keys: keys })).data;
     }
     case 'channels usage': return (await request(`${channels}/${id}/oauth-usage`, {})).data;
+    case 'channels quality': return qualityReport(o, query, range);
+    case 'channels test-batch': return batchTest(o, ids);
     case 'channels test': {
-      const body = { model: o.model, client_protocol: o.protocol === 'system_one' ? undefined : o.protocol || 'openai', content: 'Reply OK', max_tokens: 32 };
+      const body = { model: o.model, client_protocol: o.protocol === 'system_one' ? undefined : o.protocol || 'openai', ...testPrompt(o) };
+      if (o.stream) body.stream = true;
       if (o['key-index'] !== undefined) body.key_index = integer(o['key-index']);
       const { data } = await request(`${channels}/${id}/test`, body);
       if (!data.success) process.exitCode = 1;
-      return pick(data, 'success status_code actual_model client_protocol upstream_protocol duration_ms tested_key_index cost_usd cooldown_action error message');
+      return { ...testMetrics(data), ...pick(data, 'message') };
     }
     case 'channels add': return addChannels(o);
     case 'channels match': {

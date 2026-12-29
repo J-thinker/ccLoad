@@ -189,6 +189,7 @@ type Server struct {
 	modelPricingUpdateMu       sync.Mutex
 	settingsUpdateMu           sync.Mutex
 	// 动态思考等级与隐私配置整份替换发布，代理路径每次读取当前快照。
+	identityPolicy         atomic.Pointer[identityPolicy] ///< 每次渠道尝试独立读取的身份保护快照。
 	privacyPolicy          atomic.Pointer[privacy.Policy]
 	privacyEngine          *privacy.Engine
 	privacyStats           privacyStats
@@ -435,6 +436,7 @@ func newProxyServer(configService *ConfigService, runtimeCfg serverRuntimeConfig
 	s.zaiStart.policy = util.NewCooldownPolicy(runtimeCfg.Cooldown)
 	s.reasoningAuto.Store(runtimeCfg.ReasoningAuto)
 	s.privacyPolicy.Store(runtimeCfg.PrivacyPolicy)
+	s.identityPolicy.Store(runtimeCfg.IdentityPolicy)
 	privacyEngine, err := privacy.NewEngineWithKey(configService.GetString(config.PrivacyPlaceholderKeySettingKey, ""))
 	if err != nil {
 		log.Fatalf("[FATAL] 无效的 %s: %v", config.PrivacyPlaceholderKeySettingKey, err)
@@ -757,6 +759,7 @@ type serverRuntimeConfig struct {
 	MultimodalFallbackModels     map[string]string
 	Cooldown                     util.CooldownSettings
 	ReasoningAuto                *model.ReasoningAutoConfig ///< 初始动态思考策略。
+	IdentityPolicy               *identityPolicy            ///< 出站身份保护策略。
 	PrivacyPolicy                *privacy.Policy            ///< 当前实例独立的脱敏策略与检测缓存。
 }
 
@@ -890,6 +893,10 @@ func loadServerRuntimeConfig(cs *ConfigService) serverRuntimeConfig {
 	if err != nil {
 		log.Fatalf("[FATAL] 无效的 reasoning_auto: %v", err)
 	}
+	identity, err := parseIdentityPolicy(cs.GetString(identitySettingKey, "{}"))
+	if err != nil {
+		log.Fatalf("[FATAL] 无效的 %s: %v", identitySettingKey, err)
+	}
 	privacyPolicy, err := parsePrivacyPolicy(cs.GetString(privacySettingKey, "{}"))
 	if err != nil {
 		log.Fatalf("[FATAL] 无效的 privacy_redaction: %v", err)
@@ -915,6 +922,7 @@ func loadServerRuntimeConfig(cs *ConfigService) serverRuntimeConfig {
 		Cooldown:                     loadCooldownSettings(cs),
 		ReasoningAuto:                &reasoningAuto,
 		PrivacyPolicy:                privacyPolicy,
+		IdentityPolicy:               identity,
 	}
 }
 

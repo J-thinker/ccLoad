@@ -2,6 +2,8 @@
 
 修改遮蔽、还原、拦截或相关统计时读取。路径相对仓库根目录；省略目录的 app 文件位于 `internal/app/`。令牌模式、字典存储和计时见 [runtime-storage.md](runtime-storage.md#隐私脱敏)。
 
+- `client_identity_protection` 是独立热更新的出站策略，缺省开启。`proxy_request_privacy.go` 按本次目标渠道 ID 取快照，`channels` 中列出的渠道强制开启，只豁免数组里的精确头名（大小写不敏感）。`forwardOnceAsyncWithNativeCodexWebsocket` 在转换前过滤副本和渠道规则，重建及 WS 补头后再检查，HTTP 回退复用同一策略。不得修改原始入站头、共享配置或提供商自产认证和指纹；新增签名/重建路径也必须使用过滤后的规则。`buildUpstreamURL` 始终在合并前过滤客户端查询凭据，不过滤渠道 Exact URL 自带参数。正文、会话和本地日志不在这项策略范围内。
+
 - `privacy_redaction.block_kinds` 默认空，只能选当前已启用检测会产生的类型：已启用类别的内置类型、词表非空时的 `WORD` 及已声明的自定义类型，其余拒绝保存（`Config.covers` 与 `NewPolicy` 共用）。按命中类型判断，跳过已保护占位符和允许名单，重叠消解前检查所有候选，工具字段和嵌套 JSON 同样处理。命中返回 `privacy.ErrBlocked`，阻止此次外发，不重试、不冷却；入口与尝试期拒绝统一走 `rejectPrivacyRequest`，返回 400 JSON 错误（Anthropic 客户端为官方错误体），并写一条不带渠道的 `local:` 代理日志（含扫描耗时），不计入渠道成功率与健康度。预览返回 `blocked` 及按命中顺序去重的 `blocked_kinds`，遮蔽结果只列最终替换项。令牌模式和计时见[运行与存储](runtime-storage.md#隐私脱敏)。
 - 配置拦截时，`RequestSession` 在本次请求内暂存新映射。HTTP（含 ZAI）及原生 WS 取得容量后、Cursor 调用 SDK 前执行 `CommitMappings`。自动判档按尝试派生会话，只提交判档正文引用的映射；被拦截时终止判档，业务按原有逻辑降级。已外发的映射不因后续尝试被拦而撤销。并发请求以不同类型为同一原值提交时，后提交的占位符作为别名并入已有条目，两者都可还原并随条目一起淘汰。
 - 正文 Authorization、Cookie、Set-Cookie 及 curl 引号头参数（含 `-H"…"` 无空格写法）按凭据值遮蔽。Basic/Bearer 等方案值须符合 RFC 7235 token68，`YOUR_API_KEY`、`your-api-key-here` 一类文档占位名不视为凭据。短值连同方案或键名、Digest 连同签名参数一起遮蔽，避免把裸短值加入已知值索引。

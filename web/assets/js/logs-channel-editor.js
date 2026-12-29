@@ -31,6 +31,7 @@
 
   const CHANNEL_EDITOR_SCRIPTS = [
     '/web/assets/js/channels-state.js',
+    '/web/assets/js/channels-groups.js',
     '/web/assets/js/channels-zai.js',
     '/web/assets/js/channels-render.js',
     '/web/assets/js/channels-codex-auth.js',
@@ -265,6 +266,11 @@
     }
   }
 
+  /**
+   * @brief 每次打开前刷新分组选项，再由编辑器回填渠道当前分组。
+   * @param channelId 要编辑的渠道 ID
+   * @return 编辑器打开流程结束时完成的 Promise；无效 ID 不打开弹窗
+   */
   async function openLogChannelEditor(channelId) {
     const numericID = Number(channelId);
     if (!Number.isFinite(numericID) || numericID <= 0) {
@@ -273,6 +279,7 @@
 
     try {
       await ensureLogChannelEditorReady();
+      await loadChannelGroups();
       await editChannel(Math.trunc(numericID));
     } catch (error) {
       console.error('Failed to open log channel editor', error);

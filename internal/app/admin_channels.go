@@ -226,6 +226,14 @@ func (s *Server) respondChannelList(c *gin.Context, health *channelHealthQuery) 
 	// 这里只负责按所有筛选条件返回当前页，避免列表数据与下拉选项耦合。
 	cfgs = applyChannelListFilters(cfgs, c, cooldowns, now, allAPIKeys)
 
+	testTargets := health == nil && c.Query("view") == "test-targets"
+	if testTargets && c.Query("test_ids") != "" {
+		ids := make(map[string]bool)
+		for id := range strings.SplitSeq(c.Query("test_ids"), ",") {
+			ids[id] = true
+		}
+		cfgs = filterConfigs(cfgs, func(cfg *model.Config) bool { return ids[strconv.FormatInt(cfg.ID, 10)] })
+	}
 	hasPagination := c.Query("limit") != "" || c.Query("offset") != ""
 
 	totalCount := len(cfgs)
@@ -244,6 +252,23 @@ func (s *Server) respondChannelList(c *gin.Context, health *channelHealthQuery) 
 		if hasPagination {
 			cfgs = paginateChannels(cfgs, c)
 		}
+	}
+
+	if testTargets {
+		// 仅投影测试定位信息；不展开凭据、地址、价格和管理账户。
+		rows := make([]gin.H, 0, len(cfgs))
+		requested := c.Query("model")
+		for _, cfg := range cfgs {
+			models := make([]gin.H, 0)
+			for _, entry := range cfg.ModelEntries {
+				if requested == "" || entry.Model == requested {
+					models = append(models, gin.H{"model": entry.Model, "redirect_model": entry.RedirectModel, "disabled": entry.Disabled})
+				}
+			}
+			rows = append(rows, gin.H{"id": cfg.ID, "name": cfg.Name, "auth_type": cfg.GetAuthType(), "enabled": cfg.Enabled, "test_models": models})
+		}
+		RespondPaginated(c, http.StatusOK, rows, totalCount)
+		return
 	}
 
 	ectx := &channelEnrichmentContext{

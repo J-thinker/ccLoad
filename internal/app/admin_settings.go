@@ -134,6 +134,7 @@ var hotReloadedSettingKeys = map[string]bool{
 	modelCustomPricingSettingKey:      true,
 	reasoningAutoSettingKey:           true,
 	privacySettingKey:                 true,
+	identitySettingKey:                true,
 }
 
 func settingsRequireRestart(updates map[string]string) bool {
@@ -179,6 +180,14 @@ func (s *Server) commitSettingUpdates(updates map[string]string, persist func() 
 		reasoningAuto = &parsed
 	}
 
+	var identity *identityPolicy
+	if value, ok := updates[identitySettingKey]; ok {
+		parsed, err := parseIdentityPolicy(value)
+		if err != nil {
+			return false, fmt.Errorf("parse identity protection: %w", err)
+		}
+		identity = parsed
+	}
 	var privacyPolicy *privacy.Policy
 	if value, ok := updates[privacySettingKey]; ok {
 		parsed, err := parsePrivacyPolicy(value)
@@ -201,6 +210,9 @@ func (s *Server) commitSettingUpdates(updates map[string]string, persist func() 
 	}
 	if reasoningAuto != nil {
 		s.reasoningAuto.Store(reasoningAuto)
+	}
+	if identity != nil {
+		s.identityPolicy.Store(identity)
 	}
 	if privacyPolicy != nil {
 		s.privacyPolicy.Store(privacyPolicy)
@@ -484,6 +496,9 @@ func validateSettingValue(key, valueType, value string) error {
 
 	case "json":
 		switch key {
+		case identitySettingKey:
+			_, err := parseIdentityPolicy(value)
+			return err
 		case privacySettingKey:
 			_, err := privacy.ParseConfig(value)
 			return err

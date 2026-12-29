@@ -8493,6 +8493,11 @@ func TestNativeCodexWebsocketRejectedHandshakeFallsBackToSameChannelHTTP(t *test
 	longInputID := strings.Repeat("fallback-item-", 8)
 	longCollisionID := strings.Repeat("a", codexInputItemIDLimit-2)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, name := range []string{"X-Forwarded-For", "Cookie", "Baggage", "X-Real-IP"} {
+			if r.Header.Get(name) != "" {
+				t.Errorf("%s leaked %s", r.Method, name)
+			}
+		}
 		if r.UserAgent() != clientUserAgent || r.Header.Get("Originator") != "codex_exec" || r.Header.Values("Version") != nil {
 			t.Errorf("%s changed codex exec identity: User-Agent=%q Originator=%q Version=%q", r.Method, r.UserAgent(), r.Header.Get("Originator"), r.Header.Values("Version"))
 		}
@@ -8586,7 +8591,8 @@ func TestNativeCodexWebsocketRejectedHandshakeFallsBackToSameChannelHTTP(t *test
 	defer upstream.Close()
 
 	env := setupProxyTestEnv(t, []testChannel{{
-		name: "same-channel-fallback", upstreamProtocol: "codex", websockets: true,
+		customRequestRules: &model.CustomRequestRules{Headers: []model.CustomHeaderRule{{Name: "X-Real-IP", Action: model.RuleActionOverride, Value: "203.0.113.5"}}},
+		name:               "same-channel-fallback", upstreamProtocol: "codex", websockets: true,
 		models: "gpt-test", priority: 100, authType: model.AuthTypeCodexOAuth,
 		oauthCredential: codexProxyTestCredential(t, "at-fallback", "rt-fallback", "account-fallback"),
 	}}, map[int]string{0: upstream.URL})
@@ -8596,6 +8602,7 @@ func TestNativeCodexWebsocketRejectedHandshakeFallsBackToSameChannelHTTP(t *test
 		env.engine,
 		"test-api-key",
 		http.Header{
+			"X-Forwarded-For": {"203.0.113.2"}, "Cookie": {"id=private"}, "Baggage": {"id=private"},
 			"User-Agent":                            []string{clientUserAgent},
 			"Originator":                            []string{"codex_exec"},
 			"OpenAI-Beta":                           []string{"other-feature"},

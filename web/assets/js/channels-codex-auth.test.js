@@ -1483,6 +1483,7 @@ test(`logs channel editor supports Codex auth and Key models${failFirstScript ? 
 
   const scripts = [{ src: 'http://localhost/web/assets/js/logs-channel-editor.js?v=test' }];
   let openedChannelID = null;
+  const editorEvents = [];
   let oauthSetupCalls = 0;
   let scriptFailed = false;
   const previous = new Map();
@@ -1518,11 +1519,18 @@ test(`logs channel editor supports Codex auth and Key models${failFirstScript ? 
           return;
         }
         const path = new URL(script.src, global.window.location.origin).pathname;
+        if (path === '/web/assets/js/channels-groups.js') {
+          installGlobal('loadChannelGroups', async () => {
+            await Promise.resolve();
+            editorEvents.push('groups');
+          });
+        }
         if (path === '/web/assets/js/channels-codex-auth.js') {
           global.applyChannelAuthEditorMode = applyChannelAuthEditorMode;
         }
         if (path === '/web/assets/js/channels-modals.js') {
           global.editChannel = async id => {
+            editorEvents.push(id);
             openedChannelID = id;
             global.editingChannelAuthType = id === 42 ? 'codex_oauth' : 'api_key';
             if (typeof global.applyChannelAuthEditorMode === 'function') {
@@ -1563,6 +1571,7 @@ test(`logs channel editor supports Codex auth and Key models${failFirstScript ? 
     assert.match(elements.get('codexCredentialContent').textContent, /at-from-log-editor/);
 
     await global.window.openLogChannelEditor(43);
+    assert.deepEqual(editorEvents, ['groups', 42, 'groups', 43]);
     const { openKeyModelScopeModal, closeKeyModelScopeModal } = require('./channels-keys.js');
     assert.equal(openKeyModelScopeModal(0), true);
     assert.equal(keyModelScopeModal['aria-hidden'], 'false');

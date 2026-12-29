@@ -598,7 +598,7 @@ func (s *Server) callSystemOne(ctx context.Context, cfg *model.Config, key, base
 		req.Header.Set("TypeSafe-Danger-Zone-Images", "true")
 	}
 	setDecisionAuth(req.Header, provider, key)
-	applyHeaderRules(req.Header, cfg.HeaderRules())
+	applyHeaderRules(req.Header, s.identityFilter(cfg.ID).filterRules(cfg).HeaderRules())
 	body = applyBodyRules("application/json", body, cfg.BodyRules())
 	body, err = maskPrivacyBodyFromContext(ctx, body, "application/json")
 	if err != nil {
