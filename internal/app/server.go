@@ -1982,6 +1982,7 @@ func (s *Server) setupWebRoutes(r *gin.Engine) {
 	{
 		// 渠道管理
 		admin.GET("/channel-additions", s.handleChannelAdditions)
+		admin.POST("/channel-match", s.handleChannelMatch)
 		admin.GET("/channels", s.HandleChannels)
 		admin.POST("/channels", s.HandleChannels)
 		admin.GET("/channels/filter-options", s.HandleChannelsFilterOptions)

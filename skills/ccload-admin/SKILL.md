@@ -1,6 +1,6 @@
 ---
 name: ccload-admin
-description: 使用 ccLoad 管理 API 巡检和维护渠道。用户提到 ccLoad 渠道健康、成功率、用量、错误、到期、测试、启停、优先级、清冷却、恢复自动禁用的 Key、分组管理、批量分组、添加渠道、API Key/CSV/OAuth 导入导出或 Admin API Key 轮换时使用。
+description: 使用 ccLoad 管理 API 巡检和维护渠道。用户提到 ccLoad 渠道健康、成功率、用量、错误、到期、测试、启停、优先级、清冷却、恢复自动禁用的 Key、分组管理、批量分组、按 URL 和 Key 添加渠道或补 Key、添加渠道、API Key/CSV/OAuth 导入导出或 Admin API Key 轮换时使用。
 ---
 
 # ccLoad Admin
@@ -26,6 +26,69 @@ node scripts/ccload-admin.js whoami
 
 除 401 外，不要把验证失败当成 Key 无效。
 
+## 按 URL 添加渠道与 Key
+
+清单只有 URL 和 Key、没有渠道名时（用户给的文件，或贴在消息里的文本）用 `channels add`。用户给的是文件就直接用，不要再转存；只有贴在消息里的才落成临时文件（权限 `600`，用完删除）。
+
+格式：每段第一行是 HTTP(S) 基础地址，之后每行一把裸 Key，可选一行 `模型：m1，m2` 或 `models: m1,m2`；空行和 `#` 注释忽略，一个文件可以有多段，同一地址会合并 Key 和模型。
+
+```text
+https://api.example.com
+sk-example-a
+sk-example-b
+模型：gpt-4o，gpt-4o-mini
+
+https://api.other.com/v1
+sk-example-c
+```
+
+```bash
+node scripts/ccload-admin.js channels add --file channels.txt --dry-run
+node scripts/ccload-admin.js channels add --file channels.txt
+```
+
+用户给出清单就是授权：`--dry-run` 只用来自己核对计划（`would_add`、`failed`、`results[].error`），没问题就直接去掉它实写，不用回头再问。重复运行是安全的：已补的 Key 计入 `duplicates`，全部重复时退出码仍为 0。
+
+定位、判重、追加还是新建都由 `add` 自己完成，不用先去对号：不要猜渠道名，不要读配置文件、查数据库、翻日志，也不要用 `--search` 或探测上游来确认 URL 对应哪个渠道。
+
+`add` 按这些规则判断：
+
+- 地址按基础地址精确比对：忽略主机大小写、默认端口、末尾斜线和末尾 `/v1`，区分协议、非默认端口、路径和路径大小写；只认普通 `api_key` 渠道。
+- 同一 URL 有多个渠道时，补进优先级最高的那个（同分取最小 ID；停用渠道也参与比较，但追加不会启用它）。
+- Key 已在该同址渠道里（含停用的 Key）就跳过，文件内重复也跳过；不会把低优先级渠道的 Key 复制到高优先级。不同地址的相同 Key 不算重复。
+- 没有同址渠道才新建，新建必须有模型；已有渠道补 Key 不需要模型。`add` 不改已有渠道的模型、协议、分组、优先级或启停状态。
+- 新建渠道默认启用、无分组（`group_id` 0）、优先级 0，协议交给 ccLoad 自动模式。这是 Skill Key 的正常安全边界，照常报告即可，不要试图改组、提优先级或改用管理员 Key。
+
+### 新建缺模型
+
+该段报 `models_required_for_create`：不创建、不影响其余段，退出码 1。别急着找用户，按这个顺序处理：
+
+1. **向该段上游拉模型清单**。用该段的地址和其中一把 Key 请求模型列表接口，通常是 `GET <基础地址>/v1/models`（地址已带 `/v1` 就接 `/models`），Key 放请求头（如 `Authorization: Bearer <Key>`，Anthropic 风格用 `x-api-key`），只发这一个请求，Key 不进命令行参数、URL 或日志。`data[].id`（或其他等价的模型名字段）就是可填的模型名。
+2. **写回后重跑同一份文件**。把拿到的模型写进该段的 `模型：m1，m2` 行，重跑同一条 `add` 命令即可；已成功的段会算进 `duplicates`，整份重跑是幂等的。只取响应里真实出现的名字，不许猜、补全或填默认值。
+3. **拉不到才问用户**。接口不可达、返回 401/403/404、不是模型列表格式或清单为空时，再请用户给出该上游可用的模型清单；不要拿空列表或猜出来的模型去建渠道。
+
+向用户提问或报告时，注明这些模型是从该段上游接口拉到的，别让用户以为是你填的。上游请求只用于这一步，不要拿它去确认 URL 对应哪个已有渠道。
+
+其余失败按需处理：
+
+- 输入结构错误（段内第一行不是 URL、Key 行带空格或掩码、地址带查询串或凭据）报行号，整份不写，修好再跑。
+- 网络或认证失败时停止，不换 Key、不自动重试写操作；状态不明先用 `channels match` 或 `channels list` 核对再继续。
+- 后端不支持 `channel-match` 时停止并报告需要升级，不要把错误当成零命中。
+
+写完按 `results` 逐段报告：源行号 `lines`、`origin`、同址候选 `candidates`、`channel_id`（目标渠道或新渠道）、`action`（`append`/`create`/`skip`）、`added`、`duplicates`、`error`。然后用 `channels list --url <URL>` 或 `channels keys ID` 核对。
+
+### 定位已有渠道
+
+`add` 自带定位，不需要先跑这一节；只有核对结果，或用户直接问某个 URL 或 Key 落在哪个渠道时才用。Skill Key 的渠道列表不显示 URL，`--search` 只是模糊匹配，不能用来确认「这个 URL 对应哪个渠道」。要精确查用：
+
+```bash
+node scripts/ccload-admin.js channels match --url https://api.example.test/v1
+node scripts/ccload-admin.js channels match --file keys.txt
+node scripts/ccload-admin.js channels list --url https://api.example.test/v1
+```
+
+`match` 只读，`--url` 和 `--file`（每行一把 Key 的纯文本，不是 URL 分段文件）至少给一个，Key 不进命令参数或查询串。命中 URL **或** Key 的渠道都会列出，`target_id` 只由 URL 决定，`key_indexes` 是输入忽略空行后的零基序号。`list --url` 必须单独使用，精确命中后给出常规巡检摘要。
+
 ## 权限边界
 
 Skill Key 能做的：
@@ -33,7 +96,7 @@ Skill Key 能做的：
 - 脱敏巡检、测试
 - 新增渠道或分组、追加 Key
 - 批量启停、清冷却、恢复自动停用的 Key
-- 新渠道默认启用，优先级不超过现有最高值（空库为 0）
+- 新增渠道默认启用、无分组、优先级受限（不超过现有最高值，空库为 0），协议走自动模式；`channels add` 新建时不指定优先级，落在 0
 - CSV 导入仅新增，跳过同名渠道
 
 只有管理员能做的：`usage`、`priority`、`move`、分组修改或删除、`import-oauth`、`export`。遇到 403 不要自动改用管理员密钥；遇到 401 请管理员确认密钥配置和轮换状态，不要回退到网页登录或代理令牌。凭据不要放进命令参数、版本库、日志或聊天里。
@@ -49,6 +112,8 @@ Skill Key 能做的：
 ## 常用命令
 
 ```bash
+node scripts/ccload-admin.js channels add --file channels.txt --dry-run
+node scripts/ccload-admin.js channels match --url https://api.example.test/v1
 node scripts/ccload-admin.js channels list --search east-01
 node scripts/ccload-admin.js channels health --range last_24h
 node scripts/ccload-admin.js channels expiry

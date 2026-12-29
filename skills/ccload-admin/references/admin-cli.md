@@ -116,9 +116,47 @@ node scripts/ccload-admin.js channels restore-keys --ids 12
 
 `--ids` 支持单个或逗号分隔的正整数；优先级数值越大越优先，负数写作 `--value=-10`。分组 0 表示移出分组。启用也会清冷却。`clear-cooldowns` 清渠道、Key、模型和 URL 的冷却；`restore-keys` 逐渠道恢复因错误自动停用的 Key，不恢复手动停用或模型范围为空的 Key，不删除日志。成功时每个渠道返回实际恢复数 `restored`，没有可恢复项时为 0。检查 `updated`、`unchanged`、`not_found`，分组和优先级只返回计数，务必回读。
 
+## 按 URL 添加渠道与 Key
+
+用户只给 URL 和 Key、不给渠道名时用 `channels add`，不要用 `create` 逐个拼 JSON。它先批量定位同址渠道和已有 Key，再逐地址追加或新建。用户给出的清单就是写操作的授权，`--dry-run` 只是自查，通过后直接去掉它实写。
+
+```bash
+node scripts/ccload-admin.js channels add --file channels.txt --dry-run
+node scripts/ccload-admin.js channels add --file channels.txt
+```
+
+输入文件（用户已给文件就直接用，否则落临时文件，权限 600，用完删除）：每段第一行是 HTTP(S) 基础地址，之后每行一把裸 Key，可选一行 `模型：m1，m2` 或 `models: m1,m2`（分隔符 `,` `，` `、` 或空白）。只有新建才需要模型：段里没写模型而该地址又没有同址渠道时，`add` 报 `models_required_for_create`，此时用该段地址和其中一把 Key 调上游的模型列表接口（通常 `GET <基础地址>/v1/models`，地址已带 `/v1` 就接 `/models`，Key 放请求头如 `Authorization: Bearer <Key>`，Anthropic 风格用 `x-api-key`，不进命令行参数、URL 或日志）拿真实模型名，写回该段的模型行后整份重跑（已成功的段计入 `duplicates`，幂等）；接口拉不到、报错或返回空清单时才请用户提供，不要猜模型或编默认值。空行和 `#` 注释行忽略；同一文件可有多段，同一地址（按下面的规则归一后）自动合并 Key 和模型，`lines` 保留该地址所有原始行号。Key 行不能带空格、冒号、星号或形如 `abc.def` 的掩码样式；地址不能带凭据、查询串、片段、编码路径或 `/v1/...` 这样的接口路径。结构错误报 `Line N: ...`，整份不写，不发任何写请求。
+
+地址比对只针对普通 `api_key` 渠道的基础地址：忽略主机大小写、默认端口、末尾斜线和末尾 `/v1`，区分协议、非默认端口、路径和路径大小写；按此规则相等即算同址，不要求原字符串一致。同址渠道可能有多个，默认补**优先级最高**的那个（同分取最小 ID，停用渠道也参与比较，但追加不会启用它）。与任一候选渠道（含禁用 Key）相同的 Key 跳过，文件内重复也跳过；不会把低优先级渠道的 Key 复制到高优先级。不同地址下的相同 Key 不算重复。
+
+- 有同址目标 → `append`，走 `POST /admin/channels/{id}/keys`；不需要模型。
+- 无同址目标 → `create`，需要模型；`name` 由服务端按主机名建议，重名追加 `(2)` 等，不拿路径当名字；创建为 `enabled: true`、`auth_type: api_key`、`urls: [{url}]`，不传 `group_id`、`priority`、`protocols`。
+- 已有渠道的模型、协议、分组、优先级和启停状态不会被修改。新建渠道落点为无分组（`group_id` 0）、优先级 0、协议自动模式，这是 Skill Key 的正常安全边界，不要尝试 `move`、`priority` 或换管理员 Key。
+- `--dry-run` 只读管理端，返回计划数 `would_add`，不是服务端完整校验。
+
+输出：`dry_run`、`blocks`（输入 URL 行数）、`added`（实际新增 Key 数；预演时 0）、`would_add`（仅预演）、`duplicates`（文件内和库内跳过数）、`failed`（带 `error` 的段数）、`results[]`。每项含 `lines`、`origin`、`candidates`（同址候选 ID，按优先级降序）、`channel_id`（目标或新渠道 ID）、`name`、`action`（`append`/`create`/`skip`）、`added`、`duplicates`、`would_add`（仅预演）、`error`。`error` 取值：`models_required_for_create`（无同址渠道且缺模型，未创建；先按上面的办法从上游拉模型清单，拉不到再问用户）、`missing_keys`（段内没有 Key）、`not_attempted`（前面已停止）、或带 HTTP 状态的写入错误。
+
+退出码：有失败段时为 1 但仍输出完整 JSON；全部重复或全部成功为 0。网络或认证失败（含 401/403）立即停止后续写入，不换 Key、不重试；状态不明时先用 `channels match` 或 `channels list` 核对，再单独重跑失败段（重跑幂等）。后端不支持 `/admin/channel-match` 时 CLI 直接报错停止，不能当成零命中。写入是先查后逐地址写，不是跨请求事务；遇到并发改动时重跑核对。
+
+## 定位渠道：`match` 与 `list --url`
+
+`channels add` 自带定位，不需要先跑本节；本节用于核对结果，或回答用户「某个 URL / 某把 Key 在哪个渠道」。Skill Key 的 `channels list` 不展示 URL，`--search` 只是模糊匹配，不能用来确认某个 URL 对应哪个渠道。精确查询用这两个只读命令：
+
+```bash
+node scripts/ccload-admin.js channels match --url https://api.example.test/v1
+node scripts/ccload-admin.js channels match --file keys.txt
+node scripts/ccload-admin.js channels match --url https://api.example.test --file keys.txt
+node scripts/ccload-admin.js channels list --url https://api.example.test/v1
+```
+
+- `match` 的 `--url` 和 `--file` 至少给一个。`--file` 是每行一把 Key 的纯文本（不是 `add` 的 URL 分段文件），忽略空行；Key 不放在命令参数或查询串里。
+- 输出 `target_id`（只由 URL 决定，只查 Key 时为 `null`）和 `matches[]`，按优先级降序、ID 升序：`id`、`name`、`group_id`、`enabled`、`priority`、`url_indexes`（`[0]` 表示命中所给 URL）、`key_indexes`（忽略空行后的零基输入序号，不是库里的 `key_index`）。命中 URL **或** Key 的渠道都列出，不返回存量 Key、摘要或渠道 URL。
+- `list --url URL` 必须单独使用，按同样的基础地址规则精确定位后输出常规渠道摘要；没有命中时 `total: 0`。
+- 后端不支持时停止并报告需要升级；不要把错误当作零命中。
+
 ## 添加、导入与导出
 
-用户未指定优先级时省略 `priority`。将示例凭据替换为自己的值，使用权限受限的本地文件。`create` 接受 `POST /admin/channels` 的单个 JSON 对象，例如 `channel.json`：
+用户未指定优先级时省略 `priority`。普通渠道优先用上面的 `channels add`。将示例凭据替换为自己的值，使用权限受限的本地文件。`create` 接受 `POST /admin/channels` 的单个 JSON 对象，例如 `channel.json`：
 
 ```json
 {
@@ -141,7 +179,8 @@ node scripts/ccload-admin.js channels import-oauth --provider codex --file a.jso
 node scripts/ccload-admin.js channels export --ids 12,15 --file backup.csv
 ```
 
-- Skill Key 新建渠道默认启用，优先级封顶为当前最高值（空库 0）。`keys` 只展示索引、掩码和状态。CLI 按实际密钥前缀处理：`ccskill_` 沿用服务端掩码，`ccadmin_` 在本地掩码（首尾各三位，长度不超过六位时全遮盖）。
+- `create` 需要非空的 `models`，本地缺模型时直接报错（`models required for create; use channels add for existing URLs`），不发请求；已有渠道补 Key 用 `channels add` 或 `append-keys`，不需要模型。模型清单优先从上游模型列表接口取（通常是 `GET <基础地址>/v1/models`，Key 放请求头，做法同上），取不到再问用户，不要自己猜或编默认值；报告时说明模型来自上游接口。
+- Skill Key 新建渠道默认启用、无分组，优先级封顶为当前最高值（空库 0），协议不指定时走自动模式。`keys` 只展示索引、掩码和状态。CLI 按实际密钥前缀处理：`ccskill_` 沿用服务端掩码，`ccadmin_` 在本地掩码（首尾各三位，长度不超过六位时全遮盖）。
 - `append-keys` 给已有 API Key 渠道追加，不改旧 Key。每行一把，忽略空行和首尾空白；与本渠道已有 Key（含禁用项）或文件内前面行相同的值跳过。
 - `import-keys` 读取无表头的 `keys.txt`，每行一个裸 Key，按行创建渠道 `east-1`、`east-2`。重复 URL + Key 跳过；仅渠道同名时不覆盖，报错并非零退出。要把多个 Key 放入**同一渠道**，用上述 `create`。
 - `append-keys` 和 `import-keys` 返回 `added`（新增数）和 `duplicates`（跳过的重复行数）。全部 N 行重复时返回 `added: 0`、`duplicates: N`，退出码为 0。
@@ -159,4 +198,4 @@ OpenAI-01,sk-example-a,"[{""url"":""https://api.openai.com""}]","gpt-4o,gpt-4o-m
 ```
 
 - `export` 省略 `--ids` 导出全部；含上游凭据，使用新文件名（独占创建，Unix 权限 0600），不输出 CSV 正文。
-- 标准输出为 JSON；API/参数错误到标准错误。混合结果非零退出时仍读取 JSON：Key/CSV 看 `rows[].line/status/error`，OAuth 看 `results[].file_name/channel_name/status/error`。任务 `succeeded` 只表示执行完毕。核对已保存项，修正失败记录后再单独重试。
+- 标准输出为 JSON；API/参数错误到标准错误。混合结果非零退出时仍读取 JSON：`add` 看 `results[].lines/action/error`，Key/CSV 看 `rows[].line/status/error`，OAuth 看 `results[].file_name/channel_name/status/error`。任务 `succeeded` 只表示执行完毕。核对已保存项，修正失败记录后再单独重试。

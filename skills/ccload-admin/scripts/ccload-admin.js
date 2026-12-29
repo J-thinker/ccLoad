@@ -11,7 +11,7 @@ const { setTimeout: sleep } = require('node:timers/promises');
  */
 const commands = {
   whoami: { help: 'Verify connectivity and API key identity without printing credentials.' },
-  'channels list': { help: '--last 30m|1h|7d excludes search and cooldown.', optional: ['last', 'search', 'status', 'group-id', 'auth-type', 'model', 'limit', 'offset'] },
+  'channels list': { help: '--url matches an exact API-key base URL, alone. --last 30m|1h|7d excludes search and cooldown.', optional: ['url', 'last', 'search', 'status', 'group-id', 'auth-type', 'model', 'limit', 'offset'] },
   'channels health': { help: 'Default: top 20 issues by failures / (requests + 20), last_24h. --below filters success rate (0–1); --all removes both default restrictions.', optional: ['range', 'group-id', 'model', 'below', 'limit', 'all'] },
   'channels expiry': { optional: ['group-id'] },
   'channels stats': { optional: ['channel-id', 'range', 'model', 'top'] },
@@ -26,6 +26,8 @@ const commands = {
   'channels clear-cooldowns': { required: ['ids'] },
   'channels restore-keys': { required: ['ids'] },
   'channels move': { required: ['ids', 'group-id'] },
+  'channels match': { help: 'Read-only exact API-key channel lookup. Provide --url and/or --file (one Key per line). Indexes are zero-based, ignoring blank lines.', optional: ['url', 'file'] },
+  'channels add': { help: 'URL blocks: HTTP(S) URL on its own line, one Key per line, optional models: m1,m2 or 模型：m1，m2. Merge repeated URLs. Append to highest priority (lowest ID on ties); models required only for new channels. --dry-run does not write.', required: ['file'], optional: ['dry-run'] },
   'channels create': { help: 'Read one channel JSON object from --file. See references/admin-cli.md for the schema.', required: ['file'] },
   'channels import-keys': { required: ['file', 'prefix', 'url', 'models'] },
   'channels import': { help: 'Preview JSON or CSV. Confirm the same file with --revision from the preview.', required: ['file'], optional: ['revision'] },
@@ -47,7 +49,7 @@ function usage(cmd) {
   if (cmd === 'channels keys') return 'channels keys ID | channels keys (ID | --all) --last DURATION [--limit N] [--offset N]';
   const { id, required = [], optional = [], multiFile } = commands[cmd];
   return [cmd, ...(id ? ['ID'] : []), ...required.map(k => `--${k} VALUE`),
-    ...(multiFile ? ['[--file VALUE ...]'] : []), ...optional.map(k => k === 'all' ? '[--all]' : `[--${k} VALUE]`)].join(' ');
+    ...(multiFile ? ['[--file VALUE ...]'] : []), ...optional.map(k => ['all', 'dry-run'].includes(k) ? `[--${k}]` : `[--${k} VALUE]`)].join(' ');
 }
 
 /**
@@ -143,6 +145,14 @@ async function request(route, body, method = body ? 'POST' : 'GET') {
   }
   const result = await res.json().catch(() => null);
   if (!res.ok || result?.success !== true) {
+    if (method === 'POST' && (route === '/admin/channel-match' || route === '/admin/channels' || /^\/admin\/channels\/\d+\/keys$/.test(route))) {
+      const reasons = new Map([['invalid_models', 'models must be non-empty and valid without duplicate targets'],
+        ['name_required', 'channel name required'], ['invalid_urls', 'invalid base URL or protocols'], ['invalid_api_keys', 'invalid or missing api_keys']]);
+      const detail = reasons.get(result?.data?.code) ?? (route === '/admin/channel-match' ? 'check channel-match support, permissions and input' :
+        res.status === 400 ? 'check name, base URL, protocols, api_keys and models' :
+        res.status === 409 ? 'write conflict; recheck channel state' : 'channel request failed');
+      throw Object.assign(Error(`HTTP ${res.status}: ${detail}`), { status: res.status });
+    }
     if (windowRequest) {
       if (res.status === 404 && result?.data?.code === 'channel_not_found') throw Error('HTTP 404: channel not found');
       if (res.status === 403) throw Error('HTTP 403: check permissions and backend support for --last');
@@ -427,6 +437,132 @@ async function batchUpdate(action, ids, opts) {
 }
 
 /**
+ * @brief 仅接受普通基础地址，保留路径大小写，拒绝可能被 URL 解析器静默改写的路径。
+ * @param raw 用户提供的 URL
+ * @return 去除末尾斜线和版本段的地址；无效时抛出不含原文的错误
+ */
+function baseURL(raw) {
+  const url = URL.parse(raw);
+  if (!url || !/^https?:\/\/[^/]/i.test(raw) || /[\s\\?#@%]|\/\.{1,2}(?:\/|$)/.test(raw) || url.pathname.includes('%')) {
+    throw Error('Invalid HTTP(S) base URL; exclude credentials, query, fragment and encoded paths');
+  }
+  const path = url.pathname.replace(/\/+$/, '').replace(/\/v1$/, '').replace(/\/+$/, '');
+  if (path.includes('/v1')) throw Error('Expected a base URL, not an API endpoint');
+  return url.origin + path;
+}
+
+/**
+ * @brief 一次请求精确定位 URL 和 Key；旧后端或不完整响应不能视作零命中。
+ * @param urls 去重后的普通渠道地址
+ * @param keys 去重后的 Key，不放入查询串或参数
+ * @return 按配置优先级降序、ID 升序排列的渠道、命中下标及建议名称
+ */
+async function matchChannels(urls, keys) {
+  const { data } = await request('/admin/channel-match', { urls, api_keys: keys });
+  const indexes = (a, size) => Array.isArray(a) && a.every(i => Number.isSafeInteger(i) && i >= 0 && i < size);
+  if (data?.url_count !== urls.length || data.key_count !== keys.length || !Array.isArray(data.matches) ||
+      data.matches.some(c => !Number.isSafeInteger(c?.id) || c.id < 1 || !Number.isSafeInteger(c.priority) ||
+        !indexes(c.url_indexes, urls.length) || !indexes(c.key_indexes, keys.length))) {
+    throw Error('Invalid channel-match response; check backend support');
+  }
+  const matches = data.matches.map(c => pick(c, 'id name group_id enabled priority url_indexes key_indexes'))
+    .sort((a, b) => b.priority - a.priority || a.id - b.id);
+  return { matches, names: data.suggested_names };
+}
+
+/**
+ * @brief 按原文件行号归并同地址段，拒绝将未知标签和掩码写作 Key。
+ * @param text 每段由 URL 起始，其后是裸 Key 和可选模型行
+ * @return 按首次出现顺序排列的地址、行号、Key 和模型
+ */
+function readBlocks(text) {
+  const groups = new Map();
+  let group;
+  for (const [i, raw] of text.split(/\r?\n/).entries()) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    if (/^https?:\/\//i.test(line)) {
+      let url;
+      try { url = baseURL(line); } catch (err) { throw Error(`Line ${i + 1}: ${err.message}`); }
+      group = groups.get(url) ?? { url, lines: [], keys: [], models: new Set() };
+      groups.set(url, group);
+      group.lines.push(i + 1);
+      continue;
+    }
+    if (!group) throw Error(`Line ${i + 1}: expected URL`);
+    const models = /^(?:模型|models?)\s*[:：](.*)$/i.exec(line);
+    if (models) {
+      for (const model of models[1].split(/[,，、\s]+/).filter(Boolean)) group.models.add(model);
+    } else {
+      if (/[\s:,，：*\x00]/.test(line) || /^...\....$/.test(line)) throw Error(`Line ${i + 1}: expected one unmasked Key`);
+      group.keys.push(line);
+    }
+  }
+  if (!groups.size) throw Error('No URL blocks');
+  return [...groups.values()];
+}
+
+/**
+ * @brief 先批量判重，再逐地址追加或创建；已存在的同 URL Key 不复制到更高优先级渠道。
+ * @param opts 输入文件及只读预演开关
+ * @return 每组行号、候选、目标、实际或计划计数和失败原因
+ * @note 未提供模型只阻止新建。局部失败非零退出，不重试写入，认证或网络失败后停止。
+ */
+async function addChannels(opts) {
+  const groups = readBlocks(fs.readFileSync(opts.file, 'utf8'));
+  const keys = [...new Set(groups.flatMap(g => g.keys))];
+  const { matches, names } = await matchChannels(groups.map(g => g.url), keys);
+  if (!Array.isArray(names) || names.length !== groups.length || names.some(n => typeof n !== 'string' || !n.trim())) {
+    throw Error('Missing channel names; check channel-match support');
+  }
+  const dry = !!opts['dry-run'];
+  const addedByChannel = new Map();
+  const results = [];
+  let stopped = false;
+  for (const [i, group] of groups.entries()) {
+    const candidates = matches.filter(c => c.url_indexes.includes(i));
+    const target = candidates[0];
+    const seen = new Set(candidates.flatMap(c => [...c.key_indexes.map(k => keys[k]), ...(addedByChannel.get(c.id) ?? [])]));
+    const fresh = [...new Set(group.keys)].filter(k => !seen.has(k));
+    const row = { lines: group.lines, origin: new URL(group.url).origin, candidates: candidates.map(c => c.id),
+      channel_id: target?.id, name: target?.name ?? names[i], added: 0, duplicates: group.keys.length - fresh.length };
+    results.push(row);
+    if (!group.keys.length || (!target && !group.models.size)) {
+      row.error = !group.keys.length ? 'missing_keys' : 'models_required_for_create';
+      process.exitCode = 1;
+      continue;
+    }
+    row.action = !fresh.length ? 'skip' : target ? 'append' : 'create';
+    if (!fresh.length) continue;
+    if (stopped) { row.error = 'not_attempted'; continue; }
+    try {
+      if (dry) {
+        row.would_add = fresh.length;
+      } else if (target) {
+        const { data } = await request(`/admin/channels/${target.id}/keys`, { api_keys: fresh });
+        if (!Number.isSafeInteger(data?.added) || data.added < 0 || !Number.isSafeInteger(data.duplicates) || data.duplicates < 0 || data.added + data.duplicates !== fresh.length) throw Error('Invalid append result');
+        row.added = data.added;
+        row.duplicates += data.duplicates;
+      } else {
+        const { data } = await request('/admin/channels', { name: row.name, enabled: true, auth_type: 'api_key',
+          urls: [{ url: group.url }], api_keys: fresh.map(api_key => ({ api_key })), models: [...group.models].map(model => ({ model })) });
+        if (!Number.isSafeInteger(data?.id) || data.id < 1) throw Error('Invalid create result');
+        row.channel_id = data.id;
+        row.added = fresh.length;
+      }
+      if (target) addedByChannel.set(target.id, [...(addedByChannel.get(target.id) ?? []), ...fresh]);
+    } catch (err) {
+      process.exitCode = 1;
+      row.error = err.status ? err.message : 'Unconfirmed write; check channel state';
+      stopped = !err.status || [401, 403].includes(err.status);
+    }
+  }
+  const sum = field => results.reduce((n, row) => n + (row[field] ?? 0), 0);
+  return { dry_run: dry, blocks: results.reduce((n, row) => n + row.lines.length, 0), added: sum('added'),
+    ...(dry ? { would_add: sum('would_add') } : {}), duplicates: sum('duplicates'), failed: results.filter(r => r.error).length, results };
+}
+
+/**
  * @brief 校验每个命令的选项、目标范围和必填参数后再请求服务。
  * @return 可序列化的命令结果；帮助模式不返回结果
  * @note whoami 验证失败时设置非零退出码，只输出固定诊断和 HTTP 状态，不回显凭据或响应正文
@@ -450,11 +586,12 @@ async function main() {
   const { required = [], optional = [], id: needsID, multiFile } = commands[cmd];
   const options = {};
   for (const name of [...required, ...optional]) {
-    options[name] = { type: name === 'all' ? 'boolean' : 'string', multiple: !!multiFile && name === 'file' };
+    options[name] = { type: ['all', 'dry-run'].includes(name) ? 'boolean' : 'string', multiple: !!multiFile && name === 'file' };
   }
   const { values: o, positionals, tokens } = parseArgs({ args, options, allowPositionals: true, tokens: true });
-  if (o.last !== undefined && tokens.filter(t => t.kind === 'option').length !== Object.keys(o).length) {
-    throw Error('Duplicate option with --last');
+  if ((o.last !== undefined || ['channels add', 'channels match'].includes(cmd)) &&
+      tokens.filter(t => t.kind === 'option').length !== Object.keys(o).length) {
+    throw Error('Duplicate option');
   }
   for (const name of required) {
     if (!o[name]?.length) throw Error(`Missing --${name}`);
@@ -481,6 +618,16 @@ async function main() {
     base: config.base_url || process.env.CCLOAD_BASE_URL,
     key: config.skill_api_key || config.admin_api_key || process.env.CCLOAD_SKILL_API_KEY || process.env.CCLOAD_ADMIN_API_KEY
   };
+  if (cmd === 'channels list' && o.url !== undefined) {
+    if (tokens.filter(t => t.kind === 'option').length !== 1) throw Error('Use --url alone');
+    const { matches } = await matchChannels([baseURL(o.url)], []);
+    const ids = new Set(matches.map(c => c.id));
+    if (!ids.size) return { total: 0, channels: [] };
+    const report = await channelReport(action, query, range);
+    const rows = report.channels.filter(c => ids.has(c.id));
+    if (rows.length !== ids.size) throw Error('Channel list changed; retry lookup');
+    return { total: rows.length, channels: rows };
+  }
   if (o.last !== undefined) return additions(action === 'list' ? 'channels' : 'keys', id, o, query);
   switch (cmd) {
     case 'whoami': {
@@ -553,6 +700,21 @@ async function main() {
       if (!data.success) process.exitCode = 1;
       return pick(data, 'success status_code actual_model client_protocol upstream_protocol duration_ms tested_key_index cost_usd cooldown_action error message');
     }
+    case 'channels add': return addChannels(o);
+    case 'channels match': {
+      const urls = o.url === undefined ? [] : [baseURL(o.url)];
+      const lines = o.file === undefined ? [] : fs.readFileSync(o.file, 'utf8').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      if (o.file !== undefined && !lines.length) throw Error('Empty keys file');
+      if (!urls.length && !lines.length) throw Error('Expected --url or --file');
+      const keys = [...new Set(lines)];
+      const { matches } = await matchChannels(urls, keys);
+      const target = matches.find(c => c.url_indexes.length);
+      for (const c of matches) {
+        const found = new Set(c.key_indexes.map(i => keys[i]));
+        c.key_indexes = lines.flatMap((key, i) => found.has(key) ? [i] : []);
+      }
+      return { target_id: target?.id ?? null, matches };
+    }
     case 'channels create': {
       let body;
       try { body = JSON.parse(fs.readFileSync(o.file, 'utf8')); } catch (err) {
@@ -560,6 +722,7 @@ async function main() {
         throw err;
       }
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw Error('Expected one channel object');
+      if (!Array.isArray(body.models) || !body.models.length) throw Error('models required for create; use channels add for existing URLs');
       return pick((await request(channels, body)).data, 'id name enabled priority group_id');
     }
     case 'channels import-keys': return importCSV(o, true);

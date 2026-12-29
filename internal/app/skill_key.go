@@ -50,6 +50,7 @@ func (s *AuthService) authorizeSkill(c *gin.Context) {
 	}
 	switch c.Request.Method + " " + c.FullPath() {
 	case "GET /admin/channel-additions",
+		"POST /admin/channel-match",
 		"GET /admin/channels",
 		"GET /admin/channels/:id",
 		"GET /admin/channels/:id/keys",

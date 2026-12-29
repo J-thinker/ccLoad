@@ -232,3 +232,51 @@ test('--last freezes absolute seconds, validates every page and never exposes ra
   await new Promise(resolve => server.close(resolve));
   await assert.rejects(keys('12', '--last', '1h'), /Network error/);
 });
+
+test('add fails closed on missing support, unsafe input and reflected credentials', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'channel-add-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const file = path.join(home, 'channels.txt');
+  const secret = 'private-key-value';
+  const calls = [];
+  let mode = 'old';
+  const server = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    calls.push(req.url);
+    assert.equal(req.method, 'POST');
+    if (req.url === '/admin/channel-match') {
+      assert.deepEqual(JSON.parse(raw), { urls: ['https://a.test/Tenant'], api_keys: [secret] });
+      const data = { url_count: 1, key_count: 1, suggested_names: ['a.test'], matches: [] };
+      if (mode === 'old') res.statusCode = 403;
+      if (mode === 'wrong') data.matches.push({ id: 1, priority: 0, url_indexes: [1], key_indexes: [] });
+      if (mode === 'tie') data.matches = [5, 2].map(id => ({ id, priority: -2, url_indexes: [0], key_indexes: [], api_key: secret }));
+      return res.end(JSON.stringify({ success: res.statusCode === 200, error: secret, data }));
+    }
+    assert.equal(req.url, '/admin/channels');
+    res.statusCode = 400;
+    res.end(JSON.stringify({ error: secret, data: { code: 'invalid_models' } }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const env = { HOME: home, CCLOAD_BASE_URL: `http://127.0.0.1:${server.address().port}`, CCLOAD_SKILL_API_KEY: 'ccskill_test' };
+  const add = (...args) => run(env, 'channels', 'add', '--file', file, ...args);
+  for (const line of [`https://a.test?key=${secret}`, `https://${secret}@a.test`, 'https://a.test/../b', 'https://a.test/v1/chat/completions', 'sk-***123']) {
+    fs.writeFileSync(file, `https://a.test\n${line}\n`, { mode: 0o600 });
+    await assert.rejects(add(), err => !err.stderr.includes(secret) && /Line 2/.test(err.stderr));
+  }
+  assert.equal(calls.length, 0);
+  fs.writeFileSync(file, `https://A.test:443/Tenant/v1/\r\n${secret}\r\n模型：m1，m2`);
+  for (mode of ['old', 'wrong']) await assert.rejects(add(), err => !err.stdout && !err.stderr.includes(secret));
+  assert.deepEqual(calls, ['/admin/channel-match', '/admin/channel-match']);
+  mode = 'tie';
+  const { stdout } = await add('--dry-run');
+  assert.equal(JSON.parse(stdout).results[0].channel_id, 2);
+  assert.ok(!stdout.includes(secret));
+  mode = 'create';
+  await assert.rejects(add(), err => !err.stdout.includes(secret) && /invalid|valid/.test(JSON.parse(err.stdout).results[0].error));
+  fs.writeFileSync(file, JSON.stringify({ api_key: secret, models: [] }));
+  await assert.rejects(run(env, 'channels', 'create', '--file', file), /models required/);
+  assert.equal(calls.length, 5);
+});

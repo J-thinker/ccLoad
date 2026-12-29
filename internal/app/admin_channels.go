@@ -991,6 +991,21 @@ func (s *Server) HandleCheckDuplicateChannel(c *gin.Context) {
 func (s *Server) handleCreateChannel(c *gin.Context) {
 	var req ChannelRequest
 	if err := BindAndValidate(c, &req); err != nil {
+		if isSkill(c) {
+			code := "invalid_channel"
+			switch {
+			case strings.TrimSpace(req.Name) == "":
+				code = "name_required"
+			case len(req.URLs) == 0 || strings.HasPrefix(err.Error(), "urls") || strings.HasPrefix(err.Error(), "url "):
+				code = "invalid_urls"
+			case errors.Is(err, model.ErrInvalidModelEntries) || err.Error() == "models cannot be empty":
+				code = "invalid_models"
+			case strings.HasPrefix(err.Error(), "api_key"):
+				code = "invalid_api_keys"
+			}
+			RespondErrorWithData(c, 400, "Bad Request", gin.H{"code": code})
+			return
+		}
 		RespondErrorMsg(c, http.StatusBadRequest, "invalid request: "+err.Error())
 		return
 	}
