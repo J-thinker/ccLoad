@@ -186,6 +186,10 @@ curl http://localhost:8080/v1/systemone \
 对已启用的模型：
 
 - 无思考后缀或 `(auto)` 后缀的请求通常会先判断，结果覆盖请求体中的基线等级。显式等级、`(none)` 和数字预算跳过判断。
+- 自动模式下，Claude Code 的固定压缩摘要使用 `medium`。恢复主任务后重新判断，摘要的等级不会带入后续任务。
+- Codex 子代理首次收到加密任务且看不到任务正文时，沿用客户端等级，等有可读的任务说明或工具结果再判断。
+- 判档时，本轮用户或工具提供的内联 PNG、JPEG、WebP 会发送给决策渠道，故障切换时也可能发送给备用渠道。支持 Jev、GPT、Gemini、SubQ、阿里云和 vllm-sr。历史图片只留占位。Jev 所需的缩放或补白只影响判档副本。外链、文件 ID、其他附件或所有候选都无法接收的图片会触发等级回退。
+- **图片隐私**：文本脱敏不会识别或遮盖截图中的内容。开启 Debug 日志后，判档请求可能保存图片。启用前请确认各决策渠道都可以接收这些图片。
 - Codex Persistent 跳过判断和历史等级复用。请直接选择模式，`(auto)` 会清除顶层等级。会话内最新的等级更新优先于基线。Ultra 由客户端转换成固定等级，仍可被动态判档调整。
 - 候选等级取自请求模型的目录（目录未知时为 low–xhigh），目录列出 `max` 时它也是候选；每次实际发送再像后缀一样按上游模型收敛。
 - 判断超时、出错或低置信度时沿用该会话上一次的等级；没有时按原请求发送，`(auto)` 回到模型默认行为。
@@ -269,14 +273,12 @@ Codex OAuth 渠道出现“自动续期已失效，请重新授权”时，请�
 
 备份和恢复必须保留完整权威数据库中的凭据及刷新记录。混合存储模式下，启用后的刷新记录只写入本地 SQLite，必须与主库一并备份；本地库丢失后，恢复的凭据会重新申领一次刷新，极端情况下可能触发上游的重放检测。
 
-渠道可通过 Web 界面或 Admin API 管理：
-
-通过 Web 界面 `/web/channels.html` 或 API 管理渠道：
+通过 Web 界面 `/web/channels.html` 或 API 管理渠道。下文的管理接口示例使用 Admin API Key（需 v5.5.0 或更高版本），在设置页生成，权限说明见 [Token 认证系统](configuration.zh-CN.md#token-认证系统)：
 
 ```bash
 # 添加渠道，并逐 URL 声明协议能力
 curl -X POST http://localhost:8080/admin/channels \
-  -H "Authorization: Bearer your_admin_token" \
+  -H "X-Admin-API-Key: your_admin_api_key" \
   -H "Content-Type: application/json" \
   -d '{
     "name": "Claude-API",
@@ -299,7 +301,7 @@ curl -X POST http://localhost:8080/admin/channels \
 ```bash
 # 添加使用 OpenAI 线协议的渠道
 curl -X POST http://localhost:8080/admin/channels \
-  -H "Authorization: Bearer your_admin_token" \
+  -H "X-Admin-API-Key: your_admin_api_key" \
   -H "Content-Type: application/json" \
   -d '{
     "name": "OpenAI-Compatible",
@@ -388,11 +390,11 @@ API Key 渠道可以选择绑定上游管理账户，用于余额查询和每日
 ```bash
 # 刷新余额
 curl -X POST http://localhost:8080/admin/channels/:id/management-account/balance \
-  -H "Authorization: Bearer your_admin_token"
+  -H "X-Admin-API-Key: your_admin_api_key"
 
 # 手动签到
 curl -X POST http://localhost:8080/admin/channels/:id/management-account/checkin \
-  -H "Authorization: Bearer your_admin_token"
+  -H "X-Admin-API-Key: your_admin_api_key"
 ```
 
 > **CSV 往返**：导出包含 `management_daily_checkin_enabled` 和 `management_daily_checkin_time` 列；导入可以只更新签到设置而不影响凭据。`oauth_credential` 列同时承载 OAuth 凭据和管理封套，可用于跨实例迁移。
@@ -446,7 +448,7 @@ curl -X POST http://localhost:8080/admin/channels/:id/management-account/checkin
 ```bash
 # Web界面: 访问 /web/channels.html，点击"导出CSV"按钮
 # API调用:
-curl -H "Authorization: Bearer your_token" \
+curl -H "X-Admin-API-Key: your_admin_api_key" \
   http://localhost:8080/admin/channels/export > channels.csv
 ```
 
@@ -454,7 +456,7 @@ curl -H "Authorization: Bearer your_token" \
 ```bash
 # Web界面: 访问 /web/channels.html，点击"导入CSV"按钮
 # API调用:
-curl -X POST -H "Authorization: Bearer your_token" \
+curl -X POST -H "X-Admin-API-Key: your_admin_api_key" \
   -F "file=@channels.csv" \
   http://localhost:8080/admin/channels/import
 ```

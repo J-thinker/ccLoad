@@ -184,6 +184,10 @@ Configure the same decision model on multiple System One channels to enable fail
 For covered models:
 
 - Requests with no thinking suffix or with `(auto)` normally go to the judge, whose result overrides the baseline effort. Explicit levels, `(none)` and numeric budgets skip the judge.
+- In automatic mode, Claude Code's standard compaction summary uses `medium`. The resumed task gets a fresh decision and does not inherit the summary's effort.
+- A Codex subagent that starts with only an encrypted assignment keeps the client's effort until readable task details or tool results arrive.
+- When judging a turn, ccLoad sends inline PNG, JPEG and WebP images from the current user or tool input to the decision channel and potentially to backup channels during failover. Jev, GPT, Gemini, SubQ, Alibaba Cloud and vllm-sr are supported. Earlier images appear as placeholders. Resizing and padding for Jev affect only the decision copy. External URLs, file IDs, other attachments and image batches that no candidate can accept trigger effort fallback.
+- **Image privacy**. Text redaction does not detect or mask information in screenshots. Debug logs may store images sent for judging. Before enabling this feature, confirm that all decision channels can receive these images.
 - Codex Persistent skips judging and reuse of previous decisions. Select it directly, since `(auto)` clears the baseline effort. The latest effort update in a session takes precedence over the baseline. Codex resolves Ultra to a fixed effort that remains subject to dynamic adjustment.
 - Candidate levels come from the requested model's catalog (low–xhigh when unknown), so `max` is a candidate only when the catalog lists it; each attempt is then clamped to the actual upstream model, as with suffixes.
 - A timeout, error or low-confidence answer keeps the session's previous level; when there is none, the request is sent as is and `(auto)` falls back to the model default.
@@ -267,12 +271,12 @@ If a Codex OAuth channel reports that automatic renewal has failed, reauthorize 
 
 Back up and restore the complete authoritative database, including credentials and refresh records. In hybrid storage mode, refresh records are written only to the local SQLite database after it is enabled, so back up both. If the local database is lost, restored credentials claim a refresh once, which may in rare cases trigger the provider's replay detection.
 
-Manage channels via Web interface `/web/channels.html` or API:
+Manage channels via Web interface `/web/channels.html` or API. The admin API examples below use an Admin API Key (v5.5.0 or later), generated in Settings; see [Token Authentication System](configuration.md#token-authentication-system) for its permissions:
 
 ```bash
 # Add a channel with per-URL protocol capabilities
 curl -X POST http://localhost:8080/admin/channels \
-  -H "Authorization: Bearer your_admin_token" \
+  -H "X-Admin-API-Key: your_admin_api_key" \
   -H "Content-Type: application/json" \
   -d '{
     "name": "Claude-API",
@@ -295,7 +299,7 @@ curl -X POST http://localhost:8080/admin/channels \
 ```bash
 # Add a channel using the OpenAI wire protocol
 curl -X POST http://localhost:8080/admin/channels \
-  -H "Authorization: Bearer your_admin_token" \
+  -H "X-Admin-API-Key: your_admin_api_key" \
   -H "Content-Type: application/json" \
   -d '{
     "name": "OpenAI-Compatible",
@@ -386,11 +390,11 @@ API-key channels can optionally bind an upstream management account for balance 
 ```bash
 # Refresh balance
 curl -X POST http://localhost:8080/admin/channels/:id/management-account/balance \
-  -H "Authorization: Bearer your_admin_token"
+  -H "X-Admin-API-Key: your_admin_api_key"
 
 # Manual check-in
 curl -X POST http://localhost:8080/admin/channels/:id/management-account/checkin \
-  -H "Authorization: Bearer your_admin_token"
+  -H "X-Admin-API-Key: your_admin_api_key"
 ```
 
 > **CSV round-trip**: Export includes `management_daily_checkin_enabled` and `management_daily_checkin_time` columns; import can update check-in settings without touching credentials. The `oauth_credential` column carries both OAuth credentials and management envelopes for cross-instance migration.
@@ -444,7 +448,7 @@ Supports CSV format for channel config import/export:
 ```bash
 # Web interface: Visit /web/channels.html, click "Export CSV" button
 # API call:
-curl -H "Authorization: Bearer your_token" \
+curl -H "X-Admin-API-Key: your_admin_api_key" \
   http://localhost:8080/admin/channels/export > channels.csv
 ```
 
@@ -452,7 +456,7 @@ curl -H "Authorization: Bearer your_token" \
 ```bash
 # Web interface: Visit /web/channels.html, click "Import CSV" button
 # API call:
-curl -X POST -H "Authorization: Bearer your_token" \
+curl -X POST -H "X-Admin-API-Key: your_admin_api_key" \
   -F "file=@channels.csv" \
   http://localhost:8080/admin/channels/import
 ```
