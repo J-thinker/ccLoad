@@ -119,3 +119,76 @@ jobs:
           if gh release view "$VERSION" >/dev/null 2>&1; then exit 0; fi
           gh release create "$VERSION" "$RUNNER_TEMP"/dist/* --latest --target "$(git rev-parse HEAD)" \
             --title "ccLoad channel groups $VERSION" --notes "Channel groups applied to caidaoli/ccLoad master at $UPSTREAM. Linux amd64 only."
+
+  notify:
+    needs: [verify, publish]
+    # A scheduled run already at master succeeds without a publish job.
+    if: >-
+      github.repository == 'J-thinker/ccLoad' && !cancelled() &&
+      github.ref == 'refs/heads/patch/channel-groups' &&
+      (needs.verify.result == 'failure' || needs.publish.result == 'failure' ||
+       (needs.verify.result == 'success' && (needs.publish.result == 'success' ||
+        (needs.publish.result == 'skipped' && !needs.verify.outputs.upstream))))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    # No checkout: never expose notification secrets to the upstream tree.
+    steps:
+      - name: Check or clear the failure marker
+        id: marker
+        env:
+          GH_TOKEN: ${{ secrets.CHANNEL_GROUPS_VARIABLES_TOKEN }}
+          FAILED: ${{ needs.verify.result == 'failure' || needs.publish.result == 'failure' }}
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo '::warning::Sync alerts disabled: configure CHANNEL_GROUPS_VARIABLES_TOKEN'
+            exit 0
+          fi
+          # Read live state under workflow concurrency, not the queued vars snapshot.
+          endpoint="repos/$GITHUB_REPOSITORY/actions/variables"
+          marker=$(gh api --paginate "$endpoint?per_page=100" --jq '.variables[] | select(.name == "CHANNEL_GROUPS_FAILURE_NOTIFIED") | .name')
+          if [[ $FAILED == true && -z $marker ]]; then
+            echo 'send=true' >> "$GITHUB_OUTPUT"
+          elif [[ $FAILED == false && -n $marker ]]; then
+            gh api --method DELETE "$endpoint/$marker"
+          fi
+      - name: Email the first failure since recovery
+        if: steps.marker.outputs.send == 'true'
+        env:
+          SMTP_HOST: ${{ secrets.CHANNEL_GROUPS_SMTP_HOST }}
+          SMTP_USER: ${{ secrets.CHANNEL_GROUPS_SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.CHANNEL_GROUPS_SMTP_PASSWORD }}
+          SMTP_FROM: ${{ secrets.CHANNEL_GROUPS_SMTP_FROM }}
+          VERIFY: ${{ needs.verify.result }}
+          PUBLISH: ${{ needs.publish.result }}
+        shell: python
+        run: |
+          import os, smtplib, ssl
+          from email.message import EmailMessage
+
+          env = os.environ
+          for key in ('SMTP_HOST', 'SMTP_USER', 'SMTP_PASSWORD', 'SMTP_FROM'):
+              if not env.get(key):
+                  raise SystemExit(f'Missing CHANNEL_GROUPS_{key}')
+          msg = EmailMessage()
+          msg['From'] = env['SMTP_FROM']
+          msg['To'] = 'naihe@muse.ai'
+          msg['Subject'] = '[ccLoad] patch/channel-groups 同步失败'
+          url = "{GITHUB_SERVER_URL}/{GITHUB_REPOSITORY}/actions/runs/{GITHUB_RUN_ID}".format_map(env)
+          msg.set_content(f"验证：{env['VERIFY']}，发布：{env['PUBLISH']}。\n{url}\n\n同步恢复前不再重复通知。")
+          with smtplib.SMTP_SSL(env['SMTP_HOST'], 465, timeout=30, context=ssl.create_default_context()) as smtp:
+              smtp.login(env['SMTP_USER'], env['SMTP_PASSWORD'])
+              smtp.send_message(msg)
+      - name: Mark only an accepted email as notified
+        if: success() && steps.marker.outputs.send == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.CHANNEL_GROUPS_VARIABLES_TOKEN }}
+        run: |
+          # Retry the idempotent write, never the email, on transient API errors.
+          for attempt in 1 2 3; do
+            if gh variable set CHANNEL_GROUPS_FAILURE_NOTIFIED --repo "$GITHUB_REPOSITORY" --body "$GITHUB_RUN_ID"; then
+              exit 0
+            fi
+            if [[ $attempt == 3 ]]; then exit 1; fi
+            sleep 2
+          done
