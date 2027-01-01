@@ -1849,7 +1849,6 @@ window.I18N_LOCALES['zh-CN'] = {
   'settings.updateCheck.upToDate': '已是最新版本',
   'settings.updateCheck.failed': '更新失败',
   'settings.updateCheck.retrying': '等待重试',
-  'settings.updateCheck.container': '容器部署请更新镜像，不支持进程内更新',
   'settings.updateCheck.unavailable': '当前构建或平台不支持进程内更新',
   'settings.desc.show_traffic': '显示流量',
   'settings.hint.show_traffic': '在首页、调用统计、日志、API 令牌和请求趋势页显示流量；关闭只隐藏，不影响计量',

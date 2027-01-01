@@ -75,7 +75,11 @@ func TestServerRestartFuncIsConcurrentAndInstanceScoped(t *testing.T) {
 	}
 }
 
-func TestAdminContainerUpdateSettingsHidden(t *testing.T) {
+/**
+ * @brief 容器标记不影响更新设置的读取和保存
+ * @param t 测试上下文
+ */
+func TestAdminContainerUpdateSettings(t *testing.T) {
 	t.Setenv("CCLOAD_CONTAINER", "1")
 
 	server, store, cleanup := setupAdminTestServer(t)
@@ -85,83 +89,26 @@ func TestAdminContainerUpdateSettingsHidden(t *testing.T) {
 		t.Fatalf("LoadDefaults failed: %v", err)
 	}
 
-	updateKeys := []string{autoUpdateIntervalSettingKey, autoUpdateChannelSettingKey}
-
-	t.Run("list and get hide container-managed settings", func(t *testing.T) {
-		c, w := newTestContext(t, newRequest(http.MethodGet, "/admin/settings", nil))
-		server.AdminListSettings(c)
-
-		if w.Code != http.StatusOK {
-			t.Fatalf("status=%d, want %d body=%s", w.Code, http.StatusOK, w.Body.String())
+	updates := map[string]string{autoUpdateIntervalSettingKey: "0", autoUpdateChannelSettingKey: "preview"}
+	c, w := newTestContext(t, newRequest(http.MethodGet, "/admin/settings", nil))
+	server.AdminListSettings(c)
+	resp := mustParseAPIResponse[[]map[string]any](t, w.Body.Bytes())
+	for key := range updates {
+		if !slices.ContainsFunc(resp.Data, func(row map[string]any) bool { return row["key"] == key }) {
+			t.Fatalf("missing setting %s", key)
 		}
-
-		resp := mustParseAPIResponse[[]map[string]any](t, w.Body.Bytes())
-		for _, setting := range resp.Data {
-			if slices.Contains(updateKeys, setting["key"].(string)) {
-				t.Fatalf("list exposes container-managed setting %v", setting["key"])
-			}
+	}
+	c, w = newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/settings/batch", updates))
+	server.AdminBatchUpdateSettings(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("batch: %s", w.Body.String())
+	}
+	for key, want := range updates {
+		setting, err := store.GetSetting(t.Context(), key)
+		if err != nil || setting.Value != want {
+			t.Fatalf("%s: %+v, %v", key, setting, err)
 		}
-
-		for _, key := range updateKeys {
-			c, w = newTestContext(t, newRequest(http.MethodGet, "/admin/settings/"+key, nil))
-			c.Params = gin.Params{{Key: "key", Value: key}}
-			server.AdminGetSetting(c)
-			if w.Code != http.StatusNotFound {
-				t.Fatalf("get %q status=%d, want %d body=%s", key, w.Code, http.StatusNotFound, w.Body.String())
-			}
-		}
-	})
-
-	restarted := make(chan struct{}, 1)
-	server.SetRestartFunc(func() { restarted <- struct{}{} })
-
-	t.Run("all write paths reject container-managed settings", func(t *testing.T) {
-		for _, key := range updateKeys {
-			before, err := store.GetSetting(context.Background(), key)
-			if err != nil {
-				t.Fatalf("GetSetting %q before write: %v", key, err)
-			}
-
-			w := batchUpdateSetting(t, server, key, before.DefaultValue)
-			if w.Code != http.StatusConflict {
-				t.Fatalf("update %q status=%d, want %d body=%s", key, w.Code, http.StatusConflict, w.Body.String())
-			}
-
-			after, err := store.GetSetting(context.Background(), key)
-			if err != nil {
-				t.Fatalf("GetSetting %q after writes: %v", key, err)
-			}
-			if after.Value != before.Value {
-				t.Fatalf("setting %q changed from %q to %q", key, before.Value, after.Value)
-			}
-		}
-
-		beforeLogRetention, err := store.GetSetting(context.Background(), "log_retention_days")
-		if err != nil {
-			t.Fatalf("GetSetting log_retention_days before batch: %v", err)
-		}
-		c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/settings/batch", map[string]string{
-			"log_retention_days":        "30",
-			autoUpdateChannelSettingKey: "preview",
-		}))
-		server.AdminBatchUpdateSettings(c)
-		if w.Code != http.StatusConflict {
-			t.Fatalf("batch status=%d, want %d body=%s", w.Code, http.StatusConflict, w.Body.String())
-		}
-		afterLogRetention, err := store.GetSetting(context.Background(), "log_retention_days")
-		if err != nil {
-			t.Fatalf("GetSetting log_retention_days after batch: %v", err)
-		}
-		if afterLogRetention.Value != beforeLogRetention.Value {
-			t.Fatalf("batch partially changed log_retention_days from %q to %q", beforeLogRetention.Value, afterLogRetention.Value)
-		}
-
-		select {
-		case <-restarted:
-			t.Fatal("rejected container setting write triggered restart")
-		default:
-		}
-	})
+	}
 }
 
 func TestAdminUpdateModelCatalogSyncIntervalSetting(t *testing.T) {

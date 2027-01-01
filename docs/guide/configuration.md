@@ -110,8 +110,8 @@ These settings live in the database and are managed from `/web/settings.html`. S
 | `ttfb_min_confident_sample` | `10` | TTFB confidence sample threshold |
 | `channel_test_content` | `sonnet 4.0的发布日期是什么` | Default prompt for manual channel tests and scheduled checks; separate multiple contents with `\|` to have one picked per test. Cannot be empty |
 | `model_catalog_sync_interval_hours` | `6` | Syncs the models.dev catalog every 6 hours; `0` disables network sync. At startup, the last-good cache is used, with the embedded catalog as fallback; channel `cost_multiplier` still applies. |
-| `auto_update_interval_hours` | `12` | Non-container release check interval (hours, 0=disabled, minimum enabled value is 1); unavailable in containers |
-| `auto_update_channel` | `stable` | Non-container release channel: `stable` accepts stable releases only; `preview` accepts stable and prerelease versions and selects the highest SemVer; unavailable in containers |
+| `auto_update_interval_hours` | `12` | Release check interval (hours, 0=manual only, minimum enabled value is 1) |
+| `auto_update_channel` | `stable` | Release channel: `stable` accepts stable releases only; `preview` accepts stable and prerelease versions and selects the highest SemVer |
 | `model_multimodal_fallback` | `{}` | JSON map `{"non-vision model":"fallback model"}` (max 64 mappings / 8 KB); applied immediately without a process restart |
 | `model_fuzzy_match` | `false` | When an exact model name misses, fall back to substring matching plus version sorting |
 | `model_custom_pricing` | `{}` | JSON object overriding model prices (USD per million tokens); takes precedence over the models.dev catalog and the embedded pricing |

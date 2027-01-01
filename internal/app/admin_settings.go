@@ -40,14 +40,6 @@ const (
 
 var errInvalidSettingCombination = errors.New("invalid setting combination")
 
-// 容器版由镜像标签管理升级，更新配置项既不展示也不可写。
-func isContainerManagedUpdateSetting(key string) bool {
-	if !runningInContainer() {
-		return false
-	}
-	return key == autoUpdateIntervalSettingKey || key == autoUpdateChannelSettingKey
-}
-
 /**
  * @brief 管理接口不展示也不可写的设置：已下线功能的旧行，以及仅供程序内部使用的密钥
  */
@@ -59,18 +51,6 @@ var internalSettingKeys = map[string]bool{
 	config.AdminAPIKeyHashSettingKey:       true,
 	config.AdminAPIKeyMaskSettingKey:       true,
 	config.AdminPasswordHashSettingKey:     true,
-}
-
-func isHiddenSetting(key string) bool {
-	return internalSettingKeys[key] || isContainerManagedUpdateSetting(key)
-}
-
-func rejectContainerManagedUpdateSetting(c *gin.Context, key string) bool {
-	if !isContainerManagedUpdateSetting(key) {
-		return false
-	}
-	RespondErrorMsg(c, http.StatusConflict, "container image updates are managed by image tags; use latest for stable or beta for preview")
-	return true
 }
 
 func (s *Server) completeCooldownBoundUpdates(ctx context.Context, requested map[string]string) (map[string]string, error) {
@@ -235,7 +215,7 @@ func (s *Server) AdminListSettings(c *gin.Context) {
 	}
 	views := make([]*model.SystemSetting, 0, len(settings))
 	for _, setting := range settings {
-		if isHiddenSetting(setting.Key) {
+		if internalSettingKeys[setting.Key] {
 			continue
 		}
 		views = append(views, setting)
@@ -254,7 +234,7 @@ func (s *Server) AdminGetSetting(c *gin.Context) {
 
 	// 管理接口必须返回持久化后的最新值，不能复用等待重启的运行时缓存。
 	setting, err := s.configService.GetSettingFresh(c.Request.Context(), key)
-	if errors.Is(err, model.ErrSettingNotFound) || isHiddenSetting(key) || (setting != nil && isHiddenSetting(setting.Key)) {
+	if errors.Is(err, model.ErrSettingNotFound) || internalSettingKeys[key] || (setting != nil && internalSettingKeys[setting.Key]) {
 		RespondErrorMsg(c, http.StatusNotFound, fmt.Sprintf("setting not found: %s", key))
 		return
 	}
@@ -290,9 +270,6 @@ func (s *Server) AdminBatchUpdateSettings(c *gin.Context) {
 
 	// 验证所有配置
 	for key, value := range req {
-		if rejectContainerManagedUpdateSetting(c, key) {
-			return
-		}
 		setting := s.configService.GetSetting(key)
 		if setting == nil || internalSettingKeys[key] || internalSettingKeys[setting.Key] {
 			RespondErrorMsg(c, http.StatusBadRequest, fmt.Sprintf("unknown setting: %s", key))

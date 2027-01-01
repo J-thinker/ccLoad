@@ -658,8 +658,8 @@ func initDefaultSettings(ctx context.Context, db *sql.DB, dialect Dialect) error
 		{"model_fuzzy_match", "false", "bool", "模型匹配失败时，使用子串模糊匹配(多匹配时选最新版本)", "false"},
 		{"channel_test_content", config.DefaultChannelTestContent, "string", "渠道测试默认内容，多个内容用竖线分隔（不能为空）", config.DefaultChannelTestContent},
 		{"model_catalog_sync_interval_hours", "6", "float", "从 models.dev 同步官方模型定价目录的间隔（小时，支持小数）；0 仅关闭网络同步，继续使用最近缓存或内置定价；不影响渠道模型列表", "6"},
-		{"auto_update_interval_hours", "12", "int", "非容器部署的版本检查间隔（整数小时；0=关闭检查；启用时最低1小时）", "12"},
-		{"auto_update_channel", "stable", "string", "非容器部署的版本检查和自动更新渠道（stable=稳定版，preview=稳定版和测试版）", "stable"},
+		{"auto_update_interval_hours", "12", "int", "版本检查间隔（整数小时；0=关闭定时检查；启用时最低1小时）", "12"},
+		{"auto_update_channel", "stable", "string", "版本检查和自动更新渠道（stable=稳定版，preview=稳定版和测试版）", "stable"},
 		{"log_channel_click_action", "edit", "string", "日志页点击渠道名后的操作", "edit"},
 		{config.ShowTrafficSettingKey, "true", "bool", "页面显示流量信息（关闭后只隐藏，不影响计量；保存后重启生效）", "true"},
 		{"channel_stats_range", "today", "string", "渠道管理页费用统计时间范围（today/yesterday/day_before_yesterday/this_week/last_week/this_month/last_month）", "today"},
@@ -824,7 +824,7 @@ func initDefaultSettings(ctx context.Context, db *sql.DB, dialect Dialect) error
 			return fmt.Errorf("refresh setting metadata debug_log_retention_minutes: %w", err)
 		}
 		if _, err := db.ExecContext(ctx, rebindIfPostgres(dialect, metaSQL),
-			"非容器部署的版本检查间隔（整数小时；0=关闭检查；启用时最低1小时）",
+			"版本检查间隔（整数小时；0=关闭定时检查；启用时最低1小时）",
 			"12",
 			"int",
 			"auto_update_interval_hours",
@@ -832,7 +832,7 @@ func initDefaultSettings(ctx context.Context, db *sql.DB, dialect Dialect) error
 			return fmt.Errorf("refresh setting metadata auto_update_interval_hours: %w", err)
 		}
 		if _, err := db.ExecContext(ctx, rebindIfPostgres(dialect, metaSQL),
-			"非容器部署的版本检查和自动更新渠道（stable=稳定版，preview=稳定版和测试版）",
+			"版本检查和自动更新渠道（stable=稳定版，preview=稳定版和测试版）",
 			"stable",
 			"string",
 			"auto_update_channel",

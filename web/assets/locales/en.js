@@ -1849,7 +1849,6 @@ window.I18N_LOCALES['en'] = {
   'settings.updateCheck.upToDate': 'Up to date',
   'settings.updateCheck.failed': 'Update failed',
   'settings.updateCheck.retrying': 'Waiting to retry',
-  'settings.updateCheck.container': 'Update the container image instead of updating in place',
   'settings.updateCheck.unavailable': 'In-place updates are unavailable for this build or platform',
   'settings.desc.show_traffic': 'Show traffic',
   'settings.hint.show_traffic': 'Show traffic on the Overview, Statistics, Logs, API Tokens and Trends pages; turning it off only hides it, metering continues',

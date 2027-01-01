@@ -3658,11 +3658,11 @@ let updatePoll = null;
  * @brief 按实际安装阶段显示反馈，错误文本只写入 textContent
  */
 function renderUpdateStatus() {
-  const { version, container, state, error } = updateInfo;
+  const { version, state, error } = updateInfo;
   const button = document.getElementById('update-now');
   const status = document.getElementById('update-status');
   const busy = installing || state.checking || state.updating;
-  button.disabled = Boolean(busy || state.pending_restart || container || state.can_apply === false);
+  button.disabled = Boolean(busy || state.pending_restart || state.can_apply === false);
   if (busy) button.setAttribute('aria-busy', 'true');
   else button.removeAttribute('aria-busy');
   if (version) {
@@ -3672,8 +3672,7 @@ function renderUpdateStatus() {
   document.getElementById('update-latest').textContent = state.latest_version || '—';
   const reason = error || state.last_error;
   status.dataset.kind = reason ? 'error' : state.has_update ? 'available' : '';
-  if (container) status.textContent = t('settings.updateCheck.container');
-  else if (error) status.textContent = `${t('settings.updateCheck.failed')}: ${error}`;
+  if (error) status.textContent = `${t('settings.updateCheck.failed')}: ${error}`;
   else if (state.pending_restart) status.textContent = t('settings.updateCheck.pendingRestart', { version: state.pending_version });
   else if (state.updating) status.textContent = t('settings.updateCheck.downloading');
   else if (reason) status.textContent = `${t(busy ? 'settings.updateCheck.retrying' : 'settings.updateCheck.failed')}: ${reason}`;

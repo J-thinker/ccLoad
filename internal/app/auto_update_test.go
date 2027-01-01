@@ -29,58 +29,12 @@ func TestNormalizeAutoUpdateIntervalHours(t *testing.T) {
 	}
 }
 
-func TestStartUpdateManagerContainerSkipsReleaseChecks(t *testing.T) {
-	requested := make(chan struct{}, 1)
-	releaseServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		requested <- struct{}{}
-		http.Error(w, "container must not request release metadata", http.StatusInternalServerError)
-	}))
-	t.Cleanup(releaseServer.Close)
-
-	t.Setenv("CCLOAD_CONTAINER", "1")
-	t.Setenv("CCLOAD_RELEASE_BASE_URL", releaseServer.URL+"/caidaoli/ccLoad/releases/latest/download")
-
-	var restartCalls atomic.Int64
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	server := newTestServer(&Server{
-		configService: newStubConfigService(map[string]string{
-			"auto_update_interval_hours": "1",
-			"auto_update_channel":        "stable",
-		}),
-		baseCtx: ctx,
-	})
-	server.SetRestartFunc(func() { restartCalls.Add(1) })
-
-	server.StartUpdateManager()
-	c, w := newTestContext(t, newRequest(http.MethodGet, "/admin/update/status?refresh=1", nil))
-	server.HandleUpdateStatus(c)
-	var status APIResponse[struct {
-		Container bool `json:"container"`
-	}]
-	mustUnmarshalJSON(t, w.Body.Bytes(), &status)
-	if !status.Data.Container {
-		t.Fatalf("container status: %s", w.Body.String())
-	}
-	c, w = newTestContext(t, newRequest(http.MethodPost, "/admin/update/check", nil))
-	server.HandleManualUpdate(c)
-	if w.Code != http.StatusConflict {
-		t.Fatalf("container install: %d", w.Code)
-	}
-	if server.updateManager != nil {
-		t.Fatal("container runtime must not start the update manager")
-	}
-	select {
-	case <-requested:
-		t.Fatal("container runtime requested release metadata")
-	case <-time.After(50 * time.Millisecond):
-	}
-	if restartCalls.Load() != 0 {
-		t.Fatalf("container runtime restarted %d times", restartCalls.Load())
-	}
-}
-
+/**
+ * @brief 容器内关闭定时检查仍初始化手动更新管理器
+ * @param t 测试上下文
+ */
 func TestStartUpdateManagerDisabledMakesNoReleaseRequest(t *testing.T) {
+	t.Setenv("CCLOAD_CONTAINER", "1")
 	requested := make(chan struct{}, 1)
 	releaseServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requested <- struct{}{}
@@ -98,6 +52,9 @@ func TestStartUpdateManagerDisabledMakesNoReleaseRequest(t *testing.T) {
 	})
 
 	server.StartUpdateManager()
+	if server.updateManager == nil {
+		t.Fatal("manual update manager unavailable")
+	}
 	select {
 	case <-requested:
 		t.Fatal("auto_update_interval_hours=0 must not request release metadata")
@@ -110,7 +67,7 @@ func TestStartUpdateManagerDisabledMakesNoReleaseRequest(t *testing.T) {
  * @param t 测试上下文
  */
 func TestHandleManualUpdateRunsFullUpdate(t *testing.T) {
-	t.Setenv("CCLOAD_CONTAINER", "0")
+	t.Setenv("CCLOAD_CONTAINER", "1")
 	origVersion := version.Version
 	t.Cleanup(func() { version.Version = origVersion })
 	version.Version = "v1.0.0"
@@ -151,6 +108,9 @@ func TestHandleManualUpdateRunsFullUpdate(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	t.Setenv("CCLOAD_RELEASE_BASE_URL", releaseServer.URL+"/fork/ccLoad/releases/latest/download")
+	var active atomic.Int32
+	active.Store(1)
+	restarted := make(chan struct{})
 	manager, err := version.NewUpdateManager(version.UpdateManagerOptions{
 		Interval:            0,
 		ApplyUpdates:        true,
@@ -158,9 +118,9 @@ func TestHandleManualUpdateRunsFullUpdate(t *testing.T) {
 		GOOS:                "linux",
 		GOARCH:              "amd64",
 		Client:              releaseServer.Client(),
-		ActiveRequests:      func() int { return 1 },
-		RestartPollInterval: time.Hour,
-		Restart:             func() {},
+		ActiveRequests:      func() int { return int(active.Load()) },
+		RestartPollInterval: time.Millisecond * 10,
+		Restart:             func() { close(restarted) },
 	})
 	if err != nil {
 		t.Fatalf("NewUpdateManager: %v", err)
@@ -224,5 +184,17 @@ func TestHandleManualUpdateRunsFullUpdate(t *testing.T) {
 	}
 	if string(got) != string(application) {
 		t.Fatalf("executable content = %q, want %q", got, application)
+	}
+
+	select {
+	case <-restarted:
+		t.Fatal("restarted before idle")
+	default:
+	}
+	active.Store(0)
+	select {
+	case <-restarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("restart timed out")
 	}
 }

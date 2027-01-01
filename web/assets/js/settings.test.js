@@ -1269,12 +1269,10 @@ test('立即更新未发现新版时展示已最新并恢复按钮', async (t) =
   assert.equal(page.updateButton.disabled, false);
 });
 
-test('容器即使没有更新设置也显示原因并禁用安装', async (t) => {
-  const page = await loadSettingsPage(t, [], {}, { updateStatus: { version: 'v1.0.0', container: true, state: {} } });
-  assert.equal(page.updateStatus.textContent, 'settings.updateCheck.container');
-  assert.equal(page.updateButton.disabled, true);
-  page.clickUpdate();
-  assert.ok(!page.requests.some(({ url }) => url === '/admin/update/check'));
+test('旧容器标记不覆盖服务端安装能力', async (t) => {
+  const page = await loadSettingsPage(t, [], {}, { updateStatus: { version: 'v1.0.0', container: true, state: { can_apply: true, has_update: true } } });
+  assert.equal(page.updateStatus.textContent, 'settings.updateCheck.found');
+  assert.equal(page.updateButton.disabled, false);
 });
 
 test('更新失败时恢复按钮并显示错误', async (t) => {

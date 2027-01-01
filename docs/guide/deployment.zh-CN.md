@@ -118,7 +118,7 @@ brew services restart caidaoli/ccload/ccload
 brew services stop caidaoli/ccload/ccload
 ```
 
-安装入口设置 `CCLOAD_CONTAINER=1`，复用现有开关禁用进程内二进制更新。因此管理界面会显示容器托管更新提示；此安装方式请统一使用 Homebrew 升级。
+如需由 Homebrew 管理升级，请设置 `auto_update_interval_hours=0`，并使用 `brew upgrade` 而不是页面更新按钮。
 
 维护说明：稳定版发布后，工作流读取已发布的 `checksums.txt`，更新 `Formula/ccload.rb`，使用 `GITHUB_TOKEN` 提交到 `master`；Beta 不更新 Formula。分支规则需允许该机器人推送；拒绝推送或非快进冲突会使 Homebrew 任务失败，不会强制改写历史。恢复时先更新分支，再执行 `python3 .github/scripts/update-homebrew.py vX.Y.Z /path/to/checksums.txt Formula/ccload.rb`，检查并提交结果。脚本拒绝降级，避免重跑旧版发布使 tap 回退。
 
@@ -421,7 +421,7 @@ docker run -d --name ccload \
   - `v4.10.2` - 精确稳定版本，和 GitHub Release Tag 保持一致
   - `vX.Y.Z-beta.N` - 精确 Beta 版本，和 GitHub Prerelease Tag 保持一致
 
-官方 GHCR 镜像基于 Debian/glibc，并保持不可变；上游 Cursor SDK Bridge standalone 是 glibc 动态链接程序，不能放进 Alpine/musl 运行。镜像构建会直接从 Cursor 官方发布页拉取并校验锁定版本的 Bridge；GitHub Release 只发布 ccLoad 二进制。容器不做进程内更新；拉取精确版本 Tag 或滚动别名后重建容器即可。
+官方 GHCR 镜像基于 Debian/glibc，并保持不可变；上游 Cursor SDK Bridge standalone 是 glibc 动态链接程序，不能放进 Alpine/musl 运行。镜像构建会直接从 Cursor 官方发布页拉取并校验锁定版本的 Bridge；GitHub Release 只发布 ccLoad 二进制。如需更新镜像本身，拉取精确版本 Tag 或滚动别名后重建容器即可。
 
 ## 镜像标签说明
 
@@ -446,11 +446,13 @@ docker pull --platform linux/arm64 ghcr.io/caidaoli/ccload:latest
 
 ## 自动更新
 
-非容器部署由单一更新管理器负责版本检查、前端版本提示和可选的进程内自动更新。默认启动时检查一次，此后每 12 小时检查一次。`auto_update_channel=stable` 只接收稳定版；`preview` 同时考虑稳定版和测试版，按 SemVer 选择最高有效版本，不会把当前版本或待重启版本降级。两个设置都可以在 Web 管理后台修改；将 `auto_update_interval_hours` 设为 `0` 只关闭定时版本检查——打开设置页只查询版本，点击 **立即更新**（`POST /admin/update/check`）在间隔为 `0` 时仍可手动执行完整的检查/校验/替换流程。
+所有部署由单一更新管理器负责版本检查、前端版本提示和可选的进程内自动更新。默认启动时检查一次，此后每 12 小时检查一次。`auto_update_channel=stable` 只接收稳定版；`preview` 同时考虑稳定版和测试版，按 SemVer 选择最高有效版本，不会把当前版本或待重启版本降级。两个设置都可以在 Web 管理后台修改；将 `auto_update_interval_hours` 设为 `0` 只关闭定时版本检查——打开设置页只查询版本，点击 **立即更新**（`POST /admin/update/check`）在间隔为 `0` 时仍可手动执行完整的检查/校验/替换流程。
 
 稳定版元数据通过配置的发布源解析。测试版发现读取 GitHub Releases Atom feed，其中包含稳定版和测试版，无需使用受速率限制的 REST API。解析出精确 Tag 后，ccLoad 会从配置的下载源获取应用和校验文件；默认顺序是 `gh.monlor.com`、`fastgit.cc`、`ghfast.top` 和 GitHub，SHA256 校验通过后才替换应用可执行文件。Cursor SDK Bridge 独立管理，始终使用官方锁定版本。
 
-官方容器不运行版本检查或进程内更新循环。每个稳定版和 Beta 镜像都直接包含对应 GitHub Release 生成的同版本二进制。稳定版发布精确版本 Tag 和 `latest`，Beta 发布精确测试版 Tag 和滚动 `beta` 别名。修改 Compose 中的镜像标签后，重新拉取并启动容器即可切换版本。
+原地更新需要程序所在目录可写并支持原子重命名。容器重建后要保留更新，需持久化程序目录；只挂载 `/app/data` 不会保留 `/app/ccload`。只读或单文件挂载可能需要改用镜像更新。
+
+每个稳定版和 Beta 镜像都直接包含对应 GitHub Release 生成的同版本二进制。稳定版发布精确版本 Tag 和 `latest`，Beta 发布精确测试版 Tag 和滚动 `beta` 别名。修改 Compose 中的镜像标签后，重新拉取并启动容器即可切换版本。
 
 如需使用私有发布镜像，可将 `CCLOAD_RELEASE_BASE_URL` 设置为完整的 latest-download 地址，例如 `https://mirror.example/caidaoli/ccLoad/releases/latest/download`。显式设置后，版本查询和发布文件下载都只使用该源；测试版要求同一仓库提供 `releases.atom`。该变量不会设置 `HTTP_PROXY` 或 `HTTPS_PROXY`，因此不会让业务渠道请求经过下载代理。
 

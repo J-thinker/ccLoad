@@ -180,7 +180,7 @@ docker-compose logs -f ccload</code></pre>
           </div>
 
           <div class="www-callout" data-i18n-html="www.install.docker.note.image">
-            <strong>The official GHCR image uses a Debian/glibc runtime for the Cursor SDK Bridge companion.</strong> Stable releases publish an exact version Tag plus <code>latest</code>; Beta releases publish an exact prerelease Tag plus <code>beta</code>. Containers do not update in process. Set the Compose image Tag, then run <code>docker compose pull &amp;&amp; docker compose up -d</code>. Pin a release with <code>ghcr.io/caidaoli/ccload:v4.9.0</code>.
+            <strong>The official GHCR image uses a Debian/glibc runtime for the Cursor SDK Bridge companion.</strong> Stable releases publish an exact version Tag plus <code>latest</code>; Beta releases publish an exact prerelease Tag plus <code>beta</code>. In-place updates require a writable executable directory. To update the image, set the Compose image Tag, then run <code>docker compose pull &amp;&amp; docker compose up -d</code>. Pin a release with <code>ghcr.io/caidaoli/ccload:v4.9.0</code>.
           </div>
 
           <a class="www-verify-banner" href="#verify">
@@ -277,7 +277,7 @@ brew services restart caidaoli/ccload/ccload
 
 brew services stop caidaoli/ccload/ccload</code></pre></div>
         </div>
-        <p data-i18n-html="www.install.brew.note">Homebrew follows stable releases only and preserves your configuration and data across upgrades. In-app updates are disabled; use <code>brew upgrade</code> to update.</p>
+        <p data-i18n-html="www.install.brew.note">Homebrew follows stable releases only and preserves your configuration and data across upgrades. For Homebrew-managed updates, set <code>auto_update_interval_hours=0</code> and use <code>brew upgrade</code>.</p>
       </div>
     </section>
 

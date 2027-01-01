@@ -112,8 +112,8 @@ export CCLOAD_ENABLE_SQLITE_REPLICA=1
 | `ttfb_min_confident_sample` | `10` | 首字置信样本量阈值 |
 | `channel_test_content` | `sonnet 4.0的发布日期是什么` | 渠道手动测试与定时检测的默认内容；多个内容用竖线 `\|` 分隔，每次测试取其中一个；不能为空 |
 | `model_catalog_sync_interval_hours` | `6` | 每 6 小时从 models.dev 同步模型目录；`0` 禁用网络同步。启动时使用最近一次成功的缓存，失败时回退内嵌目录；渠道 `cost_multiplier` 仍然适用。 |
-| `auto_update_interval_hours` | `12` | 非容器部署的版本检查间隔（小时，0=禁用，启用时最低 1 小时）；容器中不可用 |
-| `auto_update_channel` | `stable` | 非容器部署的发布渠道：`stable` 只接收稳定版；`preview` 同时接收稳定版和测试版，并选择语义版本最高者；容器中不可用 |
+| `auto_update_interval_hours` | `12` | 版本检查间隔（小时，0=仅手动，启用时最低 1 小时） |
+| `auto_update_channel` | `stable` | 发布渠道：`stable` 只接收稳定版；`preview` 同时接收稳定版和测试版，并选择语义版本最高者 |
 | `model_multimodal_fallback` | `{}` | JSON 映射 `{"非视觉模型":"回退模型"}`（最多 64 条 / 8 KB）；保存后立即生效，无需重启 |
 | `model_fuzzy_match` | `false` | 模型名精确匹配未命中时，回退到子串匹配 + 版本排序 |
 | `model_custom_pricing` | `{}` | JSON 对象，覆盖模型价格（单位：美元/百万 Token）；优先级高于 models.dev 目录和内嵌定价 |

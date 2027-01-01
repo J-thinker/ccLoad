@@ -293,7 +293,7 @@ Setup: [Usage Guide](docs/guide/usage.md#dynamic-reasoning-effort).
 
 - **Single binary** with embedded SQLite; MySQL or PostgreSQL optional, including a hybrid mode that keeps SQLite on the hot path.
 - **Multi-arch Docker images** (`linux/amd64`, `linux/arm64`) on GHCR, and Hugging Face Spaces deployment.
-- **Release channels**: Stable or preview updates, verified by SHA-256 before the binary is replaced; containers update by pulling a new tag.
+- **Release channels**: Stable or preview updates, verified by SHA-256 before the binary is replaced (including in containers with a writable executable directory).
 - **CSV import and export** for channel configuration.
 
 ## How It Works

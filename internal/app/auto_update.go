@@ -3,7 +3,6 @@ package app
 import (
 	"log"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -18,10 +17,6 @@ const (
 	autoUpdateChannelSettingKey    = "auto_update_channel"
 )
 
-func runningInContainer() bool {
-	return os.Getenv("CCLOAD_CONTAINER") == "1"
-}
-
 func normalizeAutoUpdateIntervalHours(hours int) int {
 	if hours == 0 {
 		return 0
@@ -33,13 +28,11 @@ func normalizeAutoUpdateIntervalHours(hours int) int {
 	return hours
 }
 
-// StartUpdateManager starts the single release check loop and optional update application.
+/**
+ * @brief 启动统一更新管理器，间隔为零时只接受手动检查
+ * @note 服务初始化时调用一次；没有重启回调时仅检查版本
+ */
 func (s *Server) StartUpdateManager() {
-	if runningInContainer() {
-		log.Print("[INFO] 容器镜像通过镜像标签更新，版本检查和进程内自动更新均已禁用")
-		return
-	}
-
 	autoUpdateIntervalHours := normalizeAutoUpdateIntervalHours(
 		s.configService.GetInt(autoUpdateIntervalSettingKey, defaultAutoUpdateIntervalHours),
 	)
@@ -94,14 +87,12 @@ func (s *Server) startUpdateManager(interval time.Duration, channel version.Rele
 	log.Printf("[INFO] 更新管理器已启用，渠道: %s，检测间隔: %v，自动应用: %t", channel, interval, restart != nil)
 }
 
-// HandleManualUpdate 执行一次完整的更新流程：检查、下载、校验、替换并等待空闲后重启。
-// 只对当前已生效的变更渠道（auto_update_channel）生效；容器部署直接拒绝。
+/**
+ * @brief 按已生效的渠道检查并安装更新，等待空闲后重启
+ * @param c 管理员请求上下文
+ * @note 与定时检查共用服务生命周期和更新锁
+ */
 func (s *Server) HandleManualUpdate(c *gin.Context) {
-	if runningInContainer() {
-		RespondErrorMsg(c, http.StatusConflict,
-			"container image updates are managed by image tags; use latest for stable or beta for preview")
-		return
-	}
 	if s.updateManager == nil {
 		RespondErrorMsg(c, http.StatusServiceUnavailable, "update manager is not available")
 		return
@@ -127,13 +118,12 @@ func (s *Server) activeRequestCount() int {
  */
 func (s *Server) HandleUpdateStatus(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	container := runningInContainer()
 	var state version.UpdateState
-	if !container && s.updateManager != nil {
+	if s.updateManager != nil {
 		if c.Query("refresh") == "1" {
 			s.updateManager.Preview(c.Request.Context())
 		}
 		state = s.updateManager.State()
 	}
-	RespondJSON(c, http.StatusOK, gin.H{"version": version.Version, "container": container, "state": state})
+	RespondJSON(c, http.StatusOK, gin.H{"version": version.Version, "state": state})
 }

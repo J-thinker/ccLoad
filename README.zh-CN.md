@@ -293,7 +293,7 @@ curl -X POST http://localhost:8080/v1/messages \
 
 - **单个二进制文件**，内嵌 SQLite；可选 MySQL 或 PostgreSQL，以及让 SQLite 留在热路径上的混合模式。
 - **多架构 Docker 镜像**（`linux/amd64`、`linux/arm64`）发布在 GHCR，也可部署到 Hugging Face Spaces。
-- **更新渠道**：稳定版或测试版，替换二进制前校验 SHA-256；容器通过拉取新 Tag 更新。
+- **更新渠道**：稳定版或测试版，替换二进制前校验 SHA-256；程序目录可写的容器也支持原地更新。
 - **CSV 导入导出**渠道配置。
 
 ## 工作原理

@@ -110,7 +110,7 @@ brew services restart caidaoli/ccload/ccload
 brew services stop caidaoli/ccload/ccload
 ```
 
-The installed launcher sets `CCLOAD_CONTAINER=1`, the existing switch that disables in-app binary updates. The UI therefore describes updates as container-managed; use Homebrew to upgrade this installation.
+For Homebrew-managed upgrades, set `auto_update_interval_hours=0` and use `brew upgrade` rather than the in-app update button.
 
 For maintainers: stable releases update `Formula/ccload.rb` from the published `checksums.txt` and commit it to `master` using `GITHUB_TOKEN`. Beta releases leave the formula unchanged. Branch rules must permit this bot push; rejected or non-fast-forward pushes fail the Homebrew job without rewriting history. To recover, update the branch, run `python3 .github/scripts/update-homebrew.py vX.Y.Z /path/to/checksums.txt Formula/ccload.rb`, review and commit the result. Older versions are rejected to prevent a release rerun from downgrading the tap.
 
@@ -408,7 +408,7 @@ Project supports multi-arch Docker images:
   - `v4.10.2` - Exact stable version, matching the GitHub Release tag
   - `vX.Y.Z-beta.N` - Exact Beta version, matching the GitHub prerelease tag
 
-The official GHCR runtime image is Debian/glibc-based and immutable because the upstream Cursor SDK Bridge standalone binary is dynamically linked against glibc. Image builds fetch and verify the pinned bridge directly from its official Cursor release; GitHub Releases contain only ccLoad binaries. Exact version Tags are immutable; `latest` and `beta` are rolling aliases. Containers do not update in process; pull the desired Tag and recreate the container.
+The official GHCR runtime image is Debian/glibc-based and immutable because the upstream Cursor SDK Bridge standalone binary is dynamically linked against glibc. Image builds fetch and verify the pinned bridge directly from its official Cursor release; GitHub Releases contain only ccLoad binaries. Exact version Tags are immutable; `latest` and `beta` are rolling aliases. To update the image itself, pull the desired Tag and recreate the container.
 
 ## Image Tag Guide
 
@@ -433,11 +433,13 @@ docker pull --platform linux/arm64 ghcr.io/caidaoli/ccload:latest
 
 ## Auto Updates
 
-For non-container deployments, one update manager owns release checks, version notifications, and optional in-process updates. It checks once at startup and every 12 hours by default. `auto_update_channel=stable` accepts stable releases only; `preview` considers stable and prerelease versions and selects the highest valid SemVer without downgrading the running or pending version. Change both settings from the Web admin settings page. Set `auto_update_interval_hours=0` to disable all scheduled release checks — opening Settings only checks versions; **Update now** (`POST /admin/update/check`) still runs the complete discovery/verification/replace flow on demand even when the interval is `0`.
+One update manager owns release checks, version notifications, and optional in-process updates. It checks once at startup and every 12 hours by default. `auto_update_channel=stable` accepts stable releases only; `preview` considers stable and prerelease versions and selects the highest valid SemVer without downgrading the running or pending version. Change both settings from the Web admin settings page. Set `auto_update_interval_hours=0` to disable all scheduled release checks — opening Settings only checks versions; **Update now** (`POST /admin/update/check`) still runs the complete discovery/verification/replace flow on demand even when the interval is `0`.
 
 Stable metadata is resolved through the configured release sources. Preview discovery reads GitHub's Releases Atom feed, which includes stable and prerelease entries without using the rate-limited REST API. After resolving an exact Tag, ccLoad downloads the application and checksum file from the configured sources—by default `gh.monlor.com`, `fastgit.cc`, `ghfast.top`, then GitHub—and replaces the executable only after SHA256 verification. Cursor SDK Bridge installation is independent and always uses the pinned official Cursor release.
 
-Official containers do not run the release check or in-process update loop. Every stable and Beta image contains the exact binary produced by the matching GitHub Release. Stable releases publish an exact version Tag plus `latest`; Beta releases publish an exact prerelease Tag plus the rolling `beta` alias. Switch the image Tag in Compose, then pull and recreate the container.
+In-place updates require a writable executable directory and atomic rename. Persist that directory across container recreation; mounting only `/app/data` does not persist `/app/ccload`. Read-only or single-file mounts may require an image update instead.
+
+Every stable and Beta image contains the exact binary produced by the matching GitHub Release. Stable releases publish an exact version Tag plus `latest`; Beta releases publish an exact prerelease Tag plus the rolling `beta` alias. Switch the image Tag in Compose, then pull and recreate the container.
 
 To use a private release mirror, set `CCLOAD_RELEASE_BASE_URL` to a complete latest-download base such as `https://mirror.example/caidaoli/ccLoad/releases/latest/download`. An explicit value disables built-in fallback sources for metadata and downloads. Preview requires `releases.atom` from the same repository. This setting does not configure `HTTP_PROXY` or `HTTPS_PROXY` for upstream API traffic.
 

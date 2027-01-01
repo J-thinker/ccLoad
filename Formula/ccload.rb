@@ -45,7 +45,7 @@ class Ccload < Formula
       Data and configuration: #{var}/ccload
       Logs: #{var}/log/ccload
 
-      In-app updates are disabled; upgrade using brew upgrade.
+      For Homebrew-managed updates, set auto_update_interval_hours=0 and use brew upgrade.
     EOS
   end
 

@@ -334,7 +334,7 @@
           <article class="www-doc-card">
             <span class="www-doc-icon" data-icon="upgrade"></span>
             <h3 data-i18n-html="www.config.runtime.update.title">Auto updates</h3>
-            <p data-i18n-html="www.config.runtime.update.desc">For non-container deployments, one update manager checks releases at startup and every 12 hours by default. Stable checks try <code>gh.monlor.com</code>, <code>fastgit.cc</code>, and <code>ghfast.top</code> before GitHub; preview checks use GitHub's Releases feed. Set <code>auto_update_interval_hours</code> to <code>0</code> to disable all checks, or use <code>CCLOAD_RELEASE_BASE_URL</code> to force one private mirror for stable metadata and all release asset downloads. Container deployments switch versions with the <code>latest</code> and <code>beta</code> image Tags instead.</p>
+            <p data-i18n-html="www.config.runtime.update.desc">One update manager checks releases at startup and every 12 hours by default. Stable checks try <code>gh.monlor.com</code>, <code>fastgit.cc</code>, and <code>ghfast.top</code> before GitHub; preview checks use GitHub's Releases feed. Set <code>auto_update_interval_hours</code> to <code>0</code> to disable scheduled checks, or use <code>CCLOAD_RELEASE_BASE_URL</code> to force one private mirror for stable metadata and all release asset downloads.</p>
           </article>
           <article class="www-doc-card" id="oauth-addresses">
             <span class="www-doc-icon" data-icon="globe"></span>
