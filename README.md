@@ -281,6 +281,7 @@ Setup: [Usage Guide](docs/guide/usage.md#dynamic-reasoning-effort).
 ### Observability
 
 - **Dashboard**: Active requests, trends, logs, token usage, time to first byte, and cost by channel, model, and token, plus process metrics (CPU, RSS, GC).
+- **Traffic statistics**: Proxy bytes received and sent per channel, model and API token, and per request in the log table.
 - **Request control**: Abort an in-flight request from the logs page; it fails over like an upstream disconnect.
 - **Debug logs**: Raw upstream request and response capture with sensitive headers masked.
 - **Model testing workbench**: Test by channel, by model, or in a chat, with image upload, reasoning level, built-in search, and image generation.

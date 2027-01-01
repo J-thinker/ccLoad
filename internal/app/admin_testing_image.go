@@ -273,6 +273,9 @@ func (s *Server) HandleChannelImageGeneration(c *gin.Context) {
 		return
 	}
 	runtimeCfg = s.imageGenerationRuntimeConfig(runtimeCfg, imageReq.GenerationAPI)
+	trafficCtx, trafficDone := s.meterDetection(c.Request.Context())
+	defer trafficDone()
+	c.Request = c.Request.WithContext(trafficCtx)
 
 	result := s.testChannelImageGenerationByAPI(c.Request.Context(), runtimeCfg, keySelection.requestCredential, &imageReq)
 	if imageReq.GenerationAPI == imageGenerationAPIMiniMax {

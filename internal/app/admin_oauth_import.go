@@ -616,6 +616,7 @@ func (s *Server) prepareOAuthCredentialImportFile(
 			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
 			return prepared
 		}
+		credential.UnavailableWindow = 0
 		credential, err = s.qoderService.CompleteIdentity(ctx, credential)
 		if err != nil {
 			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
@@ -638,6 +639,7 @@ func (s *Server) prepareOAuthCredentialImportFile(
 			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
 			return prepared
 		}
+		copyCodeBuddySchedule(credential, &codebuddyauth.Credential{})
 		credentialJSON, err := credential.JSON()
 		if err != nil {
 			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()

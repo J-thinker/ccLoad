@@ -1771,6 +1771,7 @@ func TestInitDefaultSettings_SQLite(t *testing.T) {
 		"channel_test_content",
 		"auto_update_interval_hours",
 		"auto_update_channel",
+		config.ShowTrafficSettingKey,
 		"channel_stats_range",
 		"enable_health_score",
 		"success_rate_penalty_weight",
@@ -1798,6 +1799,9 @@ func TestInitDefaultSettings_SQLite(t *testing.T) {
 		}
 		if key == "auto_update_channel" && val != "stable" {
 			t.Errorf("setting %q default = %q, want stable", key, val)
+		}
+		if key == config.ShowTrafficSettingKey && (val != "true" || defaultValue != "true") {
+			t.Errorf("setting %q initial/default value = %q/%q, want true/true", key, val, defaultValue)
 		}
 		if key == "stream_timeout" && val != "0" {
 			t.Errorf("setting %q default = %q, want 0", key, val)
@@ -2434,6 +2438,19 @@ func TestUsageEstimateMigrationAndRoundTripSQLite(t *testing.T) {
 }
 
 /**
+ * @brief 验证 SQLite 旧日志迁移及日志流量持久化。
+ * @param t 测试上下文。
+ */
+func TestLogTrafficMigrationAndRoundTripSQLite(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	if err := migrate(context.Background(), db, DialectSQLite); err != nil {
+		t.Fatal(err)
+	}
+	verifyLogTrafficMigrationAndRoundTrip(t, db, sqlstore.NewSQLStore(db, "sqlite"), DialectSQLite)
+}
+
+/**
  * @brief 验证 SQLite 旧日志迁移及计费明细快照持久化。
  * @param t 测试上下文。
  */
@@ -2608,6 +2625,70 @@ func verifyUsageEstimateMigrationAndRoundTrip(t *testing.T, db *sql.DB, store St
 	}
 	if _, err := store.ListLogs(ctx, now.Add(-time.Minute), 10, 0, &model.LogFilter{Model: "estimated"}); err == nil || !strings.Contains(err.Error(), "usage_estimate") {
 		t.Fatalf("invalid estimate JSON error = %v", err)
+	}
+}
+
+/**
+ * @brief 验证旧库迁移及单条和批量写入保留收发流量，并区分未采集与已采集的零流量。
+ * @param t 测试上下文。
+ * @param db 测试数据库。
+ * @param store 测试存储。
+ * @param dialect 数据库方言。
+ */
+func verifyLogTrafficMigrationAndRoundTrip(t *testing.T, db *sql.DB, store Store, dialect Dialect) {
+	t.Helper()
+	ctx := context.Background()
+	now := time.Now()
+	if err := store.AddLog(ctx, &model.LogEntry{Time: model.JSONTime{Time: now}, Model: "legacy", StatusCode: 200, Message: "legacy"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, column := range []string{"traffic_in", "traffic_out"} {
+		if _, err := db.ExecContext(ctx, "ALTER TABLE logs DROP COLUMN "+column); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := migrate(ctx, db, dialect); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const large = int64(5) << 32 // 超出 32 位，确认列宽
+	if err := store.AddLog(ctx, &model.LogEntry{
+		Time: model.JSONTime{Time: now}, Model: "last", StatusCode: 200, Message: "last",
+		TrafficIn: new(large), TrafficOut: new(large + 1),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.BatchAddLogs(ctx, []*model.LogEntry{
+		{Time: model.JSONTime{Time: now}, Model: "earlier", StatusCode: 502, Message: "earlier", TrafficIn: new(int64(0)), TrafficOut: new(int64(7))},
+		{Time: model.JSONTime{Time: now}, Model: "unmetered", StatusCode: 200, Message: "unmetered"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"legacy":    `{}`,
+		"last":      `{"traffic_in":21474836480,"traffic_out":21474836481}`,
+		"earlier":   `{"traffic_in":0,"traffic_out":7}`,
+		"unmetered": `{}`,
+	} {
+		logs, err := store.ListLogs(ctx, now.Add(-time.Minute), 10, 0, &model.LogFilter{Model: name})
+		if err != nil || len(logs) != 1 {
+			t.Fatalf("%s logs: %+v, error = %v", name, logs, err)
+		}
+		encoded, err := json.Marshal(logs[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			TrafficIn  *int64 `json:"traffic_in,omitempty"`
+			TrafficOut *int64 `json:"traffic_out,omitempty"`
+		}
+		if err := json.Unmarshal(encoded, &got); err != nil {
+			t.Fatal(err)
+		}
+		if traffic, err := json.Marshal(got); err != nil || string(traffic) != want {
+			t.Fatalf("%s traffic = %s, want %s (error = %v)", name, traffic, want, err)
+		}
 	}
 }
 

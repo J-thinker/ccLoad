@@ -189,6 +189,7 @@ function initChannelsPageActions() {
         'batch-delete-channels': () => batchDeleteSelectedChannels(),
         'batch-export-channels': () => exportSelectedChannelsJSON(),
         'batch-refresh-oauth-usage': () => batchRefreshSelectedOAuthUsage(),
+        'batch-checkin-codebuddy': () => batchCheckInSelectedCodeBuddy(),
         'batch-refresh-channels-merge': () => batchRefreshSelectedChannelsMerge(),
         'batch-refresh-channels-replace': () => batchRefreshSelectedChannelsReplace(),
         'batch-set-protocol-mode': () => batchSetSelectedChannelsProtocolMode(),

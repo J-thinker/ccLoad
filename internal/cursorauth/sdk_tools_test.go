@@ -17,10 +17,13 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 
 	sdkv1 "ccLoad/internal/cursorauth/sdkgen/sdk/v1"
 	"ccLoad/internal/cursorauth/sdkgen/sdk/v1/sdkv1connect"
+	"ccLoad/internal/model"
+	"ccLoad/internal/traffic"
 )
 
 /**
@@ -284,7 +287,14 @@ func mustStruct(values map[string]any) *structpb.Struct {
 	return value
 }
 
-func newNativeToolTestRunner(t *testing.T) (*SDKRunner, *nativeToolAgentHandler) {
+/**
+ * @brief 创建连接内存版 Agent 与控制服务的 Bridge 测试执行器。
+ * @param t 测试上下文；结束时关闭服务与会话。
+ * @param middleware 依次包裹服务端处理器，后传入的在外层。
+ * @return 已处于运行状态的执行器。
+ * @return 记录建会话、工具结果与用量的 Agent 服务桩。
+ */
+func newNativeToolTestRunner(t *testing.T, middleware ...func(http.Handler) http.Handler) (*SDKRunner, *nativeToolAgentHandler) {
 	t.Helper()
 	control := &nativeToolControlHandler{}
 	agent := &nativeToolAgentHandler{
@@ -297,7 +307,11 @@ func newNativeToolTestRunner(t *testing.T) (*SDKRunner, *nativeToolAgentHandler)
 	mux.Handle(agentPath, agentHTTP)
 	mux.Handle(controlPath, controlHTTP)
 	mux.Handle(sdkv1connect.NewSdkCursorServiceHandler(&testCursorHandler{}))
-	server := httptest.NewServer(mux)
+	var root http.Handler = mux
+	for _, wrap := range middleware {
+		root = wrap(root)
+	}
+	server := httptest.NewServer(root)
 	t.Cleanup(server.Close)
 	client := newBridgeClient(server.URL, "bridge-token")
 	client.workdir = t.TempDir()
@@ -1901,7 +1915,26 @@ func TestSDKSessionToolBatchCarriesLateStepUsage(t *testing.T) {
 }
 
 /**
- * @brief 同批结果有一项无法提交时，其余回调不被交付。
+ * @brief 被拒绝的工具回调已从 Bridge 收到，仍计入当前轮从上游接收的流量。
+ * @param t 测试上下文。
+ */
+func TestRejectedToolCallbackCountsUpstreamIn(t *testing.T) {
+	handle := &traffic.Request{}
+	session := &sdkSession{}
+	session.meter.use(WithTrafficAttempt(t.Context(), handle.Attempt()))
+	service := &toolCallbackService{runner: &SDKRunner{sessions: map[string]*sdkSession{"agent-1": session}}}
+
+	message := &sdkv1.CallCustomToolRequest{AgentId: "agent-1", ToolName: "undeclared"}
+	if _, err := service.CallCustomTool(t.Context(), connect.NewRequest(message)); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("CallCustomTool() error = %v, want permission denied", err)
+	}
+	if in, _ := takeTraffic(handle); in != int64(proto.Size(message)) {
+		t.Fatalf("upstream in = %d, want the %d-byte callback", in, proto.Size(message))
+	}
+}
+
+/**
+ * @brief 同批结果有一项无法提交时，其余回调不被交付，会话流量仍记在原来那一轮。
  * @param t 测试上下文。
  */
 func TestResolveToolResultsIsAtomic(t *testing.T) {
@@ -1909,7 +1942,12 @@ func TestResolveToolResultsIsAtomic(t *testing.T) {
 	first := &pendingToolCall{session: session, result: make(chan toolCallbackResult, 1)}
 	second := &pendingToolCall{session: &sdkSession{}, result: make(chan toolCallbackResult, 1)}
 	runner := &SDKRunner{calls: map[string]*pendingToolCall{"call-a": first, "call-b": second}}
-	err := runner.resolveToolResults(session, []ToolResult{
+	original, rejected := &traffic.Request{}, &traffic.Request{}
+	attempt := func(handle *traffic.Request) context.Context {
+		return WithTrafficAttempt(t.Context(), handle.Attempt())
+	}
+	session.meter.use(attempt(original))
+	err := runner.resolveToolResults(attempt(rejected), session, []ToolResult{
 		{CallID: "call-a", Output: "a"}, {CallID: "call-b", Output: "b"},
 	}, nil, "")
 	if err == nil {
@@ -1917,6 +1955,13 @@ func TestResolveToolResultsIsAtomic(t *testing.T) {
 	}
 	if runner.calls["call-a"] != first || len(first.result) != 0 {
 		t.Fatalf("first result was partially committed: queued=%d", len(first.result))
+	}
+	session.meter.AddUpstreamIn(5)
+	if in, _ := takeTraffic(original); in != 5 {
+		t.Fatalf("original turn upstream in = %d after a rejected resume, want 5", in)
+	}
+	if in, out := takeTraffic(rejected); in != 0 || out != 0 {
+		t.Fatalf("rejected resume traffic: in = %d, out = %d, want none", in, out)
 	}
 }
 
@@ -2207,5 +2252,118 @@ func TestSDKRunnerResumeCarriesQueuedToolUsage(t *testing.T) {
 		if !event.Replayed || event.Usage != nil {
 			t.Fatalf("replayed terminal = %+v", event)
 		}
+	}
+}
+
+/**
+ * @brief 记录 Bridge 端写出字节数的响应写入器。
+ */
+type countingBridgeWriter struct {
+	http.ResponseWriter               ///< 原响应写入器。
+	written             *atomic.Int64 ///< 累计写出的正文字节数。
+}
+
+/**
+ * @brief 写出并计数。
+ * @param p 正文片段。
+ * @return 已写字节数。
+ * @return 底层写入错误。
+ */
+func (w countingBridgeWriter) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	w.written.Add(int64(n))
+	return n, err
+}
+
+/**
+ * @brief 透传刷新，保持流式响应。
+ */
+func (w countingBridgeWriter) Flush() { w.ResponseWriter.(http.Flusher).Flush() }
+
+/**
+ * @brief 取走请求自上次调用以来的上游流量。
+ * @param handle 尚未结束的请求。
+ * @return 从上游收到的字节数。
+ * @return 发给上游的字节数。
+ */
+func takeTraffic(handle *traffic.Request) (in, out int64) {
+	entry := &model.LogEntry{}
+	handle.Log(entry, func(*model.LogEntry) {})
+	handle.Attempt()
+	return *entry.TrafficIn, *entry.TrafficOut
+}
+
+/**
+ * @brief 只有创建 Agent 与发送消息的本地载荷计入当前尝试，管理类调用不计。
+ * @param t 测试上下文。
+ */
+func TestSDKRunnerCountsInferenceBridgeTraffic(t *testing.T) {
+	t.Parallel()
+	var received, written atomic.Int64
+	runner, _ := newNativeToolTestRunner(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/CreateAgent") || strings.HasSuffix(r.URL.Path, "/Send") {
+				r.Body = traffic.CountReads(r.Body, func(n int) { received.Add(int64(n)) })
+				w = countingBridgeWriter{ResponseWriter: w, written: &written}
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	handle := &traffic.Request{}
+	ctx := WithTrafficAttempt(context.Background(), handle.Attempt())
+	events, err := runner.Run(ctx, &Credential{APIKey: "key"}, Request{Model: "model-1", Prompt: "hello"})
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	drainRun(t, events)
+
+	var gotIn, gotOut int64
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		in, out := takeTraffic(handle)
+		gotIn, gotOut = gotIn+in, gotOut+out
+		wantIn, wantOut := written.Load(), received.Load()
+		if gotIn == wantIn && gotOut == wantOut && wantIn > 0 && wantOut > 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("bridge traffic: in = %d, out = %d, want %d and %d", gotIn, gotOut, wantIn, wantOut)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+/**
+ * @brief 停放中的 Run 跨请求续用时，每轮字节记到当轮请求的尝试上。
+ * @param t 测试上下文。
+ */
+func TestSDKRunnerCountsResumedToolTurnOnItsOwnAttempt(t *testing.T) {
+	t.Parallel()
+	runner, _ := newNativeToolTestRunner(t)
+	first, second := &traffic.Request{}, &traffic.Request{}
+	credential := &Credential{APIKey: "key"}
+	scope := testCursorSessionScope
+	scope.SessionID = "traffic"
+	run := func(handle *traffic.Request, request Request) <-chan Event {
+		t.Helper()
+		events, err := runner.Run(WithTrafficAttempt(context.Background(), handle.Attempt()), credential, request)
+		if err != nil {
+			t.Fatalf("Run() error = %v", err)
+		}
+		return events
+	}
+
+	call := readNativeToolCall(t, run(first, Request{
+		Model: "model-1", Prompt: "look", ToolChoice: "auto", SessionScope: scope,
+		Tools: []Tool{{Name: "lookup", Parameters: []byte(`{"type":"object"}`)}},
+	}))
+	if in, out := takeTraffic(first); in == 0 || out == 0 {
+		t.Fatalf("first turn traffic: in = %d, out = %d", in, out)
+	}
+
+	output := strings.Repeat("r", 4096)
+	drainRun(t, run(second, Request{SessionScope: scope, ToolResults: []ToolResult{{CallID: call.ID, Output: output}}}))
+	if in, out := takeTraffic(second); out < int64(len(output)) || in == 0 {
+		t.Fatalf("resumed turn traffic: in = %d, out = %d, want the tool result and the remaining stream", in, out)
 	}
 }

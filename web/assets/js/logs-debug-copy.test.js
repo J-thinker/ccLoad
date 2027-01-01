@@ -235,6 +235,7 @@ async function withLoadedLogsPage(options, assertions) {
     },
     readFilterControlValues: () => ({ range: 'today', clientProtocol: '', authToken: '' }),
     getDurationTimingColor: () => '',
+    formatTrafficBytes: bytes => `${bytes} B`,
     calculateCacheHitRate: () => null,
     getCacheHitRateColor: () => '',
     isAPITokenRole: () => isTokenRole,
@@ -302,6 +303,18 @@ test('checkin log filter is sent unchanged in the dashboard request', async () =
     assert.equal(requestedURLs.length, 1);
     const requestURL = new URL(requestedURLs[0], 'http://localhost');
     assert.deepEqual(requestURL.searchParams.getAll('log_source'), ['checkin']);
+  });
+});
+
+test('provider check-in audit rows show localized outcomes, numeric details and escaped reasons', async () => {
+  const entries = [
+    { profile: 'codebuddy', status: 'success', reward: 0, streak: 5, balance: { remaining: 17, unit: 'credits' }, message: 'Usage refresh <delayed>' },
+    { profile: 'qoder', status: 'unavailable', reward: 4, unit: 'credits', message: 'Campaign <inactive>' }
+  ].map(outcome => ({ log_source: 'checkin', message: JSON.stringify(outcome), time: Date.now(), status_code: 200 }));
+  await withLoadedLogsPage({ logSource: 'checkin', locale: 'en', entries }, ({ tbody }) => {
+    assert.match(tbody.innerHTML, /CodeBuddy check-in succeeded · Reward 0 · Check-in streak: 5 days · Balance 17 credits · Usage refresh &lt;delayed&gt;/);
+    assert.match(tbody.innerHTML, /Qoder · No claimable check-in campaign is available for this account\. · Reward 4 credits · Campaign &lt;inactive&gt;/);
+    assert.doesNotMatch(tbody.innerHTML, /<delayed>|<inactive>/);
   });
 });
 
@@ -501,7 +514,7 @@ test('unknown decision cost does not replace known business request cost', async
   });
 });
 
-test('narrow desktop hides IP and token columns by default while explicit choices persist', () => {
+test('narrow desktop hides IP, token and channel key columns by default while explicit choices persist', () => {
   const previousGlobals = new Map();
   const setGlobal = (key, value) => {
     if (!previousGlobals.has(key)) previousGlobals.set(key, Object.getOwnPropertyDescriptor(global, key));
@@ -525,7 +538,7 @@ test('narrow desktop hides IP and token columns by default while explicit choice
       t: key => key,
       initPageBootstrap: noop,
       addEventListener: noop,
-      matchMedia: query => ({ matches: narrow && query.includes('max-width: 1439px'), addEventListener: noop })
+      matchMedia: query => ({ matches: narrow && query.includes('max-width: 1499px'), addEventListener: noop })
     });
     setGlobal('document', {
       addEventListener: noop,
@@ -551,19 +564,19 @@ test('narrow desktop hides IP and token columns by default while explicit choice
 
   try {
     let page = loadPage(true);
-    assert.deepEqual(page.hiddenColumns(), ['ip', 'token-desc']);
+    assert.deepEqual(page.hiddenColumns(), ['ip', 'token-desc', 'api-key']);
 
     page.toggle('ip');
-    assert.deepEqual(page.hiddenColumns(), ['token-desc']);
+    assert.deepEqual(page.hiddenColumns(), ['token-desc', 'api-key']);
     assert.deepEqual(JSON.parse(storage.get('ccload_logs_columns')), { ip: true });
 
     page.toggle('ip');
-    assert.deepEqual(page.hiddenColumns(), ['ip', 'token-desc']);
+    assert.deepEqual(page.hiddenColumns(), ['ip', 'token-desc', 'api-key']);
     assert.equal(storage.has('ccload_logs_columns'), false);
 
     storage.set('ccload_logs_columns', JSON.stringify({ ip: true, cost: false }));
     page = loadPage(true);
-    assert.deepEqual(page.hiddenColumns(), ['token-desc', 'cost']);
+    assert.deepEqual(page.hiddenColumns(), ['token-desc', 'api-key', 'cost']);
     page = loadPage(false);
     assert.deepEqual(page.hiddenColumns(), ['cost']);
   } finally {
@@ -586,5 +599,34 @@ test('token speed subtracts first byte only for fast streams without reasoning t
     // 扣除首字后不足 1 秒时用总耗时
     assert.equal(calculateTokenSpeed(10, 1.5, 1, 0), 10 / 1.5);
     assert.equal(calculateTokenSpeed(0, 5, 1, 0), null);
+  });
+});
+
+test('traffic volumes use 1000-based units', () => {
+  withUiFormatters(({ formatTrafficBytes }) => {
+    assert.equal(formatTrafficBytes(0), '0 KB');
+    assert.equal(formatTrafficBytes(40), '<0.1 KB');
+    assert.equal(formatTrafficBytes(1500), '1.5 KB');
+    assert.equal(formatTrafficBytes(999999), '1.0 MB');
+    assert.equal(formatTrafficBytes(2_340_000_000), '2.34 GB');
+    assert.equal(formatTrafficBytes(5_600_000_000_000), '5.60 TB');
+  });
+});
+
+test('log rows show received and sent traffic and leave unmetered logs blank', async () => {
+  const log = traffic => ({
+    id: 1, channel_id: 3, time: Date.now(), model: 'm', status_code: 200, duration: 0.2, log_source: 'proxy', message: 'ok', ...traffic
+  });
+  await withLoadedLogsPage({
+    entries: [
+      log({ traffic_in: 4000, traffic_out: 7000 }),
+      log({ traffic_in: 0, traffic_out: 0 }),
+      log({})
+    ]
+  }, ({ tbody }) => {
+    const column = direction => [...tbody.innerHTML.matchAll(new RegExp(`<td class="logs-col-traffic-${direction}[^>]*>([^<]*)</td>`, 'g'))]
+      .map(match => match[1]);
+    assert.deepEqual(column('in'), ['4000 B', '0 B', '']);
+    assert.deepEqual(column('out'), ['7000 B', '0 B', '']);
   });
 });

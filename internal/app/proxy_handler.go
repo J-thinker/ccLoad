@@ -22,6 +22,7 @@ import (
 	"ccLoad/internal/cooldown"
 	"ccLoad/internal/model"
 	"ccLoad/internal/protocol"
+	"ccLoad/internal/traffic"
 	"ccLoad/internal/util"
 
 	"github.com/bytedance/sonic"
@@ -488,7 +489,7 @@ func (s *Server) handleLocalCountTokens(c *gin.Context, body []byte, entry *mode
 			RespBody:    respBody,
 		}
 	}
-	s.AddLogAsync(entry)
+	s.AddLogAsync(traffic.RequestFrom(c.Request.Context()), entry)
 }
 
 // ============================================================================
@@ -524,6 +525,8 @@ func (s *Server) HandleProxyRequest(c *gin.Context) {
 		s.HandleResponsesWebsocket(c)
 		return
 	}
+	trafficRequest, trafficDone := s.meterProxyExchange(c)
+	defer trafficDone()
 	httpMetrics := s.httpRuntime.begin()
 	defer func() {
 		httpMetrics.finish(c.Writer.Status(), c.Writer.Size())
@@ -626,6 +629,7 @@ func (s *Server) HandleProxyRequest(c *gin.Context) {
 		tokenID:        tokenIDInt64,
 		clientIP:       c.ClientIP(),
 		startTime:      startTime,
+		trafficRequest: trafficRequest,
 	}
 	localCountTokensLog := func(reason string) *model.LogEntry {
 		return &model.LogEntry{
@@ -904,6 +908,7 @@ func (s *Server) HandleProxyRequest(c *gin.Context) {
 		startTime:      startTime,
 		thinkingEffort: thinkingEffort,
 		privacySession: privacySession,
+		trafficRequest: trafficRequest,
 
 		sessionAffinityKey: sessionAffinityKey,
 		sessionAffinity:    sessionAffinity,
@@ -939,8 +944,8 @@ func (s *Server) HandleProxyRequest(c *gin.Context) {
 		ctx = withReasoningRequest(ctx, reqCtx)
 	}
 	reqCtx.observer = &ForwardObserver{
-		OnBytesRead: func(n int64) {
-			s.activeRequests.AddBytes(reqCtx.activeReqID, n)
+		OnBytesRead: func() {
+			s.activeRequests.MarkReceiving(reqCtx.activeReqID)
 		},
 		OnFirstByteRead: func(firstByteTime time.Duration) {
 			s.activeRequests.SetClientFirstByteTime(reqCtx.activeReqID, firstByteTime)
@@ -1412,7 +1417,7 @@ func (s *Server) writeFinalProxyResponse(
 	skipLog := lastResult != nil && (lastResult.isClientCanceled || finalStatus == http.StatusBadRequest)
 	skipLog = skipLog || (candidateCount <= 1 && (lastResult == nil || lastResult.zaiLocalPlanKind == ""))
 	if !skipLog {
-		s.addProxyLog(reqCtx, &model.LogEntry{
+		entry := &model.LogEntry{
 			Time:           model.JSONTime{Time: reqCtx.startTime},
 			Model:          reqCtx.requestLogModel(),
 			LogSource:      model.LogSourceProxy,
@@ -1422,7 +1427,14 @@ func (s *Server) writeFinalProxyResponse(
 			Duration:       time.Since(reqCtx.startTime).Seconds(),
 			IsStreaming:    isStreaming,
 			ClientIP:       reqCtx.clientIP,
-		})
+		}
+		if reqCtx.trafficRequest.HasPendingLog() {
+			// 汇总日志不带令牌，令牌用户看不到；客户端收发量留给暂存的渠道日志。
+			entry.PrivacyMaskNS = reqCtx.takePrivacyMaskNS()
+			s.AddLogAsync(nil, entry)
+		} else {
+			s.addProxyLog(reqCtx, entry)
+		}
 	}
 
 	if isStreaming && reqCtx.clientProtocol == protocol.Codex && c.Writer.Written() {

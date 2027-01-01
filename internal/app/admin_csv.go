@@ -955,12 +955,14 @@ func normalizeCSVImportOAuthCredential(authType, raw string) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		credential.UnavailableWindow = 0
 		return credential.JSON()
 	case model.AuthTypeCodeBuddyOAuth:
 		credential, err := codebuddyauth.ParseCredential([]byte(raw))
 		if err != nil {
 			return "", err
 		}
+		copyCodeBuddySchedule(credential, &codebuddyauth.Credential{})
 		return credential.JSON()
 	case model.AuthTypeCodexOAuth:
 		credential, err := codexauth.ParseCredential([]byte(raw))
@@ -1125,6 +1127,7 @@ func (s *Server) validateCSVImportOAuthCredential(
 		if err != nil {
 			return "", err
 		}
+		credential.UnavailableWindow = current.UnavailableWindow
 		return credential.JSON()
 	case model.AuthTypeCodeBuddyOAuth:
 		credential, err := codebuddyauth.ParseCredential([]byte(imported.OAuthCredential))
@@ -1148,6 +1151,7 @@ func (s *Server) validateCSVImportOAuthCredential(
 		} else if credential.AccessToken != current.AccessToken {
 			return "", errors.New("cannot validate replacement CodeBuddy token without refresh_token")
 		}
+		copyCodeBuddySchedule(credential, current)
 		return credential.JSON()
 	case model.AuthTypeCodexOAuth:
 		credential, err := codexauth.ParseCredential([]byte(imported.OAuthCredential))

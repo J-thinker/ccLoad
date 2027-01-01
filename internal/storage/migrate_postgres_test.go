@@ -223,6 +223,16 @@ func TestPostgres(t *testing.T) {
 		verifyUsageEstimateMigrationAndRoundTrip(t, env.db, store, DialectPostgres)
 	})
 
+	t.Run("LogTrafficMigrationAndRoundTrip", func(t *testing.T) {
+		cleanupPostgresTables(t, env.db)
+		store, err := CreatePostgresStoreForTest(env.dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = store.Close() }()
+		verifyLogTrafficMigrationAndRoundTrip(t, env.db, store, DialectPostgres)
+	})
+
 	t.Run("CostBreakdownMigrationAndRoundTrip", func(t *testing.T) {
 		cleanupPostgresTables(t, env.db)
 		store, err := CreatePostgresStoreForTest(env.dsn)
@@ -725,6 +735,8 @@ func TestPostgres(t *testing.T) {
 				InputTokens:   30,
 				OutputTokens:  40,
 				Cost:          0.02,
+				TrafficIn:     new(int64(3000)),
+				TrafficOut:    new(int64(30000)),
 			},
 		} {
 			if err := store.AddLog(ctx, entry); err != nil {
@@ -750,6 +762,9 @@ func TestPostgres(t *testing.T) {
 			}
 			if got.AvgDurationSeconds == nil || math.Abs(*got.AvgDurationSeconds-0.17895) > 0.001 {
 				t.Fatalf("avg duration=%v want about 0.17895", got.AvgDurationSeconds)
+			}
+			if got.TrafficIn == nil || *got.TrafficIn != 3000 || got.TrafficOut == nil || *got.TrafficOut != 30000 {
+				t.Fatalf("traffic in=%v out=%v want 3000/30000", got.TrafficIn, got.TrafficOut)
 			}
 		}
 
@@ -802,6 +817,9 @@ func TestPostgres(t *testing.T) {
 				}
 				if point.Error != 0 || point.AvgFirstByteTimeSeconds == nil || point.AvgDurationSeconds == nil {
 					t.Fatalf("aggregate point=%+v", point)
+				}
+				if point.TrafficIn == nil || *point.TrafficIn != 3000 || point.TrafficOut == nil || *point.TrafficOut != 30000 {
+					t.Fatalf("aggregate traffic in=%v out=%v want 3000/30000", point.TrafficIn, point.TrafficOut)
 				}
 				return
 			}
@@ -876,6 +894,9 @@ func TestPostgres(t *testing.T) {
 			}
 			if tokenStats[authToken.ID] == nil || tokenStats[authToken.ID].SuccessCount != 2 {
 				t.Fatalf("auth token stats=%+v want token_id=%d success=2", tokenStats, authToken.ID)
+			}
+			if got := tokenStats[authToken.ID]; got.TrafficIn == nil || *got.TrafficIn != 3000 || got.TrafficOut == nil || *got.TrafficOut != 30000 {
+				t.Fatalf("auth token traffic in=%v out=%v want 3000/30000", got.TrafficIn, got.TrafficOut)
 			}
 			if err := store.FillAuthTokenRPMStats(ctx, tokenStats, start, end, true); err != nil {
 				t.Fatalf("FillAuthTokenRPMStats: %v", err)

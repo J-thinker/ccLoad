@@ -128,6 +128,7 @@ These settings live in the database and are managed from `/web/settings.html`. S
 | `api_token_login_enabled` | `false` | Allow an API access token to sign in to the Web admin interface; does not affect API calls |
 | `api_token_show_channels` | `false` | Show channel names and actual model names to token-authenticated Web users; disabling hides both while retaining call statistics; channel configuration stays closed; restart required after saving |
 | `log_channel_click_action` | `edit` | What clicking a channel name on the logs page does (`edit` opens the channel editor, `filter` filters by that channel) |
+| `show_traffic` | `true` | Show traffic on the Overview, Statistics, Logs, API Tokens and Trends pages, for both administrators and token-authenticated users. Disabling only hides it; metering continues. Restart required after saving |
 | `channel_stats_range` | `today` | Cost statistics range on the channel management page (`today`, `yesterday`, `day_before_yesterday`, `this_week`, `last_week`, `this_month`, `last_month`) |
 | `auto_refresh_interval_seconds` | `0` | Web page auto-refresh interval in seconds (`0` = disabled, `>= 30` recommended); a refresh is skipped while a dialog is open |
 | `CODEX_BASE_URL` | Empty | Global upstream address for Codex OAuth channels (complete Responses URL; official default `https://chatgpt.com/backend-api/codex/responses`) |

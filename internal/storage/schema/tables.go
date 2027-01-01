@@ -224,7 +224,7 @@ func DefineSchemaMigrationsTable() *TableBuilder {
 }
 
 /**
- * @brief 定义日志表，估算用量及计费明细快照使用独立可空 JSON 文本列
+ * @brief 定义日志表，估算用量及计费明细快照使用独立可空 JSON 文本列，接收与发送流量使用可空整数列
  * @return 支持各 SQL 方言的日志表定义
  */
 func DefineLogsTable() *TableBuilder {
@@ -258,6 +258,8 @@ func DefineLogsTable() *TableBuilder {
 		Column("privacy_mask_ns BIGINT NOT NULL DEFAULT 0").
 		Column("usage_estimate TEXT NULL").
 		Column("cost_breakdown TEXT NULL").
+		Column("traffic_in BIGINT NULL"). // 接收与发送字节数，NULL 表示未采集
+		Column("traffic_out BIGINT NULL").
 		Column("input_tokens INT NOT NULL DEFAULT 0").
 		Column("output_tokens INT NOT NULL DEFAULT 0").
 		Column("reasoning_tokens INT NOT NULL DEFAULT 0").

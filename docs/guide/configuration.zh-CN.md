@@ -130,6 +130,7 @@ export CCLOAD_ENABLE_SQLITE_REPLICA=1
 | `api_token_login_enabled` | `false` | 允许 API 访问令牌登录 Web 管理界面；不影响 API 调用 |
 | `api_token_show_channels` | `false` | 向令牌登录的 Web 用户显示渠道名和实际模型名；禁用时隐藏两者，调用统计仍保留；不开放渠道配置，保存后重启生效 |
 | `log_channel_click_action` | `edit` | 日志页点击渠道名后的操作（`edit` 打开渠道编辑器，`filter` 按该渠道过滤） |
+| `show_traffic` | `true` | 在首页、调用统计、日志、API 令牌和请求趋势页显示流量；对管理员和令牌登录用户都生效。关闭只隐藏显示，流量照常计量；保存后重启生效 |
 | `channel_stats_range` | `today` | 渠道管理页费用统计时间范围（`today`/`yesterday`/`day_before_yesterday`/`this_week`/`last_week`/`this_month`/`last_month`） |
 | `auto_refresh_interval_seconds` | `0` | Web 页面自动刷新间隔（秒，`0`=禁用，建议 `>= 30`）；有对话框打开时跳过本次刷新 |
 | `CODEX_BASE_URL` | 空 | Codex OAuth 渠道的全局上游地址（完整 Responses URL；官方默认 `https://chatgpt.com/backend-api/codex/responses`） |

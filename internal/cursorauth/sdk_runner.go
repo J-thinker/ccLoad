@@ -66,7 +66,8 @@ type sdkSession struct {
 	toolPolicy         map[string]*sdkv1.CustomToolDefinition ///< Run 已收紧的权限；nil 表示沿用 tools。写入须持 turnMu 和 runner.mu。
 	toolsDigest        string                                 ///< 自定义工具定义摘要，参与停放键。
 	captureRaw         bool
-	emitMu             sync.Mutex ///< 串行发布事件和终态，不阻塞附着时的会话元数据更新。
+	meter              sessionMeter ///< 当前附着请求的流量归属。
+	emitMu             sync.Mutex   ///< 串行发布事件和终态，不阻塞附着时的会话元数据更新。
 	eventMu            sync.Mutex
 	transcriptDigest   string          ///< 最近附着请求的完整消息摘要；受 eventMu 保护。
 	turnText           strings.Builder ///< 当前 HTTP 轮正文，含已排队的增量；受 eventMu 保护。
@@ -355,6 +356,9 @@ func (r *SDKRunner) runFreshTurn(ctx context.Context, apiKey, model string, requ
 	}
 	createStarted := time.Now()
 	createCtx, createCancel := context.WithTimeout(ctx, RequestTimeout)
+	if attempt := TrafficAttemptFrom(ctx); attempt != nil {
+		createCtx = context.WithValue(createCtx, bridgeMeterContextKey{}, attempt)
+	}
 	created, err := client.agent.CreateAgent(createCtx, connect.NewRequest(&sdkv1.CreateAgentRequest{
 		Options: &sdkv1.AgentOptions{
 			Model:  selection,
@@ -454,13 +458,15 @@ func (r *SDKRunner) startRun(ctx context.Context, run sdkRunStart) (<-chan Event
 	if run.sendModel != nil {
 		session.parkedStart = make(chan error, 1)
 	}
+	session.meter.use(ctx)
 	if err := r.registerSession(session); err != nil {
 		stopRun(nil)
 		r.active.Go(func() { r.deleteAgent(client.agent, run.agentID, client.workdir, run.apiKey) })
 		return nil, nil, err
 	}
 	stopCaller := context.AfterFunc(ctx, func() { session.cancelRun(nil) })
-	stream, err := client.agent.Send(runCtx, connect.NewRequest(&sdkv1.SendRequest{
+	sendCtx := context.WithValue(runCtx, bridgeMeterContextKey{}, &session.meter)
+	stream, err := client.agent.Send(sendCtx, connect.NewRequest(&sdkv1.SendRequest{
 		AgentId: run.agentID,
 		Message: &sdkv1.UserMessage{Text: run.message, Images: sdkImages(run.images)},
 		Options: &sdkv1.SendOptions{
@@ -1057,7 +1063,7 @@ func (r *SDKRunner) prepareMixedToolTurn(ctx context.Context, model string, requ
 		if original.ctx.Err() != nil {
 			return nil, ErrToolSessionNotFound
 		}
-		if err := r.resolveToolResults(original, turn.pending, nil, ""); err != nil {
+		if err := r.resolveToolResults(ctx, original, turn.pending, nil, ""); err != nil {
 			return nil, err
 		}
 		// Let the native callbacks receive their responses and the old Run
@@ -1167,7 +1173,7 @@ func (r *SDKRunner) resumeToolTurn(ctx context.Context, apiKey, model string, re
 			if err := context.Cause(ctx); err != nil {
 				return nil, err
 			}
-			if err := r.resolveToolResults(session, turn.pending, tools, transcriptDigest(request.transcript)); err != nil {
+			if err := r.resolveToolResults(ctx, session, turn.pending, tools, transcriptDigest(request.transcript)); err != nil {
 				return nil, err
 			}
 			callIDs := make([]string, 0, len(turn.pending))
@@ -1305,6 +1311,7 @@ func (r *SDKRunner) replayNativeToolTurn(ctx context.Context, session *sdkSessio
 
 /**
  * @brief 验证所有工具结果能够交付后，以原子操作提交同一会话的工具响应。
+ * @param ctx 提交结果的请求上下文；校验全部通过后，会话的流量改记到其尝试。
  * @param session 等待工具结果的会话。
  * @param results 待交付的客户端结果。
  * @param tools 新一轮允许的工具，须为本 Run 现有权限的子集；nil 表示禁用全部。
@@ -1312,7 +1319,7 @@ func (r *SDKRunner) replayNativeToolTurn(ctx context.Context, session *sdkSessio
  * @return 缺少本轮已交付的结果、提交多余或重复调用时为 ErrInvalidRequest；会话不再可用或编码失败时返回对应错误。
  * @note 调用方须持有 session.turnMu。
  */
-func (r *SDKRunner) resolveToolResults(session *sdkSession, results []ToolResult, tools map[string]*sdkv1.CustomToolDefinition, digest string) error {
+func (r *SDKRunner) resolveToolResults(ctx context.Context, session *sdkSession, results []ToolResult, tools map[string]*sdkv1.CustomToolDefinition, digest string) error {
 	values := make([]*structpb.Struct, len(results))
 	for index, result := range results {
 		value, err := callbackResult(result)
@@ -1344,6 +1351,8 @@ func (r *SDKRunner) resolveToolResults(session *sdkSession, results []ToolResult
 	if len(seen) != len(session.deliveredToolCalls) {
 		return fmt.Errorf("%w: results include a tool call outside the Cursor tool turn", ErrInvalidRequest)
 	}
+	// 须在交付结果之前切换，回调应答才记到本轮；校验失败时归属不变。
+	session.meter.use(ctx)
 
 	narrowed := len(tools) < len(session.effectiveTools())
 	if narrowed {

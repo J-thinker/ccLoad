@@ -37,6 +37,7 @@ import (
 	"ccLoad/internal/qoderauth"
 	"ccLoad/internal/qoderumid"
 	"ccLoad/internal/storage"
+	"ccLoad/internal/traffic"
 	"ccLoad/internal/util"
 	"ccLoad/internal/version"
 	"ccLoad/internal/xaiauth"
@@ -124,7 +125,6 @@ type Server struct {
 	qoderUMID                     *qoderumid.Manager
 	qoderModels                   sync.Map
 	qoderCheckins                 sync.Map
-	qoderUnavailableWindows       sync.Map ///< 渠道 ID → 上游确认无每日活动的签到窗口起点（Unix 秒），调度器同窗口不再复查。
 	codeBuddyService              *codebuddyauth.Service
 	loomyService                  *loomyauth.Service ///< 共享 Loomy 协议端点配置；渠道请求复制后应用自己的 HTTP 客户端。
 	loomyState                    loomyRuntimeState  ///< 服务实例内的挑战、限流、账号锁及自动尝试保护。
@@ -222,6 +222,8 @@ type Server struct {
 	oauthCredentialCleanupJobsMu sync.Mutex
 	oauthCredentialCleanupJobs   *oauthCredentialCleanupJobManager
 	oauthCredentialRefreshes     *oauthCredentialRefreshTracker
+
+	trafficInflight sync.WaitGroup ///< 尚未结束的流量计量请求，关闭时等其排空后写入最后一批日志
 }
 
 // NewServer 创建并初始化一个新的 Server 实例
@@ -1117,7 +1119,7 @@ func (s *Server) startProxyWorkers() {
  * @brief 启动定时维护与签到任务。
  * @param channels 启动时已加载的只读渠道快照，供两个签到循环首次补偿。
  * @note 仅在服务初始化完成后调用一次；Shutdown 通过服务上下文与关闭信号终止任务，并等待全部任务退出。
- * @details Loomy 签到使用独立循环，慢批次不会占用管理账户和 CodeBuddy 的调度循环。
+ * @details Loomy 签到使用独立循环，慢批次不会占用管理账户的调度循环；Qoder 与 CodeBuddy 签到随每日定时检测执行。
  */
 func (s *Server) startBackgroundWorkers(channels []*model.Config) {
 	// 启动后台清理协程（Token 认证）
@@ -1561,7 +1563,11 @@ func (s *Server) getClientForChannel(cfg *model.Config) *http.Client {
 		// the transport boundary; replacing it with a network transport would
 		// silently bypass the injected behavior.
 		if defaultClient != nil {
-			switch defaultClient.Transport.(type) {
+			transport := defaultClient.Transport
+			if metered, ok := transport.(interface{ Unwrap() http.RoundTripper }); ok {
+				transport = metered.Unwrap()
+			}
+			switch transport.(type) {
 			case *http.Transport, *codexUTLSRoundTripper, *upstreamConnectionAgeTransport:
 			default:
 				return defaultClient
@@ -2224,9 +2230,13 @@ func (s *Server) stateCleanupLoop() {
 	}
 }
 
-// AddLogAsync 异步添加日志（委托给LogService处理）
-// 在代理请求完成后调用，记录请求日志
-func (s *Server) AddLogAsync(entry *model.LogEntry) {
+/**
+ * @brief 异步写入一条代理日志，并即时更新渠道成本缓存与 URL 结果统计
+ * @param request 日志所属请求的流量句柄，nil 表示未计量
+ * @param entry 待写入的日志，移交后不得再修改
+ * @note 有句柄时日志经 traffic.Request.Log 补齐流量后才入队，时机见该方法
+ */
+func (s *Server) AddLogAsync(request *traffic.Request, entry *model.LogEntry) {
 	if entry != nil && entry.LogSource == "" {
 		entry.LogSource = model.LogSourceProxy
 	}
@@ -2242,8 +2252,7 @@ func (s *Server) AddLogAsync(entry *model.LogEntry) {
 		s.costCache.Add(entry.ChannelID, entry.Cost*multiplier)
 	}
 
-	// 委托给 LogService 处理日志写入
-	s.logService.AddLogAsync(entry)
+	request.Log(entry, s.logService.AddLogAsync)
 	s.recordURLRequestFromLog(entry)
 }
 
@@ -2288,9 +2297,13 @@ func (s *Server) HandleChannelKeys(c *gin.Context) {
 	s.handleGetChannelKeys(c, id)
 }
 
-// Shutdown 优雅关闭Server，等待所有后台goroutine完成
-// 参数ctx用于控制最大等待时间，超时后强制退出
-// 返回值：nil表示成功，context.DeadlineExceeded表示超时
+/**
+ * @brief 优雅关闭服务：停止后台任务，写入剩余日志后关闭存储。
+ * @param ctx 限定等待时间；到期后不再等待未结束的任务与请求。
+ * @return nil 表示关闭完成。
+ * @return 等待超时返回 ctx.Err()，后台任务管理器或 Cursor Bridge 关闭失败返回其错误。
+ * @note 并发及重复调用安全；后续调用只等待首次关闭结束。超时返回时仍会写入已入队的日志并关闭数据库连接。
+ */
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.modelCatalogSyncMu.Lock()
 	if s.isShuttingDown.Swap(true) {
@@ -2406,6 +2419,23 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	closeUpstreamHTTPClient(s.antigravityClient)
 	closeUpstreamHTTPClient(s.xaiSSOClient)
 	s.credentialTransports.closeAll()
+
+	// 强制关闭 HTTP 连接后处理器可能仍在收尾，等它们结束后写入其最后一条日志。
+	trafficDrained := make(chan struct{})
+	go func() {
+		s.trafficInflight.Wait()
+		close(trafficDrained)
+	}()
+	select {
+	case <-trafficDrained:
+	case <-ctx.Done():
+		log.Print("[WARN] 等待请求结束超时，未结束请求的最后一条日志不会写入")
+		if err == nil {
+			err = ctx.Err()
+		}
+	}
+	// 日志 Worker 早于这些请求退出，它们结束时放行的日志在此写入。
+	s.logService.drain(nil)
 
 	// 无论成功还是超时，都要关闭数据库连接
 	if closer, ok := s.store.(interface{ Close() error }); ok {

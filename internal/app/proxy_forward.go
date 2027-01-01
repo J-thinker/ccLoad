@@ -2708,10 +2708,10 @@ func attachFirstByteDetector(
 				}
 			}
 		},
-		onBytesRead: func(n int64) {
+		onBytesRead: func(int64) {
 			reqCtx.touchStreamIdle()
 			if observer != nil && observer.OnBytesRead != nil {
-				observer.OnBytesRead(n)
+				observer.OnBytesRead()
 			}
 		},
 	}
@@ -5519,6 +5519,7 @@ func (s *Server) attemptKeyAcrossURLs(
 			CostMultiplier:   reqCtx.attemptCostMultiplier,
 			ThinkingEffort:   reqCtx.thinkingEffort,
 			Abort:            reqCtx.abortChannel,
+			Traffic:          reqCtx.trafficRequest,
 		})
 
 		shouldDeferChannelCooldown := urlIdx < len(sortedURLs)-1

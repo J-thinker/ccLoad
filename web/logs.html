@@ -30,6 +30,7 @@
   <script defer src="/web/assets/js/markdown-renderer.js?v=__VERSION__"></script>
   <script defer src="/web/assets/js/merged-response-client.js?v=__VERSION__"></script>
   <script defer src="/web/assets/js/merged-request-view.js?v=__VERSION__"></script>
+  <script defer src="/web/assets/js/provider-checkin.js?v=__VERSION__"></script>
   <script defer src="/web/assets/js/logs.js?v=__VERSION__"></script>
   <script defer src="/web/assets/js/logs-channel-editor.js?v=__VERSION__"></script>
   <script src="/web/assets/js/marked.min.js?v=__VERSION__"></script>
@@ -74,12 +75,14 @@
                     <th class="logs-col-cache-write" data-i18n="logs.colCacheWrite">缓存建</th>
                     <th class="logs-col-cache-util" data-i18n="logs.colCacheUtil">缓存命中%</th>
                     <th class="logs-col-cost" data-i18n="logs.colCost" data-i18n-title="logs.costTooltipHeader" title="标准成本：单价（美元/百万 Token）× 数量 = 费用">费用</th>
+                    <th class="logs-col-traffic-in" data-i18n="common.trafficIn" data-i18n-title="stats.trafficInTitle" title="客户端与上游两侧收到的数据量之和">接收</th>
+                    <th class="logs-col-traffic-out" data-i18n="common.trafficOut" data-i18n-title="stats.trafficOutTitle" title="向客户端与上游两侧发出的数据量之和">发送</th>
                     <th class="logs-col-message" data-i18n="logs.colMessage">信息</th>
                   </tr>
                 </thead>
                 <tbody id="tbody">
                   <tr>
-                    <td colspan="16" class="loading-state">
+                    <td colspan="18" class="loading-state">
                       <div class="loading-spinner loading-spinner--block"></div>
                       <span data-i18n="logs.loading">正在加载日志...</span>
                     </td>
@@ -225,7 +228,7 @@
       <div id="debugLogLoading" style="text-align: center; padding: 2rem; display: none;">
         <span data-i18n="logs.loading">加载中...</span>
       </div>
-      <div id="debugLogError" style="text-align: center; padding: 2rem; color: var(--error-600); display: none;"></div>
+      <div id="debugLogError" class="debug-log-error" style="display: none;"></div>
       <div id="debugLogContent" style="display: none; flex: 1; min-height: 0; flex-direction: column;">
         <div class="upstream-detail-tabs">
           <button type="button" id="debugRequestTabBtn" class="upstream-tab active" data-tab="request" data-i18n="logs.debugRequest">Request</button>

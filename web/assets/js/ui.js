@@ -68,6 +68,11 @@ window.WebAuth = window.WebAuth || {
   window.getWebRole = () => window.WebAuth.getWebRole(localStorage);
   window.isAPITokenRole = () => window.WebAuth.isAPITokenRole(localStorage);
   window.shouldHideChannels = () => !window.WebAuth.canShowChannels(window.getWebRole(), window.webSession);
+  /**
+   * @brief 系统设置是否关闭了流量显示
+   * @return {boolean} 会话未加载或设置为显示时返回 false
+   */
+  window.shouldHideTraffic = () => window.webSession?.show_traffic === false;
 })();
 
 // ============================================================
@@ -1216,6 +1221,8 @@ window.WebAuth = window.WebAuth || {
     const execute = async () => {
       // 顶栏先按登录时缓存的角色立即渲染，不等 session 往返，否则每次切页顶栏都会闪现
       const cachedRole = window.getWebRole();
+      // 流量显隐同理：先用上次会话的结果，避免关闭后每次切页都闪现流量
+      document.body.classList.toggle('web-hide-traffic', localStorage.getItem('ccload_hide_traffic') === 'true');
       if (options.topbarKey && typeof window.initTopbar === 'function') {
         window.initTopbar(options.topbarKey);
       }
@@ -1224,6 +1231,8 @@ window.WebAuth = window.WebAuth || {
 	  if (session && session.role) localStorage.setItem(window.WebAuth.ROLE_KEY, session.role);
       window.webSession = session;
       document.body.classList.toggle('web-hide-channels', window.shouldHideChannels());
+      document.body.classList.toggle('web-hide-traffic', window.shouldHideTraffic());
+      localStorage.setItem('ccload_hide_traffic', String(window.shouldHideTraffic()));
 	  const restrictedPages = new Set(['channels', 'tokens', 'settings']);
 	  if (window.isAPITokenRole() && restrictedPages.has(options.topbarKey)) {
 	    window.location.replace('/web/index.html');
@@ -1684,6 +1693,27 @@ window.WebAuth = window.WebAuth || {
     return text + COMPACT_NUMBER_UNITS[unitIndex];
   }
 
+  const TRAFFIC_UNITS = [['KB', 1], ['MB', 1], ['GB', 2], ['TB', 2]];
+
+  /**
+   * @brief 格式化代理流量
+   * @param bytes 非负字节数
+   * @return KB/MB/GB/TB 文本（1000 进位）；零为 "0 KB"，不足 0.1 KB 时为 "<0.1 KB"
+   */
+  function formatTrafficBytes(bytes) {
+    if (bytes === 0) return '0 KB';
+    let index = 0;
+    let scaled = bytes / 1000;
+    let text = scaled.toFixed(TRAFFIC_UNITS[0][1]);
+    if (Number(text) === 0) return '<0.1 KB';
+    while (Number(text) >= 1000 && index < TRAFFIC_UNITS.length - 1) {
+      index++;
+      scaled /= 1000;
+      text = scaled.toFixed(TRAFFIC_UNITS[index][1]);
+    }
+    return `${text} ${TRAFFIC_UNITS[index][0]}`;
+  }
+
   /**
    * 百分比统一格式：保留 1 位小数，0/100 等整数也不省略（100.0%）
    * @param {number} ratio - 0~1 的比例
@@ -1747,6 +1777,7 @@ window.WebAuth = window.WebAuth || {
   window.getCacheHitRateLevel = getCacheHitRateLevel;
   window.getCacheHitRateColor = getCacheHitRateColor;
   window.formatNumber = formatNumber;
+  window.formatTrafficBytes = formatTrafficBytes;
   window.formatPercent = formatPercent;
   window.escapeHtml = escapeHtml;
   window.toggleResponse = toggleResponse;

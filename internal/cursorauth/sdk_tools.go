@@ -107,6 +107,8 @@ func (s *toolCallbackService) CallCustomTool(
 	if session == nil {
 		return nil, connect.NewError(connect.CodeNotFound, ErrToolSessionNotFound)
 	}
+	// 回调由 Bridge 发起，按消息的 protobuf 大小计入当前轮；被拒绝的回调同样已收到。
+	session.meter.AddUpstreamIn(proto.Size(message))
 	if session.tools[name] == nil {
 		return nil, connect.NewError(connect.CodePermissionDenied, fmt.Errorf("cursor requested undeclared custom tool %q", name))
 	}
@@ -147,7 +149,9 @@ func (s *toolCallbackService) CallCustomTool(
 	if result.err != nil {
 		return nil, connect.NewError(connect.CodePermissionDenied, result.err)
 	}
-	return connect.NewResponse(&sdkv1.CallCustomToolResponse{Result: result.value}), nil
+	response := &sdkv1.CallCustomToolResponse{Result: result.value}
+	session.meter.AddUpstreamOut(proto.Size(response))
+	return connect.NewResponse(response), nil
 }
 
 /**

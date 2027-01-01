@@ -110,13 +110,15 @@ func (s *Server) runScheduledChannelChecks(ctx context.Context, now time.Time) e
 }
 
 /**
- * @brief 执行一个已到期的渠道检测并记录结果；Accio 账号额度窗口生效期间跳过。
+ * @brief 执行到期的渠道检测，先尝试签到，再探测模型。
  * @param ctx 控制本次检测生命周期的上下文。
  * @param cfg 扫描计划时的渠道配置快照。
  * @param apiKeys 普通渠道可用于检测的凭据；OAuth 渠道独立加载凭据。
  * @param content 发送给上游模型的检测内容。
+ * @note 模型不可用不影响签到，签到失败也不阻止探测。
  */
 func (s *Server) runScheduledChannelCheck(ctx context.Context, cfg *model.Config, apiKeys []*model.APIKey, content string) {
+	s.runScheduledProviderCheckin(ctx, cfg, time.Now())
 	if cfg.UsesAccioOAuth() {
 		cooldowns, err := s.getAllModelCooldowns(ctx)
 		if err != nil {
@@ -177,6 +179,8 @@ func (s *Server) runScheduledChannelCheck(ctx context.Context, cfg *model.Config
 		Stream:         false,
 	}
 	logModel, logThinking := channelTestLogIdentity(req.Model, req.ThinkingEffort)
+	ctx, trafficDone := s.meterDetection(ctx)
+	defer trafficDone()
 	result := s.executeChannelTestWithCooldown(ctx, runtimeCfg, keySelection.keyIndex, keySelection.requestCredential, req, keySelection.updatePersistedCooldown)
 	s.persistDetectionLog(ctx, detectionLogFromResult(cfg, model.LogSourceScheduledCheck, logModel, channelTestActualModel(result, req.Model), keySelection, "", logThinking, result))
 	logScheduledChannelCheckResult(cfg, keySelection.keyIndex, req.Model, result)

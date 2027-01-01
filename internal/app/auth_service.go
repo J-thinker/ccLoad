@@ -32,6 +32,7 @@ type AuthService struct {
 	totpMu               sync.Mutex ///< 串行化绑定变更与管理员登录签发
 	apiTokenLoginEnabled bool
 	apiTokenShowChannels bool
+	hideTraffic          bool ///< 管理界面隐藏流量信息；零值为显示
 	// Token 认证（管理界面使用的动态 Token）
 	// [INFO] 安全修复：存储SHA256哈希而非明文(2025-12)
 	passwordHash []byte                      // 管理员密码bcrypt哈希
@@ -199,6 +200,7 @@ func NewAuthService(
 	if len(webConfig) > 0 && webConfig[0] != nil {
 		s.apiTokenLoginEnabled = webConfig[0].GetBool(config.APITokenLoginEnabledSettingKey, false)
 		s.apiTokenShowChannels = webConfig[0].GetBool(config.APITokenShowChannelsSettingKey, false)
+		s.hideTraffic = !webConfig[0].GetBool(config.ShowTrafficSettingKey, true)
 	}
 
 	if err := s.checkAdminPassword(password); err != nil {

@@ -84,6 +84,9 @@ func (s *Server) HandleChannelChat(c *gin.Context) {
 
 	originalModel := testReq.Model
 	clientProtocol := resolveClientProtocol(&testReq)
+	trafficCtx, trafficDone := s.meterDetection(c.Request.Context())
+	defer trafficDone()
+	c.Request = c.Request.WithContext(trafficCtx)
 
 	urls := cfg.GetURLs()
 	if len(urls) == 0 {
@@ -544,6 +547,7 @@ func (s *Server) streamChatWithURLForProtocol(
 		return chatURLAttemptResult{handled: true}
 	}
 	defer cancel()
+	attemptReq.Model = requestPlan.actualModel
 	requestThinking := testRequestThinkingEffort(testReq, requestPlan)
 
 	start := time.Now()
@@ -930,6 +934,10 @@ func (s *Server) writeChatStreamLog(c *gin.Context, cfg *model.Config, testReq *
 	}
 	result["client_protocol"] = sr.clientProtocol
 	result["upstream_protocol"] = sr.upstreamProtocol
+	if sr.upstreamProtocol == util.ProtocolOpenAI && sr.requestThinking != "" {
+		// 模型后缀请求关闭时，强制思考模型实际只能使用最低档或固定模式。
+		result["thinking_effort"] = sr.requestThinking
+	}
 	if cfg.UsesZAIOAuth() && testReq.ZAI.Trial {
 		result = s.applyChannelTestResultCooldown(c.Request.Context(), cfg, keySelection.keyIndex, testReq, keySelection.updatePersistedCooldown, result)
 	}
