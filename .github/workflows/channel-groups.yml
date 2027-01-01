@@ -144,35 +144,45 @@ jobs:
           UPSTREAM: ${{ needs.verify.outputs.upstream }}
         shell: bash
         run: |
-          if [[ -z $VARIABLES_TOKEN ]]; then
-            echo '::warning::Sync alerts disabled: configure CHANNEL_GROUPS_VARIABLES_TOKEN'
-            exit 0
-          fi
           # Read live state under workflow concurrency, not the queued vars snapshot.
           variables="repos/$GITHUB_REPOSITORY/actions/variables"
           issues="repos/$GITHUB_REPOSITORY/issues"
-          marker=$(GH_TOKEN="$VARIABLES_TOKEN" gh api --paginate "$variables?per_page=100" \
-            --jq '.variables[] | select(.name == "CHANNEL_GROUPS_FAILURE_NOTIFIED") | .value')
+          if [[ -z $VARIABLES_TOKEN ]] || ! marker=$(GH_TOKEN="$VARIABLES_TOKEN" gh api --paginate "$variables?per_page=30" \
+            --jq '.variables[] | select(.name == "CHANNEL_GROUPS_FAILURE_NOTIFIED") | .value'); then
+            echo '::warning::Cannot read CHANNEL_GROUPS_FAILURE_NOTIFIED; using open issues. Check CHANNEL_GROUPS_VARIABLES_TOKEN.'
+            marker=''
+            VARIABLES_TOKEN=''
+          fi
           tag='<!-- channel-groups-sync-failure -->'
           recovered=false
           if [[ $VERIFY == success && ( $PUBLISH == success || ( $PUBLISH == skipped && -z $UPSTREAM ) ) ]]; then
             recovered=true
           fi
+          issue=$marker
           if [[ -n $marker ]]; then
-            [[ $recovered == true ]] || exit 0
-            issue=$marker
-          else
+            [[ $marker =~ ^[1-9][0-9]*$ ]]
+            # Recovery may have closed the issue while Variables was unavailable.
+            # A manual close, unlike a bot close, does not end a failure streak.
+            closed_by=$(gh api "$issues/$marker" --jq '.closed_by.login // ""')
+            if [[ $closed_by == 'github-actions[bot]' ]]; then
+              issue=''
+            elif [[ $recovered == false ]]; then
+              exit 0
+            fi
+          fi
+          if [[ -z $issue ]]; then
             # Recover an issue created before a failed or interrupted marker write.
             issue=$(gh api --paginate "$issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" |
               jq -r --arg tag "$tag" '.[] | select(.pull_request == null and ((.body // "") | startswith($tag))) | .number')
           fi
 
           if [[ $recovered == true ]]; then
-            [[ -n $issue ]] || exit 0
-            [[ $issue =~ ^[1-9][0-9]*$ ]]
-            gh api --method PATCH "$issues/$issue" -f state=closed --silent
-            if [[ -n $marker ]]; then
-              GH_TOKEN="$VARIABLES_TOKEN" gh api --method DELETE "$variables/CHANNEL_GROUPS_FAILURE_NOTIFIED"
+            if [[ -n $issue ]]; then
+              [[ $issue =~ ^[1-9][0-9]*$ ]]
+              gh api --method PATCH "$issues/$issue" -f state=closed --silent
+            fi
+            if [[ -n $marker ]] && ! GH_TOKEN="$VARIABLES_TOKEN" gh api --method DELETE "$variables/CHANNEL_GROUPS_FAILURE_NOTIFIED"; then
+              echo '::warning::Cannot clear CHANNEL_GROUPS_FAILURE_NOTIFIED after recovery.'
             fi
             exit 0
           fi
@@ -183,10 +193,11 @@ jobs:
             issue=$(gh api --method POST "$issues" -f title='[ccLoad] patch/channel-groups 同步失败' -f body="$body" --jq '.number')
           fi
           [[ $issue =~ ^[1-9][0-9]*$ ]]
+          [[ -n $VARIABLES_TOKEN ]] || exit 0
           for attempt in 1 2 3; do
             if GH_TOKEN="$VARIABLES_TOKEN" gh variable set CHANNEL_GROUPS_FAILURE_NOTIFIED --repo "$GITHUB_REPOSITORY" --body "$issue"; then
               exit 0
             fi
-            if [[ $attempt == 3 ]]; then exit 1; fi
-            sleep 2
+            if [[ $attempt != 3 ]]; then sleep 2; fi
           done
+          echo '::warning::Cannot save CHANNEL_GROUPS_FAILURE_NOTIFIED; using open issues.'
