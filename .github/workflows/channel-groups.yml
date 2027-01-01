@@ -122,7 +122,7 @@ jobs:
 
   notify:
     needs: [verify, publish]
-    # A scheduled run already at master succeeds without a publish job.
+    # A scheduled check can confirm a manual merge without needing to publish.
     if: >-
       github.repository == 'J-thinker/ccLoad' && !cancelled() &&
       github.ref == 'refs/heads/patch/channel-groups' &&
@@ -131,62 +131,60 @@ jobs:
         (needs.publish.result == 'skipped' && !needs.verify.outputs.upstream))))
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      issues: write
     # No checkout: never expose notification secrets to the upstream tree.
     steps:
-      - name: Check or clear the failure marker
-        id: marker
+      - name: Mention J-thinker once per failure streak and close on recovery
         env:
-          GH_TOKEN: ${{ secrets.CHANNEL_GROUPS_VARIABLES_TOKEN }}
-          FAILED: ${{ needs.verify.result == 'failure' || needs.publish.result == 'failure' }}
+          GH_TOKEN: ${{ github.token }}
+          VARIABLES_TOKEN: ${{ secrets.CHANNEL_GROUPS_VARIABLES_TOKEN }}
+          VERIFY: ${{ needs.verify.result }}
+          PUBLISH: ${{ needs.publish.result }}
+          UPSTREAM: ${{ needs.verify.outputs.upstream }}
+        shell: bash
         run: |
-          if [[ -z "$GH_TOKEN" ]]; then
+          if [[ -z $VARIABLES_TOKEN ]]; then
             echo '::warning::Sync alerts disabled: configure CHANNEL_GROUPS_VARIABLES_TOKEN'
             exit 0
           fi
           # Read live state under workflow concurrency, not the queued vars snapshot.
-          endpoint="repos/$GITHUB_REPOSITORY/actions/variables"
-          marker=$(gh api --paginate "$endpoint?per_page=100" --jq '.variables[] | select(.name == "CHANNEL_GROUPS_FAILURE_NOTIFIED") | .name')
-          if [[ $FAILED == true && -z $marker ]]; then
-            echo 'send=true' >> "$GITHUB_OUTPUT"
-          elif [[ $FAILED == false && -n $marker ]]; then
-            gh api --method DELETE "$endpoint/$marker"
+          variables="repos/$GITHUB_REPOSITORY/actions/variables"
+          issues="repos/$GITHUB_REPOSITORY/issues"
+          marker=$(GH_TOKEN="$VARIABLES_TOKEN" gh api --paginate "$variables?per_page=100" \
+            --jq '.variables[] | select(.name == "CHANNEL_GROUPS_FAILURE_NOTIFIED") | .value')
+          tag='<!-- channel-groups-sync-failure -->'
+          recovered=false
+          if [[ $VERIFY == success && ( $PUBLISH == success || ( $PUBLISH == skipped && -z $UPSTREAM ) ) ]]; then
+            recovered=true
           fi
-      - name: Email the first failure since recovery
-        if: steps.marker.outputs.send == 'true'
-        env:
-          SMTP_HOST: ${{ secrets.CHANNEL_GROUPS_SMTP_HOST }}
-          SMTP_USER: ${{ secrets.CHANNEL_GROUPS_SMTP_USER }}
-          SMTP_PASSWORD: ${{ secrets.CHANNEL_GROUPS_SMTP_PASSWORD }}
-          SMTP_FROM: ${{ secrets.CHANNEL_GROUPS_SMTP_FROM }}
-          VERIFY: ${{ needs.verify.result }}
-          PUBLISH: ${{ needs.publish.result }}
-        shell: python
-        run: |
-          import os, smtplib, ssl
-          from email.message import EmailMessage
+          if [[ -n $marker ]]; then
+            [[ $recovered == true ]] || exit 0
+            issue=$marker
+          else
+            # Recover an issue created before a failed or interrupted marker write.
+            issue=$(gh api --paginate "$issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" |
+              jq -r --arg tag "$tag" '.[] | select(.pull_request == null and ((.body // "") | startswith($tag))) | .number')
+          fi
 
-          env = os.environ
-          for key in ('SMTP_HOST', 'SMTP_USER', 'SMTP_PASSWORD', 'SMTP_FROM'):
-              if not env.get(key):
-                  raise SystemExit(f'Missing CHANNEL_GROUPS_{key}')
-          msg = EmailMessage()
-          msg['From'] = env['SMTP_FROM']
-          msg['To'] = 'naihe@muse.ai'
-          msg['Subject'] = '[ccLoad] patch/channel-groups 同步失败'
-          url = "{GITHUB_SERVER_URL}/{GITHUB_REPOSITORY}/actions/runs/{GITHUB_RUN_ID}".format_map(env)
-          msg.set_content(f"验证：{env['VERIFY']}，发布：{env['PUBLISH']}。\n{url}\n\n同步恢复前不再重复通知。")
-          with smtplib.SMTP_SSL(env['SMTP_HOST'], 465, timeout=30, context=ssl.create_default_context()) as smtp:
-              smtp.login(env['SMTP_USER'], env['SMTP_PASSWORD'])
-              smtp.send_message(msg)
-      - name: Mark only an accepted email as notified
-        if: success() && steps.marker.outputs.send == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.CHANNEL_GROUPS_VARIABLES_TOKEN }}
-        run: |
-          # Retry the idempotent write, never the email, on transient API errors.
+          if [[ $recovered == true ]]; then
+            [[ -n $issue ]] || exit 0
+            [[ $issue =~ ^[1-9][0-9]*$ ]]
+            gh api --method PATCH "$issues/$issue" -f state=closed --silent
+            if [[ -n $marker ]]; then
+              GH_TOKEN="$VARIABLES_TOKEN" gh api --method DELETE "$variables/CHANNEL_GROUPS_FAILURE_NOTIFIED"
+            fi
+            exit 0
+          fi
+
+          if [[ -z $issue ]]; then
+            url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            body=$(printf '%s\n\n@J-thinker 验证：%s，发布：%s。\n\n[查看同步日志](%s)' "$tag" "$VERIFY" "$PUBLISH" "$url")
+            issue=$(gh api --method POST "$issues" -f title='[ccLoad] patch/channel-groups 同步失败' -f body="$body" --jq '.number')
+          fi
+          [[ $issue =~ ^[1-9][0-9]*$ ]]
           for attempt in 1 2 3; do
-            if gh variable set CHANNEL_GROUPS_FAILURE_NOTIFIED --repo "$GITHUB_REPOSITORY" --body "$GITHUB_RUN_ID"; then
+            if GH_TOKEN="$VARIABLES_TOKEN" gh variable set CHANNEL_GROUPS_FAILURE_NOTIFIED --repo "$GITHUB_REPOSITORY" --body "$issue"; then
               exit 0
             fi
             if [[ $attempt == 3 ]]; then exit 1; fi
