@@ -6241,10 +6241,17 @@
         max-width: 100%;
       }
 
+      /* 详情按钮的位置随时间和状态文案变化，面板改为相对整行定位。 */
+      .channel-table .ch-last-request {
+        width: 100%;
+      }
+
+      .channel-table .ch-last-request__detail {
+        position: static;
+      }
+
       .channel-table .ch-last-request__panel {
-        left: auto;
-        right: 0;
-        max-width: calc(100vw - 48px);
+        max-width: 100%;
         box-sizing: border-box;
       }
 
