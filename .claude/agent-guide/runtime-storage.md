@@ -104,7 +104,7 @@
 - 发布统一使用 [ccload-release](../../.agents/skills/ccload-release/SKILL.md)。Codex 调用 `$ccload-release`，Claude Code 调用 `/ccload-release`。版本计算、CI 门禁、Tag 和发布渠道规则以该 Skill 为准。
 - Test 工作流为五个交叉编译目标分别预热 Go 构建缓存。仅推送到 `master` 时保存 GOCACHE，保存前剔除当前任务未使用的条目。Release 按目标恢复缓存，不写回。
 - GitHub Release 仅上传 ccLoad 各平台二进制和 `checksums.txt`,不再分发 `cursor-sdk-bridge-*` 旧更新器兼容附件;使用 `v4.7.3-beta.1` 旧更新器的用户需手动升级。
-- Homebrew 通过本仓库的 `Formula/ccload.rb` 安装四种 macOS/Linux Release 二进制并校验 SHA-256。工作流将 Formula 更新推送到 `master`，更新脚本拒绝版本回退。如需只用 `brew upgrade` 管理升级，关闭定时检查且不点手动更新。服务工作目录为 Homebrew `var/ccload`，配置和数据保留在 Cellar 外。使用与失败恢复见 [Homebrew 部署指南](../../docs/guide/deployment.zh-CN.md#homebrew)。
+- Homebrew 通过 `caidaoli/homebrew-tap` 仓库的 `Formula/ccload.rb` 安装四种 macOS/Linux Release 二进制并校验 SHA-256。工作流用 `HOMEBREW_TAP_DEPLOY_KEY` 将 Formula 更新推送到该仓库 `main`，本仓库只保留 `tap_migrations.json` 指引旧 tap 用户迁移；更新脚本拒绝版本回退。如需只用 `brew upgrade` 管理升级，关闭定时检查且不点手动更新。服务工作目录为 Homebrew `var/ccload`，配置和数据保留在 Cellar 外。使用与失败恢复见 [Homebrew 部署指南](../../docs/guide/deployment.zh-CN.md#homebrew)。
 - 官方容器直接打包同一 Release 的 ccLoad Linux 二进制;Cursor SDK Bridge 在镜像构建时从 Cursor 官方下载 `bridge.lock` 锁定版本并校验 SHA-256。稳定版/测试版分别通过 `latest`/`beta` 镜像标签切换
 - 所有部署的单一更新管理器同时负责前端版本提示和可选自动应用;默认 `auto_update_channel=stable`,`preview` 同时考虑稳定版/测试版并按 SemVer 取最高版本;`auto_update_interval_hours=0` 只关闭定时检查——设置页 `GET /admin/update/status?refresh=1` 只查版本，「立即更新」按钮走 `POST /admin/update/check`(`HandleManualUpdate` → `UpdateManager.CheckNow`,互斥单飞),在任何间隔值下都执行完整检查/校验/替换流程;校验 SHA-256 后用同目录临时文件原子替换程序。显式 `CCLOAD_RELEASE_BASE_URL` 时稳定版、预览版（`releases.atom`）和下载均使用同一仓库
 
