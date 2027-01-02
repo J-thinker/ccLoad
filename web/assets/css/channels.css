@@ -2237,6 +2237,10 @@
       padding: 4px 4px;
     }
 
+    .mobile-selection-header label {
+      display: none;
+    }
+
     /* 序号列（复选框 + 序号）：容纳两位数即可 */
     #channelModal .inline-index-col {
       width: 52px;
@@ -6282,6 +6286,32 @@
         grid-template-columns: 28px minmax(0, 1fr) auto auto auto;
         align-items: center;
         gap: 8px 6px;
+      }
+
+      /* 卡片布局只保留批量选择列，用可点击的操作说明代替序号。 */
+      .mobile-inline-table .mobile-selection-header {
+        display: block;
+        position: static;
+      }
+
+      .mobile-selection-header tr {
+        display: flex;
+      }
+
+      .mobile-selection-header th:not(.inline-index-col),
+      .mobile-selection-header .inline-index-col span {
+        display: none;
+      }
+
+      #channelModal .mobile-selection-header .inline-index-col {
+        flex: 1;
+        padding: 8px 14px;
+        border: none;
+      }
+
+      .mobile-selection-header label {
+        display: block;
+        cursor: pointer;
       }
 
       .inline-key-table tbody .mobile-inline-row {
